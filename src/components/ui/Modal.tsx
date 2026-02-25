@@ -184,6 +184,12 @@ export default function Modal({ isOpen, onClose, title, children, size = 'md' }:
       {isOpen && (
         <motion.div
           className="fixed inset-0 z-50 flex items-end md:items-center justify-center"
+          style={{
+            paddingTop: 'calc(var(--safe-area-top) + 0.75rem)',
+            paddingBottom: 'max(var(--safe-area-bottom), 0.5rem)',
+            paddingLeft: 'max(var(--safe-area-left), 0.5rem)',
+            paddingRight: 'max(var(--safe-area-right), 0.5rem)',
+          }}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -201,7 +207,7 @@ export default function Modal({ isOpen, onClose, title, children, size = 'md' }:
             className={`relative w-full ${sizeClasses[size]} md:mx-4 rounded-t-[32px] md:rounded-[32px] border border-white/[0.04] bg-[#121214] shadow-[0_-8px_40px_rgba(0,0,0,0.8)] flex flex-col`}
             style={{
               y: dragY,
-              maxHeight: 'calc(100dvh - var(--safe-area-top) - 0.35rem)',
+              maxHeight: 'calc(100dvh - var(--safe-area-top) - var(--safe-area-bottom) - 1.1rem)',
             }}
             initial={{ y: '100%', opacity: 0 }}
             animate={{ y: 0, opacity: 1, transition: { type: 'spring', stiffness: 400, damping: 38, mass: 0.8 } }}
