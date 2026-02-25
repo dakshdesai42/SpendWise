@@ -12,10 +12,12 @@ const TAB_ROUTES = ['/dashboard', '/expenses', '/budgets', '/settings'] as const
 const SWIPE_DISTANCE_THRESHOLD = 72;
 const SWIPE_AXIS_RATIO = 1.2;
 const SWIPE_COOLDOWN_MS = 450;
+const SWIPE_LOCK_DISTANCE = 10;
 
 type SwipeState = {
   active: boolean;
   blocked: boolean;
+  horizontalLocked: boolean;
   startX: number;
   startY: number;
   startTs: number;
@@ -61,6 +63,7 @@ function Layout() {
   const swipeStateRef = useRef<SwipeState>({
     active: false,
     blocked: false,
+    horizontalLocked: false,
     startX: 0,
     startY: 0,
     startTs: 0,
@@ -113,6 +116,7 @@ function Layout() {
     swipeStateRef.current = {
       active: true,
       blocked: false,
+      horizontalLocked: false,
       startX: touch.clientX,
       startY: touch.clientY,
       startTs: Date.now(),
@@ -132,8 +136,22 @@ function Layout() {
     const absDx = Math.abs(dx);
     const absDy = Math.abs(dy);
 
-    if (absDy > 20 && absDy > absDx) {
-      swipeStateRef.current.blocked = true;
+    if (swipeStateRef.current.blocked) return;
+
+    if (!swipeStateRef.current.horizontalLocked) {
+      if (absDy > 16 && absDy > absDx * 1.08) {
+        swipeStateRef.current.blocked = true;
+        return;
+      }
+
+      if (absDx > SWIPE_LOCK_DISTANCE && absDx > absDy * 1.05) {
+        swipeStateRef.current.horizontalLocked = true;
+      }
+    }
+
+    // Once we lock a horizontal swipe, prevent vertical scroll bounce jitter.
+    if (swipeStateRef.current.horizontalLocked && event.cancelable) {
+      event.preventDefault();
     }
   }
 
@@ -168,6 +186,7 @@ function Layout() {
   function handleTouchCancel() {
     swipeStateRef.current.active = false;
     swipeStateRef.current.blocked = false;
+    swipeStateRef.current.horizontalLocked = false;
   }
 
   return (
@@ -176,7 +195,7 @@ function Layout() {
       <div className="flex-1 relative w-full h-full [perspective:1000px]">
         <motion.main
           data-scroll-container="app-main"
-          className="absolute inset-0 w-full h-full overflow-y-auto overscroll-y-contain origin-top bg-[#000000] rounded-[32px] transition-transform duration-300 will-change-transform"
+          className="absolute inset-0 w-full h-full overflow-y-auto overscroll-y-contain origin-top bg-[#000000] rounded-[32px] transition-transform duration-300 will-change-transform touch-pan-y"
           style={{
             paddingTop: 'calc(var(--safe-area-top) + var(--app-shell-top-gap))',
             paddingLeft: 'var(--app-shell-horizontal-padding)',
@@ -197,18 +216,15 @@ function Layout() {
                 initial={(direction) => ({
                   opacity: 0,
                   x: direction === 0 ? 0 : direction > 0 ? 32 : -32,
-                  scale: 0.997,
                 })}
                 animate={{
                   opacity: 1,
                   x: 0,
-                  scale: 1,
-                  transition: { duration: 0.22, ease: [0.22, 0.8, 0.24, 1] },
+                  transition: { duration: 0.2, ease: [0.22, 0.8, 0.24, 1] },
                 }}
                 exit={(direction) => ({
                   opacity: 0,
                   x: direction === 0 ? 0 : direction > 0 ? -20 : 20,
-                  scale: 0.997,
                   transition: { duration: 0.15, ease: 'easeInOut' },
                 })}
                 className="w-full will-change-transform"

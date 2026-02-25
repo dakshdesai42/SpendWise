@@ -44,7 +44,7 @@ function ToastItem({ t }: { t: any }) {
                         damping: 25,
                         mass: 0.8,
                     }}
-                    className="mt-safe bg-[#121214]/90 backdrop-blur-2xl border border-white/[0.08] pointer-events-auto rounded-full px-4 py-2.5 shadow-[0_16px_32px_rgba(0,0,0,0.8)] flex items-center justify-center gap-3 min-w-[120px]"
+                    className="bg-[#121214]/90 backdrop-blur-2xl border border-white/[0.08] pointer-events-auto rounded-full px-4 py-2.5 shadow-[0_16px_32px_rgba(0,0,0,0.8)] flex items-center justify-center gap-3 min-w-[120px]"
                     {...t.ariaProps}
                 >
                     <div className={`shrink-0 rounded-full ${colors} bg-[#1C1C1E]`}>
@@ -61,7 +61,14 @@ function ToastItem({ t }: { t: any }) {
 
 export default function DynamicToaster() {
     return (
-        <Toaster position="top-center">
+        <Toaster
+            position="top-center"
+            containerStyle={{
+                top: 'calc(var(--safe-area-top) + 0.75rem)',
+                left: 'max(var(--safe-area-left), 0.5rem)',
+                right: 'max(var(--safe-area-right), 0.5rem)',
+            }}
+        >
             {(t) => <ToastItem t={t} />}
         </Toaster>
     );

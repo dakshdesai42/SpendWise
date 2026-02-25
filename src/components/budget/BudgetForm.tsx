@@ -116,6 +116,13 @@ export default function BudgetForm({
   const [loading, setLoading] = useState(false);
 
   const amountRef = useRef<HTMLInputElement>(null);
+  const formRootRef = useRef<HTMLDivElement>(null);
+
+  const resetModalScrollToTop = useCallback(() => {
+    const modalScroller = formRootRef.current?.closest('.overflow-y-auto') as HTMLElement | null;
+    if (!modalScroller) return;
+    modalScroller.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
 
   // Reset when modal opens
   useEffect(() => {
@@ -125,8 +132,14 @@ export default function BudgetForm({
     setOverall(initialData?.overall?.toString() || '');
     setCategories(initialData?.categories ? { ...initialData.categories } : {});
     setLoading(false);
+    resetModalScrollToTop();
     setTimeout(() => amountRef.current?.focus(), 80);
-  }, [isOpen]);
+  }, [isOpen, initialData, resetModalScrollToTop]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    resetModalScrollToTop();
+  }, [isOpen, step, resetModalScrollToTop]);
 
   /* ── Amount handling (matches ExpenseForm sanitization) ── */
 
@@ -170,6 +183,7 @@ export default function BudgetForm({
 
   function goNext() {
     if (!overall || overallNum <= 0) return;
+    amountRef.current?.blur();
     hapticMedium();
     setDirection(1);
     setStep(2);
@@ -211,7 +225,7 @@ export default function BudgetForm({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="lg">
-      <div className="pt-2 pb-2">
+      <div ref={formRootRef} className="pt-2 pb-2">
         {/* Step indicator dots */}
         <div className="flex justify-center gap-2 mb-3">
           {[1, 2].map((s) => (
