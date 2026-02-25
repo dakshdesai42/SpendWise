@@ -197,10 +197,15 @@ export default function ExpensesPage() {
     visibleFilters,
     hasMoreFilters,
     activeFilterLabel,
+    recurringCount,
   } = useMemo(() => {
+    const recurringTotal = expenses.filter((e) => e.isRecurring).length;
+
     const filteredExpenses = filter === 'all'
       ? expenses
-      : expenses.filter((e) => e.category === filter);
+      : filter === 'recurring'
+        ? expenses.filter((e) => e.isRecurring)
+        : expenses.filter((e) => e.category === filter);
 
     const totalAmount = filteredExpenses.reduce((sum, expense) => sum + (expense.amount || 0), 0);
     const categoryCounts = new Map<string, number>();
@@ -215,7 +220,9 @@ export default function ExpensesPage() {
 
     const activeLabel = filter === 'all'
       ? 'all categories'
-      : CATEGORIES.find((cat) => cat.id === filter)?.label || filter;
+      : filter === 'recurring'
+        ? 'recurring'
+        : CATEGORIES.find((cat) => cat.id === filter)?.label || filter;
 
     return {
       filtered: filteredExpenses,
@@ -224,6 +231,7 @@ export default function ExpensesPage() {
       visibleFilters: showAllFilters ? categoryList : categoryList.slice(0, 4),
       hasMoreFilters: categoryList.length > 4,
       activeFilterLabel: activeLabel,
+      recurringCount: recurringTotal,
     };
   }, [expenses, filter, showAllFilters]);
 
@@ -322,6 +330,19 @@ export default function ExpensesPage() {
               >
                 All ({expenses.length})
               </button>
+              {recurringCount > 0 && (
+                <button
+                  onClick={() => setFilter('recurring')}
+                  className={clsx(
+                    'px-4 py-2 rounded-full text-[13px] font-medium whitespace-nowrap transition-all border',
+                    filter === 'recurring'
+                      ? 'bg-[#2D8CFF] text-white border-transparent shadow-[0_2px_8px_rgba(45,140,255,0.4)]'
+                      : 'bg-[#18181A] border-white/[0.06] text-white/50 hover:text-white/80'
+                  )}
+                >
+                  🔁 Recurring ({recurringCount})
+                </button>
+              )}
               {visibleFilters.map((cat) => (
                 <button
                   key={cat.id}
