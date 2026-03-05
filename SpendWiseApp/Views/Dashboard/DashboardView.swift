@@ -20,12 +20,19 @@ struct DashboardView: View {
         ScrollView {
             VStack(spacing: 20) {
                 headerSection
+                    .cardAppear(delay: 0)
                 budgetOverviewCard
+                    .cardAppear(delay: 0.05)
                 weeklyReviewCard
+                    .cardAppear(delay: 0.1)
                 insightsSection
+                    .cardAppear(delay: 0.15)
                 recentExpensesSection
+                    .cardAppear(delay: 0.2)
                 upcomingBillsSection
+                    .cardAppear(delay: 0.25)
                 goalsSection
+                    .cardAppear(delay: 0.3)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 100)
@@ -38,6 +45,8 @@ struct DashboardView: View {
         .task {
             guard let uid = authService.userId else { return }
             await viewModel.loadData(userId: uid)
+            // Index recent expenses for Spotlight search
+            await SpotlightService.shared.indexExpenses(viewModel.recentExpenses)
         }
         .sheet(isPresented: $showExpenseForm) {
             ExpenseFormView(

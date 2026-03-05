@@ -18,6 +18,9 @@ struct ExpensesView: View {
         .task {
             guard let uid = authService.userId else { return }
             await viewModel.loadData(userId: uid)
+            // Index for Spotlight search
+            await SpotlightService.shared.indexExpenses(viewModel.expenses)
+            await SpotlightService.shared.indexRecurringBills(viewModel.recurringBills)
         }
         .sheet(isPresented: $viewModel.showForm) {
             ExpenseFormView(
@@ -112,7 +115,7 @@ struct ExpensesView: View {
     @ViewBuilder
     private var content: some View {
         if viewModel.isLoading {
-            LoadingSpinner(message: "Loading transactions...")
+            SkeletonCardList(count: 6)
         } else {
             switch viewModel.selectedTab {
             case .transactions:
@@ -158,12 +161,13 @@ struct ExpensesView: View {
                     .padding(.horizontal, 16)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(viewModel.filteredExpenses) { expense in
+                        ForEach(Array(viewModel.filteredExpenses.enumerated()), id: \.element.id) { index, expense in
                             ExpenseCardView(
                                 expense: expense,
                                 onEdit: { viewModel.startEditing($0) },
                                 onDelete: { confirmDeleteExpense = $0 }
                             )
+                            .staggeredAppear(index: index)
                             Divider()
                                 .background(Color.borderSubtle)
                         }

@@ -1,5 +1,6 @@
 import SwiftUI
 import FirebaseCore
+import CoreSpotlight
 
 @main
 struct SpendWiseApp: App {
@@ -7,6 +8,7 @@ struct SpendWiseApp: App {
 
     @StateObject private var authService = AuthService()
     @StateObject private var currencyService = CurrencyService()
+    @StateObject private var prefetchManager = PrefetchManager()
 
     var body: some Scene {
         WindowGroup {
@@ -23,6 +25,14 @@ struct SpendWiseApp: App {
                         )
                     }
                     await currencyService.fetchRates()
+
+                    // Prefetch adjacent months for snappy navigation
+                    if let uid = authService.userId {
+                        prefetchManager.prefetchAdjacentMonths(
+                            userId: uid,
+                            currentMonth: DateHelpers.currentMonthKey()
+                        )
+                    }
                 }
                 .onChange(of: authService.profile) { _, profile in
                     if let profile {
@@ -30,6 +40,15 @@ struct SpendWiseApp: App {
                             hostCurrency: profile.hostCurrency,
                             homeCurrency: profile.homeCurrency
                         )
+                    }
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    // Handle Spotlight search tap → deep link to expense
+                    Task {
+                        if let expenseId = await SpotlightService.shared.expenseId(from: activity) {
+                            print("Deep link to expense: \(expenseId)")
+                            // Navigation can be handled via a shared @Published deep link state
+                        }
                     }
                 }
         }
@@ -44,6 +63,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         FirebaseApp.configure()
+        // Prepare haptic engines at launch
+        HapticManager.prepare()
         return true
     }
 }
