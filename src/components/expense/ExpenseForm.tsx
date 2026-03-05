@@ -2,34 +2,38 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { format } from 'date-fns';
 import Modal from '../ui/Modal';
-import { CATEGORIES, CURRENCY_MAP } from '../../utils/constants';
+import { CATEGORIES, CURRENCY_MAP, INCOME_CATEGORIES } from '../../utils/constants';
 import { useCurrency } from '../../context/CurrencyContext';
 import { Expense } from '../../types/models';
 import clsx from 'clsx';
 import { parseLocalDate } from '../../utils/date';
 import { hapticLight, hapticSuccess } from '../../utils/haptics';
 
-const RECENT_KEY = 'sw_recent_categories';
+const RECENT_EXPENSE_KEY = 'sw_recent_expense_categories';
+const RECENT_INCOME_KEY = 'sw_recent_income_categories';
 
-function getRecentCategories() {
+function getRecentCategories(storageKey: string) {
   try {
-    return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    return JSON.parse(localStorage.getItem(storageKey) || '[]');
   } catch {
     return [];
   }
 }
 
-function recordCategoryUsed(id: string) {
+function recordCategoryUsed(id: string, storageKey: string) {
   try {
-    const recent = getRecentCategories().filter((c: string) => c !== id);
+    const recent = getRecentCategories(storageKey).filter((c: string) => c !== id);
     recent.unshift(id);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(recent.slice(0, 8)));
+    localStorage.setItem(storageKey, JSON.stringify(recent.slice(0, 8)));
   } catch { }
 }
 
-function getSortedCategories() {
-  const recent = getRecentCategories();
-  return [...CATEGORIES].sort((a, b) => {
+function getSortedCategories(
+  categories: Array<{ id: string }>,
+  storageKey: string
+) {
+  const recent = getRecentCategories(storageKey);
+  return [...categories].sort((a, b) => {
     const ai = recent.indexOf(a.id);
     const bi = recent.indexOf(b.id);
     if (ai === -1 && bi === -1) return 0;
@@ -39,9 +43,25 @@ function getSortedCategories() {
   });
 }
 
-export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: { isOpen: boolean; onClose: () => void; onSubmit: (data: Omit<Expense, 'id'>) => Promise<void>; initialData?: Expense | null }) {
+export default function ExpenseForm({
+  isOpen,
+  onClose,
+  onSubmit,
+  initialData,
+  entryType = 'expense',
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  onSubmit: (data: Omit<Expense, 'id'>) => Promise<void>;
+  initialData?: Expense | null;
+  entryType?: 'expense' | 'income';
+}) {
   const { hostCurrency, homeCurrency, convertToHome, getRate } = useCurrency();
   const isEditing = !!initialData;
+  const activeEntryType: 'expense' | 'income' = initialData?.type || entryType;
+  const isIncomeEntry = activeEntryType === 'income';
+  const categoryOptions = isIncomeEntry ? INCOME_CATEGORIES : CATEGORIES;
+  const recentStorageKey = isIncomeEntry ? RECENT_INCOME_KEY : RECENT_EXPENSE_KEY;
 
   const currencySymbol = CURRENCY_MAP[hostCurrency]?.symbol || hostCurrency;
 
@@ -54,7 +74,7 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
   const [isRecurring, setIsRecurring] = useState(false);
   const [frequency, setFrequency] = useState('monthly');
   const [loading, setLoading] = useState(false);
-  const [sortedCats, setSortedCats] = useState(getSortedCategories);
+  const [sortedCats, setSortedCats] = useState(() => getSortedCategories(categoryOptions, recentStorageKey));
 
   const amountRef = useRef<HTMLInputElement>(null);
 
@@ -115,13 +135,18 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
         setDate(format(new Date(), 'yyyy-MM-dd'));
         setIsRecurring(false);
         setFrequency('monthly');
-        setSortedCats(getSortedCategories());
+        setSortedCats(getSortedCategories(categoryOptions, recentStorageKey));
       }
       // Autofocus amount
       setTimeout(() => amountRef.current?.focus(), 80);
     }
     prevIsOpen.current = isOpen;
-  }, [isOpen, initialData]);
+  }, [isOpen, initialData, categoryOptions, recentStorageKey]);
+
+  useEffect(() => {
+    if (!isOpen || isEditing) return;
+    setSortedCats(getSortedCategories(categoryOptions, recentStorageKey));
+  }, [categoryOptions, isEditing, isOpen, recentStorageKey]);
 
   const numericAmount = parseFloat(amount) || 0;
   const homeAmount = convertToHome(numericAmount);
@@ -146,7 +171,7 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
 
     setLoading(true);
     try {
-      recordCategoryUsed(category);
+      recordCategoryUsed(category, recentStorageKey);
       hapticSuccess();
       await onSubmit({
         amount: numericAmount,
@@ -155,8 +180,9 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
         category,
         note,
         date,
-        isRecurring,
-        frequency: isRecurring ? frequency : null,
+        type: activeEntryType,
+        isRecurring: isIncomeEntry ? false : isRecurring,
+        frequency: !isIncomeEntry && isRecurring ? frequency : null,
       });
       // Reset after successful submit
       setAmount('');
@@ -177,7 +203,9 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
         {/* Top bar */}
         <div className="flex items-center justify-center relative pb-2">
           <h2 className="text-[17px] font-semibold tracking-tight text-white">
-            {isEditing ? 'Edit Expense' : 'New Expense'}
+            {isEditing
+              ? (isIncomeEntry ? 'Edit Income' : 'Edit Expense')
+              : (isIncomeEntry ? 'New Income' : 'New Expense')}
           </h2>
         </div>
 
@@ -266,7 +294,7 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
           <label className="block text-[15px] font-medium text-white">Note</label>
           <input
             type="text"
-            placeholder="What was this for? (Optional)"
+            placeholder={isIncomeEntry ? 'What is this income for? (Optional)' : 'What was this for? (Optional)'}
             value={note}
             onChange={(e) => setNote(e.target.value)}
             className="w-full bg-[#18181A] text-[15px] text-white border border-white/[0.06] rounded-xl px-4 py-3.5 placeholder:text-white/40 focus:outline-none focus:border-white/[0.12] transition-colors"
@@ -276,7 +304,7 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
         {/* Action Row: Date & Recurring */}
         <div className="flex gap-3">
           {/* Date Picker Button Capsule */}
-          <div className="relative w-[55%]">
+          <div className={clsx('relative', !isEditing && !isIncomeEntry ? 'w-[55%]' : 'w-full')}>
             <div className="w-full bg-[#18181A] border border-white/[0.06] rounded-[14px] px-4 py-3 flex items-center justify-between pointer-events-none">
               <span className="text-[15px] text-white whitespace-nowrap">
                 <span className="text-white/50 mr-1">Date:</span>
@@ -299,7 +327,7 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
           </div>
 
           {/* Recurring Toggle Capsule */}
-          {!isEditing && (
+          {!isEditing && !isIncomeEntry && (
             <button
               type="button"
               onClick={() => { setIsRecurring((v) => !v); hapticLight(); }}
@@ -331,7 +359,7 @@ export default function ExpenseForm({ isOpen, onClose, onSubmit, initialData }: 
             disabled={!amount || !category || numericAmount <= 0 || loading}
             className="w-full bg-[#2D8CFF] hover:bg-[#247BE0] disabled:bg-[#2D8CFF]/50 disabled:cursor-not-allowed text-white text-[17px] font-semibold py-[14px] rounded-full transition-all duration-200 shadow-[0_4px_24px_-4px_rgba(45,140,255,0.4)]"
           >
-            {isEditing ? 'Save Changes' : 'Add Expense'}
+            {isEditing ? 'Save Changes' : (isIncomeEntry ? 'Add Income' : 'Add Expense')}
           </button>
         </div>
       </form>

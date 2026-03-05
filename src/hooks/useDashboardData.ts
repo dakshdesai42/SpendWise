@@ -24,18 +24,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 function buildWeeklyReviewFromExpenses(thisWeekExpenses: Expense[] = [], prevWeekExpenses: Expense[] = []): WeeklyReview {
-    const total = thisWeekExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-    const prevTotal = prevWeekExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+    const thisWeekSpending = thisWeekExpenses.filter((expense) => expense.type !== 'income');
+    const prevWeekSpending = prevWeekExpenses.filter((expense) => expense.type !== 'income');
+
+    const total = thisWeekSpending.reduce((sum, e) => sum + (e.amount || 0), 0);
+    const prevTotal = prevWeekSpending.reduce((sum, e) => sum + (e.amount || 0), 0);
     const change = prevTotal > 0 ? ((total - prevTotal) / prevTotal) * 100 : 0;
 
-    const categoryTotals = thisWeekExpenses.reduce((acc, e) => {
+    const categoryTotals = thisWeekSpending.reduce((acc, e) => {
         acc[e.category] = (acc[e.category] || 0) + e.amount;
         return acc;
     }, {} as Record<string, number>);
 
     const topCategoryId = Object.entries(categoryTotals).sort(([, a], [, b]) => b - a)[0]?.[0];
     const topCategory = CATEGORY_MAP[topCategoryId] || CATEGORY_MAP.other;
-    const biggest = [...thisWeekExpenses].sort((a, b) => (b.amount || 0) - (a.amount || 0))[0];
+    const biggest = [...thisWeekSpending].sort((a, b) => (b.amount || 0) - (a.amount || 0))[0];
 
     let action: string;
     if (prevTotal === 0 && total > 0) {
@@ -50,7 +53,7 @@ function buildWeeklyReviewFromExpenses(thisWeekExpenses: Expense[] = [], prevWee
 
     return {
         total,
-        count: thisWeekExpenses.length,
+        count: thisWeekSpending.length,
         change,
         topCategory,
         biggest,
@@ -178,7 +181,9 @@ export function useDashboardData(userId: string | undefined, currentMonth: strin
     }
 
     return {
-        recentExpenses: demoMode ? DEMO_EXPENSES.slice(0, 5) : (recentQuery.data || []),
+        recentExpenses: demoMode
+            ? DEMO_EXPENSES.slice(0, 5)
+            : (recentQuery.data || []).filter((expense) => expense.type !== 'income'),
         summary: demoMode ? DEMO_SUMMARY : (summaryQuery.data || null),
         budget: demoMode ? DEMO_BUDGET : (budgetQuery.data || null),
         goals: demoMode ? DEMO_GOALS : (goalsQuery.data || []),

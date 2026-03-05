@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useMemo } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -30,6 +30,7 @@ import LoadingSpinner from '../components/ui/LoadingSpinner';
 import ExpenseForm from '../components/expense/ExpenseForm';
 import ExpenseList from '../components/expense/ExpenseList';
 import ConfirmSheet from '../components/ui/ConfirmSheet';
+import AddEntrySheet from '../components/ui/AddEntrySheet';
 import clsx from 'clsx';
 import { Expense, RecurringBill } from '../types/models';
 import toast from 'react-hot-toast';
@@ -49,25 +50,45 @@ export default function ExpensesPage() {
   const [recurring, setRecurring] = useState<RecurringBill[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [showAddEntrySheet, setShowAddEntrySheet] = useState(false);
+  const [entryType, setEntryType] = useState<'expense' | 'income'>('expense');
   const [showImport, setShowImport] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [filter, setFilter] = useState('all');
   const [showAllFilters, setShowAllFilters] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ type: 'expense' | 'recurring'; item: Expense | RecurringBill } | null>(null);
 
-  // Register FAB → open add expense form
-  useEffect(() => {
-    setFABAction(() => { setEditingExpense(null); setShowForm(true); });
-    return () => setFABAction(null);
+  const openAddEntrySheet = useCallback(() => {
+    setEditingExpense(null);
+    setShowAddEntrySheet(true);
   }, []);
+
+  const openAddExpenseForm = useCallback(() => {
+    setEntryType('expense');
+    setShowAddEntrySheet(false);
+    setEditingExpense(null);
+    setShowForm(true);
+  }, []);
+
+  const openAddIncomeForm = useCallback(() => {
+    setEntryType('income');
+    setShowAddEntrySheet(false);
+    setEditingExpense(null);
+    setShowForm(true);
+  }, []);
+
+  // Register FAB.
+  useEffect(() => {
+    setFABAction(() => openAddEntrySheet());
+    return () => setFABAction(null);
+  }, [openAddEntrySheet, setFABAction]);
 
   useEffect(() => {
     const state = location.state as { openAddExpense?: boolean } | null;
     if (!state?.openAddExpense) return;
-    setEditingExpense(null);
-    setShowForm(true);
+    openAddEntrySheet();
     navigate(location.pathname, { replace: true, state: null });
-  }, [location.pathname, location.state, navigate]);
+  }, [location.pathname, location.state, navigate, openAddEntrySheet]);
 
   useEffect(() => {
     if (!user) return;
@@ -103,18 +124,21 @@ export default function ExpensesPage() {
   }
 
   async function handleAdd(data: Omit<Expense, 'id'>) {
-    if (demoMode) { toast.success('Expense added! (Demo mode)'); return; }
+    if (demoMode) {
+      toast.success(data.type === 'income' ? 'Income added! (Demo mode)' : 'Expense added! (Demo mode)');
+      return;
+    }
     try {
-      if (data.isRecurring) {
+      if (data.type !== 'income' && data.isRecurring) {
         await addRecurringExpense(user!.uid, { ...data, startDate: data.date } as Omit<RecurringBill, 'id'>);
         toast.success('Recurring expense added!');
       } else {
         await addExpense(user!.uid, data);
-        toast.success('Expense added!');
+        toast.success(data.type === 'income' ? 'Income added!' : 'Expense added!');
       }
       loadAll();
     } catch {
-      toast.error('Failed to add expense');
+      toast.error(data.type === 'income' ? 'Failed to add income' : 'Failed to add expense');
     }
   }
 
@@ -193,23 +217,32 @@ export default function ExpensesPage() {
   const {
     filtered,
     total,
+    totalLabel,
     categoriesWithCount,
     visibleFilters,
     hasMoreFilters,
     activeFilterLabel,
     recurringCount,
+    incomeCount,
+    expenseCount,
   } = useMemo(() => {
-    const recurringTotal = expenses.filter((e) => e.isRecurring).length;
+    const spendingExpenses = expenses.filter((e) => e.type !== 'income');
+    const incomeEntries = expenses.filter((e) => e.type === 'income');
+    const recurringTotal = spendingExpenses.filter((e) => e.isRecurring).length;
 
     const filteredExpenses = filter === 'all'
       ? expenses
-      : filter === 'recurring'
-        ? expenses.filter((e) => e.isRecurring)
-        : expenses.filter((e) => e.category === filter);
+      : filter === 'expense'
+        ? spendingExpenses
+        : filter === 'income'
+          ? incomeEntries
+          : filter === 'recurring'
+            ? spendingExpenses.filter((e) => e.isRecurring)
+            : spendingExpenses.filter((e) => e.category === filter);
 
     const totalAmount = filteredExpenses.reduce((sum, expense) => sum + (expense.amount || 0), 0);
     const categoryCounts = new Map<string, number>();
-    for (const expense of expenses) {
+    for (const expense of spendingExpenses) {
       categoryCounts.set(expense.category, (categoryCounts.get(expense.category) || 0) + 1);
     }
 
@@ -220,6 +253,10 @@ export default function ExpensesPage() {
 
     const activeLabel = filter === 'all'
       ? 'all categories'
+      : filter === 'expense'
+        ? 'expenses'
+        : filter === 'income'
+          ? 'income'
       : filter === 'recurring'
         ? 'recurring'
         : CATEGORIES.find((cat) => cat.id === filter)?.label || filter;
@@ -227,11 +264,14 @@ export default function ExpensesPage() {
     return {
       filtered: filteredExpenses,
       total: totalAmount,
+      totalLabel: filter === 'income' ? 'Received' : 'Total',
       categoriesWithCount: categoryList,
       visibleFilters: showAllFilters ? categoryList : categoryList.slice(0, 4),
       hasMoreFilters: categoryList.length > 4,
       activeFilterLabel: activeLabel,
       recurringCount: recurringTotal,
+      incomeCount: incomeEntries.length,
+      expenseCount: spendingExpenses.length,
     };
   }, [expenses, filter, showAllFilters]);
 
@@ -250,7 +290,7 @@ export default function ExpensesPage() {
             <span className="hidden sm:inline">Import (Beta)</span>
           </Button>
           <Button
-            onClick={() => { setEditingExpense(null); setShowForm(true); }}
+            onClick={openAddEntrySheet}
             icon={<HiPlus className="w-4 h-4" />}
           >
             Add
@@ -313,7 +353,7 @@ export default function ExpensesPage() {
 
             <div className="mb-5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3">
               <p className="text-xs text-text-secondary">
-                Showing {filtered.length} expenses • Total {formatCurrency(total, hostCurrency)} • {activeFilterLabel}
+                Showing {filtered.length} entries • {totalLabel} {formatCurrency(total, hostCurrency)} • {activeFilterLabel}
               </p>
             </div>
 
@@ -327,8 +367,30 @@ export default function ExpensesPage() {
                     ? 'bg-[#2D8CFF] text-white border-transparent shadow-[0_2px_8px_rgba(45,140,255,0.4)]'
                     : 'bg-[#18181A] border-white/[0.06] text-white/50 hover:text-white/80'
                 )}
+                >
+                  All ({expenses.length})
+                </button>
+              <button
+                onClick={() => setFilter('expense')}
+                className={clsx(
+                  'px-4 py-2 rounded-full text-[13px] font-medium whitespace-nowrap transition-all border',
+                  filter === 'expense'
+                    ? 'bg-[#2D8CFF] text-white border-transparent shadow-[0_2px_8px_rgba(45,140,255,0.4)]'
+                    : 'bg-[#18181A] border-white/[0.06] text-white/50 hover:text-white/80'
+                )}
               >
-                All ({expenses.length})
+                Expenses ({expenseCount})
+              </button>
+              <button
+                onClick={() => setFilter('income')}
+                className={clsx(
+                  'px-4 py-2 rounded-full text-[13px] font-medium whitespace-nowrap transition-all border',
+                  filter === 'income'
+                    ? 'bg-success text-white border-transparent shadow-[0_2px_8px_rgba(50,215,75,0.35)]'
+                    : 'bg-[#18181A] border-white/[0.06] text-white/50 hover:text-white/80'
+                )}
+              >
+                Income ({incomeCount})
               </button>
               {recurringCount > 0 && (
                 <button
@@ -374,9 +436,9 @@ export default function ExpensesPage() {
               <div className="md:px-2 md:py-2">
                 <ExpenseList
                   expenses={filtered}
-                  onEdit={(e) => { setEditingExpense(e); setShowForm(true); }}
+                  onEdit={(e) => { setEditingExpense(e); setEntryType((e.type || 'expense') as 'expense' | 'income'); setShowForm(true); }}
                   onDelete={handleDelete}
-                  emptyMessage={filter !== 'all' ? 'No expenses in this category' : undefined}
+                  emptyMessage={filter === 'income' ? 'No income entries in this view' : filter !== 'all' ? 'No expenses in this category' : undefined}
                 />
               </div>
             )}
@@ -390,7 +452,7 @@ export default function ExpensesPage() {
                 <p className="text-3xl mb-3">🔁</p>
                 <p className="text-sm font-medium text-text-primary mb-1">No recurring expenses yet</p>
                 <p className="text-xs text-text-tertiary mb-4">Add an expense and toggle "Recurring" to get started</p>
-                <Button size="sm" onClick={() => setShowForm(true)} icon={<HiPlus className="w-4 h-4" />}>
+                <Button size="sm" onClick={openAddExpenseForm} icon={<HiPlus className="w-4 h-4" />}>
                   Add Recurring
                 </Button>
               </GlassCard>
@@ -469,9 +531,17 @@ export default function ExpensesPage() {
       {/* Forms */}
       <ExpenseForm
         isOpen={showForm}
-        onClose={() => { setShowForm(false); setEditingExpense(null); }}
+        onClose={() => { setShowForm(false); setEditingExpense(null); setEntryType('expense'); }}
         onSubmit={editingExpense ? handleEdit : handleAdd}
         initialData={editingExpense}
+        entryType={entryType}
+      />
+
+      <AddEntrySheet
+        isOpen={showAddEntrySheet}
+        onClose={() => setShowAddEntrySheet(false)}
+        onAddExpense={openAddExpenseForm}
+        onAddIncome={openAddIncomeForm}
       />
 
       <Suspense fallback={null}>

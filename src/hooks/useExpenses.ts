@@ -37,10 +37,19 @@ function getMonthKeyFromQueryKey(key: QueryKey): string | null {
     return typeof raw === 'string' ? raw : null;
 }
 
+function normalizeExpenseType(value: unknown): 'expense' | 'income' {
+    return value === 'income' ? 'income' : 'expense';
+}
+
+function isSpendingExpense(expense: Expense | null | undefined): expense is Expense {
+    return !!expense && normalizeExpenseType(expense.type) !== 'income';
+}
+
 function toCachedExpense(expense: Expense): Expense {
     const date = parseLocalDate(expense.date);
     return {
         ...expense,
+        type: normalizeExpenseType(expense.type),
         date,
         month: expense.month ?? formatMonthKey(date),
         amountHome: expense.amountHome ?? 0,
@@ -111,6 +120,7 @@ function applySummaryTransition(
     const categoryTotals: Record<string, number> = { ...(current?.categoryTotals ?? {}) };
 
     const apply = (expense: Expense, direction: 1 | -1) => {
+        if (!isSpendingExpense(expense)) return;
         const amount = expense.amount || 0;
         const amountHome = expense.amountHome ?? 0;
         const category = expense.category || 'other';

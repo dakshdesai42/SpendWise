@@ -40,7 +40,7 @@ export default function Header({ onAddExpense }: { onAddExpense?: () => void }) 
             icon={<HiPlus className="w-4 h-4" />}
             className="hidden lg:flex"
           >
-            Add Expense
+            Add
           </Button>
         )}
       </div>

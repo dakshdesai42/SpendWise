@@ -2,16 +2,20 @@ import { useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { HiPencil, HiTrash } from 'react-icons/hi2';
-import { CATEGORY_MAP } from '../../utils/constants';
+import { CATEGORY_MAP, INCOME_CATEGORY_MAP } from '../../utils/constants';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { hapticMedium } from '../../utils/haptics';
 import { useCurrency } from '../../context/CurrencyContext';
 import { useLongPress } from '../../hooks/useLongPress';
 import { Expense } from '../../types/models';
+import clsx from 'clsx';
 
 export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expense: Expense; onEdit?: (expense: Expense) => void; onDelete?: (expense: Expense) => void }) {
   const { hostCurrency } = useCurrency();
-  const cat = CATEGORY_MAP[expense.category as keyof typeof CATEGORY_MAP] || CATEGORY_MAP.other;
+  const isIncome = expense.type === 'income';
+  const cat = isIncome
+    ? (INCOME_CATEGORY_MAP[expense.category as keyof typeof INCOME_CATEGORY_MAP] || INCOME_CATEGORY_MAP.other_income)
+    : (CATEGORY_MAP[expense.category as keyof typeof CATEGORY_MAP] || CATEGORY_MAP.other);
 
   // Threshold for triggering actions
   const actionThreshold = 60;
@@ -69,7 +73,7 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
         {...longPress}
         className="relative z-10 flex items-center gap-4 px-4 py-4 md:px-5 bg-black cursor-grab shadow-[[-10px_0_20px_rgba(0,0,0,0.5),10px_0_20px_rgba(0,0,0,0.5)]] transition-colors select-none [-webkit-touch-callout:none]"
       >
-        <CardContent cat={cat} expense={expense} hostCurrency={hostCurrency} />
+        <CardContent cat={cat} expense={expense} hostCurrency={hostCurrency} isIncome={isIncome} />
 
         {/* Desktop Hover Actions Fallback */}
         <div className="hidden lg:flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 absolute right-4 bg-black/80 backdrop-blur-md px-2 py-1 rounded-full border border-white/[0.08]">
@@ -108,7 +112,7 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
                 layoutId={`expense-card-${expense.id}`}
                 className="relative z-10 w-full max-w-sm rounded-[24px] bg-[#1C1C1E] p-4 shadow-2xl flex items-center gap-4 border border-white/[0.08]"
               >
-                <CardContent cat={cat} expense={expense} hostCurrency={hostCurrency} />
+                <CardContent cat={cat} expense={expense} hostCurrency={hostCurrency} isIncome={isIncome} />
               </motion.div>
               <motion.div
                 initial={{ opacity: 0, y: 20, scale: 0.9 }}
@@ -138,7 +142,7 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
   );
 });
 
-function CardContent({ cat, expense, hostCurrency }: { cat: any, expense: Expense, hostCurrency: string }) {
+function CardContent({ cat, expense, hostCurrency, isIncome }: { cat: any, expense: Expense, hostCurrency: string, isIncome: boolean }) {
   return (
     <>
       <div className="relative w-12 h-12 rounded-full flex items-center justify-center text-xl shrink-0 bg-[#2C2C2E] border border-white/[0.08] shadow-[0_8px_16px_rgba(0,0,0,0.4)]">
@@ -149,7 +153,12 @@ function CardContent({ cat, expense, hostCurrency }: { cat: any, expense: Expens
           <p className="text-[17px] font-medium text-white truncate leading-snug">
             {expense.note || cat.label}
           </p>
-          {expense.isRecurring && (
+          {isIncome && (
+            <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-success/15 text-success border border-success/20">
+              Income
+            </span>
+          )}
+          {!isIncome && expense.isRecurring && (
             <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-[#2D8CFF]/15 text-[#2D8CFF] border border-[#2D8CFF]/20 capitalize">
               🔁 {expense.frequency}
             </span>
@@ -160,8 +169,11 @@ function CardContent({ cat, expense, hostCurrency }: { cat: any, expense: Expens
         </p>
       </div>
       <div className="text-right shrink-0">
-        <p className="text-[17px] font-semibold text-white tracking-tight">
-          {formatCurrency(expense.amount, hostCurrency)}
+        <p className={clsx(
+          'text-[17px] font-semibold tracking-tight',
+          isIncome ? 'text-success' : 'text-white'
+        )}>
+          {isIncome ? '+' : ''}{formatCurrency(expense.amount, hostCurrency)}
         </p>
       </div>
     </>

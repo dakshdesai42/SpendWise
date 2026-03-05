@@ -29,6 +29,7 @@ import Modal from '../components/ui/Modal';
 import Input from '../components/ui/Input';
 import Button from '../components/ui/Button';
 import ExpenseForm from '../components/expense/ExpenseForm';
+import AddEntrySheet from '../components/ui/AddEntrySheet';
 import OnboardingModal from '../components/onboarding/OnboardingModal';
 import toast from 'react-hot-toast';
 import { parseLocalDate } from '../utils/date';
@@ -58,6 +59,8 @@ export default function DashboardPage() {
   const { hostCurrency, homeCurrency } = useCurrency();
   const { setFABAction } = useFAB();
   const [showExpenseForm, setShowExpenseForm] = useState(false);
+  const [showAddEntrySheet, setShowAddEntrySheet] = useState(false);
+  const [entryType, setEntryType] = useState<'expense' | 'income'>('expense');
   const [activeInsight, setActiveInsight] = useState('trend');
   const [showOnboarding, setShowOnboarding] = useState(false);
 
@@ -166,11 +169,27 @@ export default function DashboardPage() {
     return () => window.clearTimeout(timer);
   }, [loading, user?.uid, currentMonth, demoMode]);
 
-  // Register this page's add-expense action with the global FAB
-  useEffect(() => {
-    setFABAction(() => setShowExpenseForm(true));
-    return () => setFABAction(null);
+  const openAddEntrySheet = useCallback(() => {
+    setShowAddEntrySheet(true);
   }, []);
+
+  const startAddExpenseFlow = useCallback(() => {
+    setEntryType('expense');
+    setShowAddEntrySheet(false);
+    setShowExpenseForm(true);
+  }, []);
+
+  const startAddIncomeFlow = useCallback(() => {
+    setEntryType('income');
+    setShowAddEntrySheet(false);
+    setShowExpenseForm(true);
+  }, []);
+
+  // Register this page's FAB action.
+  useEffect(() => {
+    setFABAction(() => openAddEntrySheet());
+    return () => setFABAction(null);
+  }, [openAddEntrySheet, setFABAction]);
 
   async function handleRetryDataLoad() {
     setRetryingData(true);
@@ -183,14 +202,14 @@ export default function DashboardPage() {
 
   async function handleAddExpense(data: any) {
     if (demoMode) {
-      toast.success('Expense added! (Demo mode)');
+      toast.success(data?.type === 'income' ? 'Income added! (Demo mode)' : 'Expense added! (Demo mode)');
       return;
     }
     try {
       await addExpenseMutate({ userId: user!.uid, data });
-      toast.success('Expense added!');
+      toast.success(data?.type === 'income' ? 'Income added!' : 'Expense added!');
     } catch (err) {
-      toast.error('Failed to add expense');
+      toast.error(data?.type === 'income' ? 'Failed to add income' : 'Failed to add expense');
     }
   }
 
@@ -363,7 +382,7 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
     <PullToRefresh onRefresh={handleRetryDataLoad}>
       <div>
 
-        <Header onAddExpense={() => setShowExpenseForm(true)} />
+        <Header onAddExpense={openAddEntrySheet} />
 
         <motion.div
           variants={containerVariants}
@@ -399,10 +418,10 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
               )}
               {!loggedToday && !demoMode && recentExpenses.length > 0 && (
                 <button
-                  onClick={() => setShowExpenseForm(true)}
+                  onClick={openAddEntrySheet}
                   className="text-xs px-2.5 py-1 rounded-full border border-accent-primary/25 bg-accent-primary/10 text-accent-primary hover:bg-accent-primary/15 transition-colors"
                 >
-                  Nothing logged today. Add expense
+                  Nothing logged today. Add transaction
                 </button>
               )}
             </motion.div>
@@ -583,10 +602,21 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
         {showExpenseForm && (
           <ExpenseForm
             isOpen={showExpenseForm}
-            onClose={() => setShowExpenseForm(false)}
+            onClose={() => {
+              setShowExpenseForm(false);
+              setEntryType('expense');
+            }}
             onSubmit={handleAddExpense}
+            entryType={entryType}
           />
         )}
+
+        <AddEntrySheet
+          isOpen={showAddEntrySheet}
+          onClose={() => setShowAddEntrySheet(false)}
+          onAddExpense={startAddExpenseFlow}
+          onAddIncome={startAddIncomeFlow}
+        />
 
         <Modal isOpen={showGoalModal} onClose={() => setShowGoalModal(false)} title="Create Savings Goal">
           <form onSubmit={handleCreateGoal} className="space-y-4">

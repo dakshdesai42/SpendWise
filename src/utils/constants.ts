@@ -13,6 +13,21 @@ export const CATEGORY_MAP: Record<string, typeof CATEGORIES[0]> = Object.fromEnt
   CATEGORIES.map((c) => [c.id, c])
 );
 
+export const INCOME_CATEGORIES = [
+  { id: 'salary', label: 'Salary', icon: '💼', color: '#22c55e' },
+  { id: 'freelance', label: 'Freelance', icon: '🧑‍💻', color: '#10b981' },
+  { id: 'business', label: 'Business', icon: '🏢', color: '#14b8a6' },
+  { id: 'investment', label: 'Investment', icon: '📈', color: '#06b6d4' },
+  { id: 'stipend', label: 'Stipend', icon: '🎓', color: '#0ea5e9' },
+  { id: 'gift', label: 'Gift', icon: '🎁', color: '#8b5cf6' },
+  { id: 'refund', label: 'Refund', icon: '↩️', color: '#f59e0b' },
+  { id: 'other_income', label: 'Other', icon: '💰', color: '#6b7280' },
+];
+
+export const INCOME_CATEGORY_MAP: Record<string, typeof INCOME_CATEGORIES[0]> = Object.fromEntries(
+  INCOME_CATEGORIES.map((c) => [c.id, c])
+);
+
 export const POPULAR_CURRENCIES = [
   { code: 'USD', name: 'US Dollar', symbol: '$' },
   { code: 'EUR', name: 'Euro', symbol: '€' },

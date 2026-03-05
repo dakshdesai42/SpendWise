@@ -47,6 +47,22 @@ function normalizeStoredDate(value: unknown): Date {
   return parseLocalDate(value as string | Date | number);
 }
 
+function normalizeExpenseType(value: unknown): 'expense' | 'income' {
+  return value === 'income' ? 'income' : 'expense';
+}
+
+function mapExpenseSnapshotToModel(
+  snapshot: { id: string; data: () => Record<string, any> }
+): Expense {
+  const raw = snapshot.data();
+  return {
+    ...raw,
+    id: snapshot.id,
+    type: normalizeExpenseType(raw.type),
+    date: raw.date?.toDate?.() || parseLocalDate(raw.date),
+  } as Expense;
+}
+
 export async function addExpense(userId: string, expense: Omit<Expense, 'id'>): Promise<string> {
   const expenseDate = parseLocalDate(expense.date);
   const month = formatMonthKey(expenseDate);
@@ -58,6 +74,7 @@ export async function addExpense(userId: string, expense: Omit<Expense, 'id'>): 
     note: expense.note || '',
     date: Timestamp.fromDate(expenseDate),
     month,
+    type: normalizeExpenseType(expense.type),
     isRecurring: expense.isRecurring || false,
     frequency: expense.frequency || null,
     recurringId: expense.recurringId || null,
@@ -80,6 +97,7 @@ export async function addExpenseWithOptions(userId: string, expense: Omit<Expens
     note: expense.note || '',
     date: Timestamp.fromDate(expenseDate),
     month,
+    type: normalizeExpenseType(expense.type),
     isRecurring: expense.isRecurring || false,
     frequency: expense.frequency || null,
     recurringId: expense.recurringId || null,
@@ -115,6 +133,7 @@ export async function createRecurringOccurrenceIfMissing(
       note: expense.note || '',
       date: Timestamp.fromDate(expenseDate),
       month,
+      type: normalizeExpenseType(expense.type),
       isRecurring: expense.isRecurring || false,
       frequency: expense.frequency || null,
       recurringId: expense.recurringId || null,
@@ -213,19 +232,16 @@ export async function getExpensesByMonth(userId: string, month: string): Promise
     orderBy('date', 'desc')
   );
   const snapshot = await getDocs(q);
-  return snapshot.docs.map((d) => ({
-    ...d.data(),
-    id: d.id,
-    date: d.data().date?.toDate?.() || parseLocalDate(d.data().date),
-  }) as Expense);
+  return snapshot.docs.map((d) => mapExpenseSnapshotToModel(d));
 }
 
 function summarizeExpenses(expenses: Expense[]): MonthlySummary {
-  const totalSpent = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const totalSpentHome = expenses.reduce((sum, e) => sum + (e.amountHome || 0), 0);
+  const spendingExpenses = expenses.filter((expense) => normalizeExpenseType(expense.type) !== 'income');
+  const totalSpent = spendingExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const totalSpentHome = spendingExpenses.reduce((sum, e) => sum + (e.amountHome || 0), 0);
 
   const categoryTotals: Record<string, number> = {};
-  for (const e of expenses) {
+  for (const e of spendingExpenses) {
     categoryTotals[e.category] = (categoryTotals[e.category] || 0) + e.amount;
   }
 
@@ -233,7 +249,7 @@ function summarizeExpenses(expenses: Expense[]): MonthlySummary {
     totalSpent,
     totalSpentHome,
     categoryTotals,
-    transactionCount: expenses.length,
+    transactionCount: spendingExpenses.length,
   };
 }
 
@@ -244,11 +260,7 @@ export async function getRecentExpenses(userId: string, count = 5): Promise<Expe
     limit(count)
   );
   const snapshot = await getDocs(q);
-  return snapshot.docs.map((d) => ({
-    ...d.data(),
-    id: d.id,
-    date: d.data().date?.toDate?.() || parseLocalDate(d.data().date),
-  }) as Expense);
+  return snapshot.docs.map((d) => mapExpenseSnapshotToModel(d));
 }
 
 export async function getExpensesInRange(userId: string, startDate: string | Date, endDate: string | Date): Promise<Expense[]> {
@@ -261,11 +273,7 @@ export async function getExpensesInRange(userId: string, startDate: string | Dat
     orderBy('date', 'desc')
   );
   const snapshot = await getDocs(q);
-  return snapshot.docs.map((d) => ({
-    ...d.data(),
-    id: d.id,
-    date: d.data().date?.toDate?.() || parseLocalDate(d.data().date),
-  }) as Expense);
+  return snapshot.docs.map((d) => mapExpenseSnapshotToModel(d));
 }
 
 export async function updateMonthlySummary(userId: string, month: string): Promise<void> {

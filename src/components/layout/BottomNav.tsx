@@ -106,7 +106,7 @@ export default function BottomNav({ onAddExpense }: { onAddExpense?: () => void 
             onPointerUp={triggerAddExpense}
             whileTap={{ scale: 0.9 }}
             className="flex items-center justify-center rounded-full bg-[#2D8CFF] shadow-[0_4px_24px_-4px_rgba(45,140,255,0.6)]"
-            aria-label="Add expense"
+            aria-label="Add transaction"
             type="button"
             style={{
               width: '3.75rem',
