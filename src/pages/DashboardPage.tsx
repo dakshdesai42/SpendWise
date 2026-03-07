@@ -22,7 +22,6 @@ import { useAutoPostRecurringForMonth } from '../hooks/useRecurring';
 import { markOnboardingComplete } from '../services/auth';
 import { CATEGORY_MAP } from '../utils/constants';
 import Header from '../components/layout/Header';
-import GlassCard from '../components/ui/GlassCard';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import PullToRefresh from '../components/ui/PullToRefresh';
 import Modal from '../components/ui/Modal';
@@ -34,10 +33,11 @@ import OnboardingModal from '../components/onboarding/OnboardingModal';
 import toast from 'react-hot-toast';
 import { parseLocalDate } from '../utils/date';
 
+import SectionContainer from '../components/dashboard/SectionContainer';
+import DashboardCard from '../components/dashboard/DashboardCard';
+import MetricRow from '../components/dashboard/MetricRow';
+import InsightCard from '../components/dashboard/InsightCard';
 
-const SpendingDonut = lazy(() => import('../components/charts/SpendingDonut'));
-const MonthlyTrend = lazy(() => import('../components/charts/MonthlyTrend'));
-const BudgetOverview = lazy(() => import('../components/budget/BudgetOverview'));
 const DashboardDeferredSections = lazy(() => import('../components/dashboard/DashboardDeferredSections'));
 const prefetchDashboardChunks = [
   () => import('../components/charts/SpendingDonut'),
@@ -46,14 +46,6 @@ const prefetchDashboardChunks = [
   () => import('../components/dashboard/DashboardDeferredSections'),
 ];
 
-function InsightLoadingState() {
-  return (
-    <div className="h-64 flex items-center justify-center">
-      <LoadingSpinner size="md" />
-    </div>
-  );
-}
-
 export default function DashboardPage() {
   const { user, profile, demoMode, refreshProfile } = useAuth();
   const { hostCurrency, homeCurrency } = useCurrency();
@@ -61,7 +53,6 @@ export default function DashboardPage() {
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [showAddEntrySheet, setShowAddEntrySheet] = useState(false);
   const [entryType, setEntryType] = useState<'expense' | 'income'>('expense');
-  const [activeInsight, setActiveInsight] = useState('trend');
   const [showOnboarding, setShowOnboarding] = useState(false);
 
   const [showGoalModal, setShowGoalModal] = useState(false);
@@ -99,8 +90,6 @@ export default function DashboardPage() {
     isLoading: loading, hasError, refetchAll
   } = useDashboardData(user?.uid, currentMonth, demoMode);
 
-  // Upcoming bills — fetched fresh from Firestore on every mount.
-  // No React Query, no caching. Deleted rules can never appear.
   const {
     bills: upcomingBills,
     loading: upcomingBillsLoading,
@@ -114,9 +103,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (user?.uid && !demoMode) {
-      autoPostRecurring({ userId: user.uid, month: currentMonth }).catch(() => {
-        // Non-blocking background sync.
-      });
+      autoPostRecurring({ userId: user.uid, month: currentMonth }).catch(() => {});
     }
   }, [user?.uid, currentMonth, demoMode, autoPostRecurring]);
 
@@ -138,9 +125,7 @@ export default function DashboardPage() {
     const warmup = () => {
       if (canceled) return;
       prefetchDashboardChunks.forEach((load) => {
-        load().catch(() => {
-          // Non-blocking preload.
-        });
+        load().catch(() => {});
       });
     };
 
@@ -185,7 +170,6 @@ export default function DashboardPage() {
     setShowExpenseForm(true);
   }, []);
 
-  // Register this page's FAB action.
   useEffect(() => {
     setFABAction(() => openAddEntrySheet());
     return () => setFABAction(null);
@@ -330,7 +314,6 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
     const paceDiff = budget ? budgetPct - elapsedPercent : 0;
     const burn = paceDiff > 12 ? 'high' : paceDiff > 4 ? 'medium' : 'normal';
 
-    // Safely compute upcoming bills derived values
     const safeBills = Array.isArray(upcomingBills) ? upcomingBills : [];
     const weekAhead = addDays(now, 7);
     const upcomingWeek = safeBills.filter((bill) => {
@@ -357,19 +340,7 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
   const loggedToday = recentExpenses.some(
     (e: any) => format(parseLocalDate(e.date), 'yyyy-MM-dd') === todayStr
   );
-  const insightTabs = [
-    { id: 'trend', label: 'Trend' },
-    { id: 'category', label: 'Category' },
-    { id: 'budget', label: 'Budget' },
-  ];
-  const trendChartKey = useMemo(
-    () => `trend-${currentMonth}-${trendData.length}-${trendData.map((d) => d.total).join(',')}`,
-    [currentMonth, trendData]
-  );
-  const categoryChartKey = useMemo(
-    () => `category-${currentMonth}-${Object.values(summary?.categoryTotals || {}).join(',')}`,
-    [currentMonth, summary?.categoryTotals]
-  );
+
   if (loading && !loadingTimedOut) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3">
@@ -378,36 +349,26 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
     );
   }
 
+  // Divider helper
+  const Divider = () => <div className="h-px bg-white/[0.06] mx-6" />;
+
   return (
     <PullToRefresh onRefresh={handleRetryDataLoad}>
       <div>
-
         <Header onAddExpense={openAddEntrySheet} />
 
         <motion.div
           variants={containerVariants}
           initial="initial"
           animate="animate"
-          className="app-page-content space-y-12 md:space-y-14"
+          className="app-page-content space-y-8 md:space-y-10"
         >
-          {(hasError || loadingTimedOut) && !demoMode && (
-            <motion.div variants={itemVariants} className="rounded-xl border border-warning/30 bg-warning/10 px-4 py-3">
-              <p className="text-sm text-warning">
-                Some data could not be loaded. Please check your connection and try again.
-              </p>
-              <div className="mt-3">
-                <Button size="sm" onClick={handleRetryDataLoad} loading={retryingData}>
-                  Retry now
-                </Button>
-              </div>
-            </motion.div>
-          )}
-
+          {/* Status badges */}
           {(demoMode || streak > 0 || (!loggedToday && !demoMode && recentExpenses.length > 0)) && (
             <motion.div variants={itemVariants} className="flex flex-wrap items-center gap-2.5">
               {demoMode && (
                 <span className="text-xs px-2.5 py-1 rounded-full border border-accent-secondary/25 bg-accent-secondary/10 text-accent-secondary">
-                  Demo mode enabled
+                  Demo mode
                 </span>
               )}
               {streak > 0 && (
@@ -421,152 +382,126 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
                   onClick={openAddEntrySheet}
                   className="text-xs px-2.5 py-1 rounded-full border border-accent-primary/25 bg-accent-primary/10 text-accent-primary hover:bg-accent-primary/15 transition-colors"
                 >
-                  Nothing logged today. Add transaction
+                  Nothing logged today
                 </button>
               )}
             </motion.div>
           )}
 
-          {/* Stat Cards */}
-          <motion.div variants={itemVariants} className="space-y-4">
-            {/* Hero spend card — the one number that matters most */}
-            <GlassCard className="p-7 md:p-8">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#2D8CFF] mb-3">Spent This Month</p>
-                  <p className="text-[3rem] md:text-[4rem] font-light tracking-tight text-white leading-none">
-                    {formatCurrency(totalSpent, hostCurrency)}
-                  </p>
-                  <p className="text-sm text-white/40 mt-3 font-medium">
-                    ≈ {formatCurrency(totalSpentHome, homeCurrency)} &middot; {summary?.transactionCount || 0} transactions
-                  </p>
-                </div>
+          {/* Error banner */}
+          {(hasError || loadingTimedOut) && !demoMode && (
+            <motion.div variants={itemVariants} className="rounded-2xl border border-warning/30 bg-warning/10 px-5 py-4">
+              <p className="text-sm text-warning">
+                Some data could not be loaded.
+              </p>
+              <div className="mt-3">
+                <Button size="sm" onClick={handleRetryDataLoad} loading={retryingData}>
+                  Retry
+                </Button>
+              </div>
+            </motion.div>
+          )}
 
-                {/* Budget status pill — the key answer */}
-                {budget ? (
-                  <div className={`shrink-0 flex flex-col items-end gap-1.5`}>
-                    <span className={`text-xs font-semibold px-3 py-1.5 rounded-full ${budgetPercent > 100
-                      ? 'bg-danger/15 text-danger'
-                      : budgetPercent > 85
-                        ? 'bg-warning/15 text-warning'
-                        : 'bg-success/15 text-success'
+          {/* ── MONEY SECTION ── */}
+          <SectionContainer title="Money">
+            {/* Primary spend card */}
+            <DashboardCard
+              label="Spent This Month"
+              value={formatCurrency(totalSpent, hostCurrency)}
+              secondary={
+                <>
+                  &asymp; {formatCurrency(totalSpentHome, homeCurrency)} &middot; {summary?.transactionCount || 0} transactions
+                </>
+              }
+              actions={
+                budget ? (
+                  <div className="space-y-3">
+                    {/* Budget progress bar */}
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
+                        budgetPercent > 100
+                          ? 'bg-danger/15 text-danger'
+                          : budgetPercent > 85
+                            ? 'bg-warning/15 text-warning'
+                            : 'bg-success/15 text-success'
                       }`}>
-                      {budgetPercent > 100 ? '🔴 Over budget' : budgetPercent > 85 ? '⚠️ Watch it' : '✅ On track'}
-                    </span>
-                    <p className="text-xs text-text-tertiary text-right">
-                      {Math.round(budgetPercent)}% of {formatCurrency(budget.overall, hostCurrency)}
-                    </p>
+                        {budgetPercent > 100 ? 'Over budget' : budgetPercent > 85 ? 'Watch it' : 'On track'}
+                      </span>
+                      <span className="text-xs text-white/30">
+                        {Math.round(budgetPercent)}% of {formatCurrency(budget.overall, hostCurrency)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                      <motion.div
+                        className={`h-full rounded-full ${
+                          budgetPercent > 100 ? 'bg-danger' : budgetPercent > 85 ? 'bg-warning' : 'bg-success'
+                        }`}
+                        initial={{ width: 0 }}
+                        animate={{ width: `${Math.min(budgetPercent, 100)}%` }}
+                        transition={{ duration: 0.8, ease: 'easeOut', delay: 0.2 }}
+                      />
+                    </div>
                   </div>
                 ) : (
-                  <span className="text-xs text-text-tertiary shrink-0 px-3 py-1.5 rounded-full border border-white/[0.08]">
+                  <span className="text-xs text-white/25 px-3 py-1.5 rounded-full border border-white/[0.06]">
                     No budget set
                   </span>
-                )}
-              </div>
+                )
+              }
+            />
 
-              {/* Budget progress bar */}
-              {budget && (
-                <div className="mt-5">
-                  <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                    <motion.div
-                      className={`h-full rounded-full ${budgetPercent > 100 ? 'bg-danger' : budgetPercent > 85 ? 'bg-warning' : 'bg-success'
-                        }`}
-                      initial={{ width: 0 }}
-                      animate={{ width: `${Math.min(budgetPercent, 100)}%` }}
-                      transition={{ duration: 0.8, ease: 'easeOut', delay: 0.2 }}
-                    />
-                  </div>
-                </div>
-              )}
-            </GlassCard>
+            <Divider />
 
-            {/* Secondary stats row */}
-            <div className="grid grid-cols-2 gap-4">
-              <GlassCard className="p-5">
-                <div className="flex items-center gap-2 mb-2">
-                  <div className="p-2 rounded-lg bg-accent-secondary/15">
-                    <HiHomeIcon className="w-4 h-4 text-accent-secondary" />
-                  </div>
-                  <span className="text-xs text-text-secondary">Home Currency</span>
-                </div>
-                <p className="text-2xl font-semibold tracking-tight text-text-primary">
-                  {formatCurrency(totalSpentHome, homeCurrency)}
-                </p>
-                <p className="text-[9px] text-text-tertiary mt-1">Based on rates at time of entry</p>
-              </GlassCard>
+            {/* Inline metric rows */}
+            <MetricRow
+              icon={<HiHomeIcon className="w-4 h-4 text-accent-secondary" />}
+              label="Home Currency"
+              value={formatCurrency(totalSpentHome, homeCurrency)}
+              sublabel="Based on rates at time of entry"
+            />
 
-              <GlassCard className="p-5">
-                <div className="flex items-center gap-2 mb-2">
-                  <div className={`p-2 rounded-lg ${burnRateLevel === 'high' ? 'bg-danger/15' : burnRateLevel === 'medium' ? 'bg-warning/15' : 'bg-success/15'}`}>
-                    {burnRateLevel === 'high'
-                      ? <HiArrowTrendingUp className="w-4 h-4 text-danger" />
-                      : <HiArrowTrendingDown className="w-4 h-4 text-success" />
-                    }
-                  </div>
-                  <span className="text-xs text-text-secondary">Burn Rate</span>
-                </div>
-                <p className="text-2xl font-semibold tracking-tight text-text-primary capitalize">{burnRateLevel}</p>
-                <p className="text-[10px] text-text-tertiary mt-0.5">{Math.round(elapsedPct)}% of month elapsed</p>
-              </GlassCard>
-            </div>
-          </motion.div>
+            <Divider />
 
-          {/* Insights */}
-          <motion.div variants={itemVariants}>
-            <GlassCard className="p-7 md:p-9">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5 mb-7">
-                <h3 className="text-sm font-semibold text-text-primary">Insights</h3>
-                <div className="flex bg-[#18181A] rounded-full p-1 border border-white/[0.06]">
-                  {insightTabs.map((tab) => (
-                    <button
-                      key={tab.id}
-                      onClick={() => setActiveInsight(tab.id)}
-                      className={`px-4 py-1.5 text-[13px] font-medium rounded-full transition-colors ${activeInsight === tab.id
-                        ? 'bg-[#2D8CFF] text-white shadow-[0_2px_8px_rgba(45,140,255,0.4)]'
-                        : 'text-white/50 hover:text-white/80'
-                        }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <MetricRow
+              icon={
+                burnRateLevel === 'high'
+                  ? <HiArrowTrendingUp className="w-4 h-4 text-danger" />
+                  : <HiArrowTrendingDown className="w-4 h-4 text-success" />
+              }
+              label="Burn Rate"
+              value={<span className="capitalize">{burnRateLevel}</span>}
+              valueColor={
+                burnRateLevel === 'high' ? 'text-danger' : burnRateLevel === 'medium' ? 'text-warning' : 'text-success'
+              }
+              sublabel={`${Math.round(elapsedPct)}% of month elapsed`}
+            />
+          </SectionContainer>
 
-              {activeInsight === 'category' && (
-                <Suspense fallback={<InsightLoadingState />}>
-                  <SpendingDonut
-                    key={categoryChartKey}
-                    categoryTotals={summary?.categoryTotals || {}}
-                    total={totalSpent}
-                  />
-                </Suspense>
-              )}
-              {activeInsight === 'budget' && (
-                <Suspense fallback={<InsightLoadingState />}>
-                  <BudgetOverview
-                    budget={budget}
-                    categoryTotals={summary?.categoryTotals || {}}
-                  />
-                </Suspense>
-              )}
-              {activeInsight === 'trend' && (
-                <Suspense fallback={<InsightLoadingState />}>
-                  <MonthlyTrend key={trendChartKey} data={trendData} />
-                </Suspense>
-              )}
-            </GlassCard>
-          </motion.div>
+          {/* ── INSIGHTS SECTION ── */}
+          <SectionContainer title="Insights">
+            <InsightCard
+              trendData={trendData}
+              categoryTotals={summary?.categoryTotals || {}}
+              totalSpent={totalSpent}
+              budget={budget}
+              currentMonth={currentMonth}
+            />
+          </SectionContainer>
 
+          {/* ── EXPLORE SECTION (deferred) ── */}
           <Suspense
-            fallback={(
-              <motion.div variants={itemVariants}>
-                <GlassCard className="p-7 md:p-8">
+            fallback={
+              <motion.div variants={itemVariants} className="space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-[13px] font-semibold uppercase tracking-[0.12em] text-white/40">Explore</h2>
+                </div>
+                <div className="rounded-[28px] bg-[#121214] border border-white/[0.04] shadow-[0_8px_32px_rgba(0,0,0,0.5)] p-8">
                   <div className="h-28 flex items-center justify-center">
                     <LoadingSpinner size="md" />
                   </div>
-                </GlassCard>
+                </div>
               </motion.div>
-            )}
+            }
           >
             {showDeferredSections ? (
               <DashboardDeferredSections
@@ -588,12 +523,15 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
                 onDownloadMonthlySummary={handleDownloadMonthlySummary}
               />
             ) : (
-              <motion.div variants={itemVariants}>
-                <GlassCard className="p-7 md:p-8">
+              <motion.div variants={itemVariants} className="space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-[13px] font-semibold uppercase tracking-[0.12em] text-white/40">Explore</h2>
+                </div>
+                <div className="rounded-[28px] bg-[#121214] border border-white/[0.04] shadow-[0_8px_32px_rgba(0,0,0,0.5)] p-8">
                   <div className="h-28 flex items-center justify-center">
                     <LoadingSpinner size="md" />
                   </div>
-                </GlassCard>
+                </div>
               </motion.div>
             )}
           </Suspense>
