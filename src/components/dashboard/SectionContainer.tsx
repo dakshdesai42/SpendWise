@@ -2,7 +2,7 @@ import { motion } from 'framer-motion';
 import { itemVariants } from '../../utils/animations';
 
 interface SectionContainerProps {
-  title: string;
+  title?: string;
   children: React.ReactNode;
   rightElement?: React.ReactNode;
 }

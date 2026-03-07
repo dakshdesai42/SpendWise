@@ -3,7 +3,7 @@ import clsx from 'clsx';
 
 const variants = {
   primary:
-    'bg-[#2D8CFF] hover:bg-[#1C7AE5] text-white shadow-[0_8px_32px_-4px_rgba(45,140,255,0.6)]',
+    'bg-[#2D8CFF] hover:bg-[#1C7AE5] text-white',
   secondary:
     'bg-[#18181A] hover:bg-[#202022] text-white/90 border border-white/[0.06] shadow-[0_4px_16px_rgba(0,0,0,0.4)]',
   danger:

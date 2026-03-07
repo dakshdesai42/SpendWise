@@ -3,6 +3,7 @@ interface DashboardCardProps {
   value?: React.ReactNode;
   secondary?: React.ReactNode;
   actions?: React.ReactNode;
+  inlineButtons?: React.ReactNode; // New prop for the "Add Expense / Income" row
   children?: React.ReactNode;
   className?: string;
 }
@@ -12,25 +13,36 @@ export default function DashboardCard({
   value,
   secondary,
   actions,
+  inlineButtons,
   children,
   className = '',
 }: DashboardCardProps) {
   return (
-    <div className={`px-6 py-5 ${className}`}>
+    <div className={`px-6 py-6 flex flex-col items-center text-center ${className}`}>
       {label && (
-        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35 mb-2">
+        <p className="text-[13px] font-medium tracking-wide text-white/50 mb-2">
           {label}
         </p>
       )}
+      
       {value && (
-        <div className="text-[2.75rem] font-light tracking-tight text-white leading-none">
+        <div className="text-[3.5rem] font-bold tracking-tight text-white leading-none mb-1">
           {value}
         </div>
       )}
+      
       {secondary && (
-        <p className="text-[13px] text-white/40 mt-2 font-medium">{secondary}</p>
+        <p className="text-[14px] text-white/50 mb-6 font-medium">{secondary}</p>
       )}
-      {actions && <div className="mt-4">{actions}</div>}
+
+      {inlineButtons && (
+        <div className="w-full mb-6">
+          {inlineButtons}
+        </div>
+      )}
+
+      {actions && <div className="w-full">{actions}</div>}
+      
       {children}
     </div>
   );

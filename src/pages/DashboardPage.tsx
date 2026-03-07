@@ -103,7 +103,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (user?.uid && !demoMode) {
-      autoPostRecurring({ userId: user.uid, month: currentMonth }).catch(() => {});
+      autoPostRecurring({ userId: user.uid, month: currentMonth }).catch(() => { });
     }
   }, [user?.uid, currentMonth, demoMode, autoPostRecurring]);
 
@@ -125,7 +125,7 @@ export default function DashboardPage() {
     const warmup = () => {
       if (canceled) return;
       prefetchDashboardChunks.forEach((load) => {
-        load().catch(() => {});
+        load().catch(() => { });
       });
     };
 
@@ -402,40 +402,62 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
             </motion.div>
           )}
 
+          {/* Greeting Header */}
+          <motion.div variants={itemVariants} className="px-2 pt-2">
+            <h1 className="text-3xl font-bold text-white tracking-tight">
+              Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, {profile?.displayName?.split(' ')[0] || 'there'}
+            </h1>
+            <p className="text-[15px] text-white/50 mt-1 font-medium">Here&apos;s your spending overview</p>
+          </motion.div>
+
           {/* ── MONEY SECTION ── */}
-          <SectionContainer title="Money">
+          <SectionContainer>
             {/* Primary spend card */}
             <DashboardCard
-              label="Spent This Month"
+              label="SPENT THIS MONTH"
               value={formatCurrency(totalSpent, hostCurrency)}
               secondary={
                 <>
                   &asymp; {formatCurrency(totalSpentHome, homeCurrency)} &middot; {summary?.transactionCount || 0} transactions
                 </>
               }
+              inlineButtons={
+                <div className="flex gap-3 px-2">
+                  <Button
+                    className="flex-1 py-3.5 !rounded-full !bg-white/10 hover:!bg-white/15 !text-white !font-bold text-[15px] backdrop-blur-md border border-white/5"
+                    onClick={startAddIncomeFlow}
+                  >
+                    Add Income
+                  </Button>
+                  <Button
+                    className="flex-1 py-3.5 !rounded-full !bg-accent-primary hover:!bg-accent-primary/90 !text-white !font-bold text-[15px] shadow-[0_0_20px_rgba(10,132,255,0.3)]"
+                    onClick={startAddExpenseFlow}
+                  >
+                    + Add Expense
+                  </Button>
+                </div>
+              }
               actions={
                 budget ? (
-                  <div className="space-y-3">
+                  <div className="space-y-3 px-2">
                     {/* Budget progress bar */}
                     <div className="flex items-center justify-between mb-1.5">
-                      <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
-                        budgetPercent > 100
-                          ? 'bg-danger/15 text-danger'
+                      <span className={`text-[13px] font-semibold px-3 py-1 rounded-full ${budgetPercent > 100
+                          ? 'bg-danger/20 text-danger'
                           : budgetPercent > 85
-                            ? 'bg-warning/15 text-warning'
-                            : 'bg-success/15 text-success'
-                      }`}>
+                            ? 'bg-warning/20 text-warning'
+                            : 'bg-success/20 text-success'
+                        }`}>
                         {budgetPercent > 100 ? 'Over budget' : budgetPercent > 85 ? 'Watch it' : 'On track'}
                       </span>
-                      <span className="text-xs text-white/30">
+                      <span className="text-[13px] font-medium text-white/40">
                         {Math.round(budgetPercent)}% of {formatCurrency(budget.overall, hostCurrency)}
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                    <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
                       <motion.div
-                        className={`h-full rounded-full ${
-                          budgetPercent > 100 ? 'bg-danger' : budgetPercent > 85 ? 'bg-warning' : 'bg-success'
-                        }`}
+                        className={`h-full rounded-full ${budgetPercent > 100 ? 'bg-danger' : budgetPercent > 85 ? 'bg-warning' : 'bg-success'
+                          }`}
                         initial={{ width: 0 }}
                         animate={{ width: `${Math.min(budgetPercent, 100)}%` }}
                         transition={{ duration: 0.8, ease: 'easeOut', delay: 0.2 }}
