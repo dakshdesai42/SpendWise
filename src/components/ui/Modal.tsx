@@ -207,7 +207,8 @@ export default function Modal({ isOpen, onClose, title, children, size = 'md' }:
             className={`relative w-full ${sizeClasses[size]} md:mx-4 rounded-t-[32px] md:rounded-[32px] border border-white/[0.04] bg-[#121214] shadow-[0_-8px_40px_rgba(0,0,0,0.8)] flex flex-col`}
             style={{
               y: dragY,
-              maxHeight: 'calc(100dvh - var(--safe-area-top) - var(--safe-area-bottom) - 1.1rem)',
+              minHeight: 'calc(100dvh - var(--safe-area-top) - 1.1rem)',
+              maxHeight: 'calc(100dvh - var(--safe-area-top) - 1.1rem)',
             }}
             initial={{ y: '100%', opacity: 0 }}
             animate={{ y: 0, opacity: 1, transition: { type: 'spring', stiffness: 400, damping: 38, mass: 0.8 } }}
@@ -249,7 +250,7 @@ export default function Modal({ isOpen, onClose, title, children, size = 'md' }:
             {/* Scrollable body */}
             <div
               ref={contentRef}
-              className="overflow-y-auto overscroll-contain px-5 pb-6 md:px-6 md:pb-7"
+              className="flex-1 overflow-y-auto overscroll-contain px-5 pb-6 md:px-6 md:pb-7 flex flex-col"
               style={{
                 paddingBottom: contentBottomPadding,
                 scrollPaddingBottom: contentBottomPadding,

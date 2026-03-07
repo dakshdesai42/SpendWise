@@ -45,10 +45,10 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, x: -100 }}
-      className="relative rounded-2xl overflow-hidden group touch-pan-y"
+      className="relative overflow-hidden group touch-pan-y"
     >
       {/* Background Action Container */}
-      <div className="absolute inset-0 flex items-center justify-between px-6 bg-[#18181A]">
+      <div className="absolute inset-0 flex items-center justify-between px-6 bg-[#18181A]/50">
         {/* Left Action (Edit) */}
         <div className="flex items-center justify-start flex-1 h-full text-[#2D8CFF]">
           {onEdit && <HiPencil className="w-6 h-6 drop-shadow-[0_0_8px_rgba(45,140,255,0.6)]" />}
@@ -68,10 +68,10 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
         dragConstraints={{ left: 0, right: 0 }}
         dragElastic={{ left: onDelete ? 0.3 : 0, right: onEdit ? 0.3 : 0 }}
         onDragEnd={handleDragEnd}
-        whileHover={{ backgroundColor: 'rgba(255,255,255,0.03)' }}
+        whileHover={{ backgroundColor: 'rgba(255,255,255,0.02)' }}
         whileTap={{ cursor: 'grabbing', scale: 0.98 }}
         {...longPress}
-        className="relative z-10 flex items-center gap-4 px-4 py-4 md:px-5 bg-black cursor-grab shadow-[[-10px_0_20px_rgba(0,0,0,0.5),10px_0_20px_rgba(0,0,0,0.5)]] transition-colors select-none [-webkit-touch-callout:none]"
+        className="relative z-10 flex items-center gap-4 px-4 py-4 md:px-5 bg-transparent cursor-grab transition-colors select-none [-webkit-touch-callout:none]"
       >
         <CardContent cat={cat} expense={expense} hostCurrency={hostCurrency} isIncome={isIncome} />
 

@@ -1,27 +1,29 @@
-import { HiPlus } from 'react-icons/hi2';
-import Button from '../ui/Button';
+import { Link } from 'react-router-dom';
+import { HiUser } from 'react-icons/hi2';
+import { useAuth } from '../../context/AuthContext';
 
-export default function Header({ onAddExpense }: { onAddExpense?: () => void }) {
+export default function Header() {
+  const { user } = useAuth();
 
   return (
-    <header
-      className="app-page-header mb-4"
-    >
-      <div className="flex items-start sm:items-center justify-between gap-4">
-        {/* Greeting text was moved out of standard header to DashboardPage */}
-        <div className="h-6 w-1 lg:hidden"></div>
+    <header className="app-page-header mb-2 px-4">
+      <div className="flex items-center justify-between">
+        <div className="w-10 h-10"></div> {/* Spacer for symmetry if needed, or scan icon */}
 
-        {/* Only show the Add button on desktop — mobile uses the FAB */}
-        {onAddExpense && (
-          <Button
-            onClick={onAddExpense}
-            size="sm"
-            icon={<HiPlus className="w-4 h-4" />}
-            className="hidden lg:flex"
-          >
-            Add
-          </Button>
-        )}
+        <Link
+          to="/settings"
+          className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center border border-white/5 hover:bg-white/15 transition-colors"
+        >
+          {user?.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt="Profile"
+              className="w-full h-full rounded-full object-cover"
+            />
+          ) : (
+            <HiUser className="w-5 h-5 text-white/70" />
+          )}
+        </Link>
       </div>
     </header>
   );

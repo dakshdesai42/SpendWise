@@ -139,10 +139,10 @@ export default function DashboardPage() {
       };
     }
 
-    const timeout = window.setTimeout(warmup, 300);
+    const timeout = setTimeout(warmup, 300);
     return () => {
       canceled = true;
-      window.clearTimeout(timeout);
+      clearTimeout(timeout);
     };
   }, []);
 
@@ -355,13 +355,13 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
   return (
     <PullToRefresh onRefresh={handleRetryDataLoad}>
       <div>
-        <Header onAddExpense={openAddEntrySheet} />
+        <Header />
 
         <motion.div
           variants={containerVariants}
           initial="initial"
           animate="animate"
-          className="app-page-content space-y-8 md:space-y-10"
+          className="app-page-content space-y-6 md:space-y-8"
         >
           {/* Status badges */}
           {(demoMode || streak > 0 || (!loggedToday && !demoMode && recentExpenses.length > 0)) && (
@@ -402,25 +402,13 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
             </motion.div>
           )}
 
-          {/* Greeting Header */}
-          <motion.div variants={itemVariants} className="px-2 pt-2">
-            <h1 className="text-3xl font-bold text-white tracking-tight">
-              Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, {profile?.displayName?.split(' ')[0] || 'there'}
-            </h1>
-            <p className="text-[15px] text-white/50 mt-1 font-medium">Here&apos;s your spending overview</p>
-          </motion.div>
+
 
           {/* ── MONEY SECTION ── */}
-          <SectionContainer>
+          <motion.div variants={itemVariants} className="pt-4 pb-2">
             {/* Primary spend card */}
             <DashboardCard
-              label="SPENT THIS MONTH"
               value={formatCurrency(totalSpent, hostCurrency)}
-              secondary={
-                <>
-                  &asymp; {formatCurrency(totalSpentHome, homeCurrency)} &middot; {summary?.transactionCount || 0} transactions
-                </>
-              }
               inlineButtons={
                 <div className="flex gap-3 px-2">
                   <Button
@@ -443,10 +431,10 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
                     {/* Budget progress bar */}
                     <div className="flex items-center justify-between mb-1.5">
                       <span className={`text-[13px] font-semibold px-3 py-1 rounded-full ${budgetPercent > 100
-                          ? 'bg-danger/20 text-danger'
-                          : budgetPercent > 85
-                            ? 'bg-warning/20 text-warning'
-                            : 'bg-success/20 text-success'
+                        ? 'bg-danger/20 text-danger'
+                        : budgetPercent > 85
+                          ? 'bg-warning/20 text-warning'
+                          : 'bg-success/20 text-success'
                         }`}>
                         {budgetPercent > 100 ? 'Over budget' : budgetPercent > 85 ? 'Watch it' : 'On track'}
                       </span>
@@ -497,7 +485,7 @@ Upcoming 30 days: ${formatCurrency(upcoming30Total, hostCurrency)}`;
               }
               sublabel={`${Math.round(elapsedPct)}% of month elapsed`}
             />
-          </SectionContainer>
+          </motion.div>
 
           {/* ── INSIGHTS SECTION ── */}
           <SectionContainer title="Insights">

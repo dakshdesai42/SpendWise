@@ -15,7 +15,7 @@ export default function ExpenseList({ expenses, onEdit, onDelete, emptyMessage }
   }
 
   return (
-    <div className="flex flex-col gap-1 md:gap-2">
+    <div className="flex flex-col divide-y divide-white/[0.04]">
       <AnimatePresence mode="popLayout">
         {expenses.map((expense) => (
           <ExpenseCard

@@ -24,13 +24,13 @@ export default function DashboardCard({
           {label}
         </p>
       )}
-      
+
       {value && (
-        <div className="text-[3.5rem] font-bold tracking-tight text-white leading-none mb-1">
+        <div className="text-[4.5rem] md:text-[5.5rem] font-semibold tracking-tighter text-white leading-none mb-3">
           {value}
         </div>
       )}
-      
+
       {secondary && (
         <p className="text-[14px] text-white/50 mb-6 font-medium">{secondary}</p>
       )}
@@ -42,7 +42,7 @@ export default function DashboardCard({
       )}
 
       {actions && <div className="w-full">{actions}</div>}
-      
+
       {children}
     </div>
   );
