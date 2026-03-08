@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   HiHome,
   HiCreditCard,
+  HiUserGroup,
   HiChartPie,
   HiCog6Tooth,
 } from 'react-icons/hi2';
@@ -10,6 +11,7 @@ import {
 const navItems = [
   { to: '/dashboard', icon: HiHome, label: 'Dashboard' },
   { to: '/expenses', icon: HiCreditCard, label: 'Expenses' },
+  { to: '/split', icon: HiUserGroup, label: 'Split' },
   { to: '/budgets', icon: HiChartPie, label: 'Budgets' },
   { to: '/settings', icon: HiCog6Tooth, label: 'Settings' },
 ];

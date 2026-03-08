@@ -2,7 +2,6 @@ import { lazy, Suspense, useState, useEffect, useMemo, useCallback } from 'react
 import { motion, AnimatePresence } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useFAB } from '../context/FABContext';
 import { format, addMonths, subMonths } from 'date-fns';
 import { HiPlus, HiChevronLeft, HiChevronRight, HiArrowUpTray, HiTrash, HiPause, HiPlay } from 'react-icons/hi2';
 import { useAuth } from '../context/AuthContext';
@@ -40,7 +39,6 @@ const ImportModal = lazy(() => import('../components/import/ImportModal'));
 export default function ExpensesPage() {
   const { user, demoMode } = useAuth();
   const { hostCurrency } = useCurrency();
-  const { setFABAction } = useFAB();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -76,12 +74,6 @@ export default function ExpensesPage() {
     setEditingExpense(null);
     setShowForm(true);
   }, []);
-
-  // Register FAB.
-  useEffect(() => {
-    setFABAction(() => openAddEntrySheet());
-    return () => setFABAction(null);
-  }, [openAddEntrySheet, setFABAction]);
 
   useEffect(() => {
     const state = location.state as { openAddExpense?: boolean } | null;

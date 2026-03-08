@@ -106,3 +106,42 @@ export interface ProcessingFile {
     status: 'pending' | 'done' | 'error';
     count: number;
 }
+
+export interface SplitExpense {
+    id?: string;
+    description: string;
+    amount: number;
+    currency: string;
+    paidBy: string;
+    participants: string[];
+    splitAmounts: Record<string, number>;
+    createdBy: string;
+    createdAt?: Date | string;
+    updatedAt?: Date | string;
+}
+
+export interface Settlement {
+    id?: string;
+    fromUid: string;
+    toUid: string;
+    amount: number;
+    currency: string;
+    note?: string;
+    createdBy: string;
+    createdAt?: Date | string;
+}
+
+export interface Friend {
+    friendUid: string;
+    displayName: string;
+    email: string;
+    addedAt?: Date | string;
+}
+
+export interface FriendBalance {
+    friendUid: string;
+    displayName: string;
+    email: string;
+    netBalance: number;
+    currency: string;
+}

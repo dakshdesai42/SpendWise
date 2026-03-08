@@ -10,6 +10,7 @@ const SignupPage = lazy(() => import('./pages/SignupPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const ExpensesPage = lazy(() => import('./pages/ExpensesPage'));
 const BudgetsPage = lazy(() => import('./pages/BudgetsPage'));
+const SplitPage = lazy(() => import('./pages/SplitPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 
@@ -28,6 +29,7 @@ export default function App() {
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/expenses" element={<ExpensesPage />} />
+            <Route path="/split" element={<SplitPage />} />
             <Route path="/budgets" element={<BudgetsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>

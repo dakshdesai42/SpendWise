@@ -1,6 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useFAB } from '../context/FABContext';
 import {
   addDays,
   differenceInCalendarDays,
@@ -49,7 +48,6 @@ const prefetchDashboardChunks = [
 export default function DashboardPage() {
   const { user, profile, demoMode, refreshProfile } = useAuth();
   const { hostCurrency, homeCurrency } = useCurrency();
-  const { setFABAction } = useFAB();
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [showAddEntrySheet, setShowAddEntrySheet] = useState(false);
   const [entryType, setEntryType] = useState<'expense' | 'income'>('expense');
@@ -169,11 +167,6 @@ export default function DashboardPage() {
     setShowAddEntrySheet(false);
     setShowExpenseForm(true);
   }, []);
-
-  useEffect(() => {
-    setFABAction(() => openAddEntrySheet());
-    return () => setFABAction(null);
-  }, [openAddEntrySheet, setFABAction]);
 
   async function handleRetryDataLoad() {
     setRetryingData(true);

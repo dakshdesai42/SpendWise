@@ -1,14 +1,13 @@
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useEffect, useMemo, useRef, useCallback, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Sidebar from './Sidebar';
 import BottomNav from './BottomNav';
-import { FABProvider, useFAB } from '../../context/FABContext';
 import { useAuth } from '../../context/AuthContext';
 import { useAutoBankSync } from '../../hooks/useAutoBankSync';
 import { hapticLight } from '../../utils/haptics';
 
-const TAB_ROUTES = ['/dashboard', '/expenses', '/budgets', '/settings'] as const;
+const TAB_ROUTES = ['/dashboard', '/expenses', '/split', '/budgets', '/settings'] as const;
 const SWIPE_DISTANCE_THRESHOLD = 72;
 const SWIPE_AXIS_RATIO = 1.2;
 const SWIPE_COOLDOWN_MS = 450;
@@ -56,7 +55,6 @@ function shouldIgnoreSwipeStart(target: EventTarget | null): boolean {
 }
 
 function Layout() {
-  const { triggerFAB } = useFAB();
   const { user, demoMode } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -75,20 +73,6 @@ function Layout() {
   const [pageDirection, setPageDirection] = useState(0);
 
   useAutoBankSync(user?.uid, demoMode);
-
-  const handleAddExpense = useCallback(() => {
-    const handled = triggerFAB();
-    if (handled) return;
-    navigate('/expenses', { state: { openAddExpense: true, source: 'fab' } });
-  }, [navigate, triggerFAB]);
-
-  useEffect(() => {
-    const handleNativeAddExpense = () => handleAddExpense();
-    window.addEventListener('spendwise-native-add-expense', handleNativeAddExpense);
-    return () => {
-      window.removeEventListener('spendwise-native-add-expense', handleNativeAddExpense);
-    };
-  }, [handleAddExpense]);
 
   useEffect(() => {
     const previousTabIndex = findTabIndex(previousPathRef.current);
@@ -236,15 +220,11 @@ function Layout() {
           </div>
         </motion.main>
       </div>
-      <BottomNav onAddExpense={handleAddExpense} />
+      <BottomNav />
     </div>
   );
 }
 
 export default function AppLayout() {
-  return (
-    <FABProvider>
-      <Layout />
-    </FABProvider>
-  );
+  return <Layout />;
 }

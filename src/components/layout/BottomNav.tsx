@@ -1,37 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Capacitor } from '@capacitor/core';
-import { hapticLight, hapticMedium } from '../../utils/haptics';
+import { hapticLight } from '../../utils/haptics';
 import { Keyboard } from '@capacitor/keyboard';
 import {
   HiHome,
   HiCreditCard,
+  HiUserGroup,
   HiChartPie,
   HiCog6Tooth,
-  HiPlus,
 } from 'react-icons/hi2';
 
-const leftItems = [
+const navItems = [
   { to: '/dashboard', icon: HiHome, label: 'Home' },
   { to: '/expenses', icon: HiCreditCard, label: 'Expenses' },
-];
-
-const rightItems = [
+  { to: '/split', icon: HiUserGroup, label: 'Split' },
   { to: '/budgets', icon: HiChartPie, label: 'Budgets' },
   { to: '/settings', icon: HiCog6Tooth, label: 'Settings' },
 ];
 
-export default function BottomNav({ onAddExpense }: { onAddExpense?: () => void }) {
+export default function BottomNav() {
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const lastAddExpenseTapRef = useRef(0);
-  const triggerAddExpense = () => {
-    const now = Date.now();
-    if (now - lastAddExpenseTapRef.current < 250) return;
-    lastAddExpenseTapRef.current = now;
-    hapticMedium();
-    onAddExpense?.();
-  };
 
   useEffect(() => {
     const isNative = Capacitor.isNativePlatform();
@@ -59,7 +49,6 @@ export default function BottomNav({ onAddExpense }: { onAddExpense?: () => void 
       if (!viewport) return;
       const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
       document.documentElement.style.setProperty('--keyboard-offset', `${Math.round(inset)}px`);
-      // Web fallback for keyboard overlap in browsers/PWAs.
       if (!isNative) {
         setKeyboardVisible(inset > 80);
       }
@@ -89,41 +78,12 @@ export default function BottomNav({ onAddExpense }: { onAddExpense?: () => void 
       }}
     >
       <div
-        className="flex items-center px-2 py-1.5 mx-auto max-w-[400px] rounded-[32px] border border-white/[0.06] bg-[#18181A]/90 backdrop-blur-2xl shadow-[0_24px_48px_rgba(0,0,0,0.8)]"
-        style={{ minHeight: '4.5rem' }}
+        className="flex items-center justify-around px-2 py-1.5 mx-auto max-w-[420px] rounded-[32px] border border-white/[0.06] bg-[#18181A]/90 backdrop-blur-2xl shadow-[0_24px_48px_rgba(0,0,0,0.8)]"
+        style={{ minHeight: '4rem' }}
       >
-        {/* Left side */}
-        <div className="flex flex-1 justify-around">
-          {leftItems.map((item) => (
-            <NavTabItem key={item.to} item={item} />
-          ))}
-        </div>
-
-        {/* Center FAB */}
-        <div className="flex items-center justify-center px-3">
-          <motion.button
-            onClick={triggerAddExpense}
-            onPointerUp={triggerAddExpense}
-            whileTap={{ scale: 0.9 }}
-            className="flex items-center justify-center rounded-full bg-[#2D8CFF] shadow-[0_4px_24px_-4px_rgba(45,140,255,0.6)]"
-            aria-label="Add transaction"
-            type="button"
-            style={{
-              width: '3.75rem',
-              height: '3.75rem',
-              marginTop: '-1.75rem',
-            }}
-          >
-            <HiPlus className="w-8 h-8 text-white" strokeWidth={2.5} />
-          </motion.button>
-        </div>
-
-        {/* Right side */}
-        <div className="flex flex-1 justify-around">
-          {rightItems.map((item) => (
-            <NavTabItem key={item.to} item={item} />
-          ))}
-        </div>
+        {navItems.map((item) => (
+          <NavTabItem key={item.to} item={item} />
+        ))}
       </div>
     </nav>
   );
@@ -134,13 +94,13 @@ function NavTabItem({ item }: { item: { to: string; icon: any; label: string } }
     <NavLink
       to={item.to}
       onClick={() => hapticLight()}
-      className="relative flex min-h-[3rem] w-[4.25rem] flex-col items-center justify-center gap-1.5 rounded-2xl py-1.5"
+      className="relative flex min-h-[3rem] w-[3.5rem] flex-col items-center justify-center gap-1 rounded-2xl py-1.5"
       aria-label={item.label}
     >
       {({ isActive }) => (
         <>
           <item.icon
-            className={`w-[22px] h-[22px] transition-colors duration-200 relative z-10 ${isActive ? 'text-[#2D8CFF]' : 'text-white/40'
+            className={`w-[21px] h-[21px] transition-colors duration-200 relative z-10 ${isActive ? 'text-[#2D8CFF]' : 'text-white/40'
               }`}
           />
           <span
@@ -149,7 +109,6 @@ function NavTabItem({ item }: { item: { to: string; icon: any; label: string } }
           >
             {item.label}
           </span>
-          {/* Active dot indicator */}
           {isActive && (
             <motion.div
               layoutId="bottomnav-dot"
