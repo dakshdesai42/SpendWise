@@ -188,8 +188,8 @@ export default function SettingsPage() {
   return (
     <div>
       <div className="app-page-header">
-        <h2 className="text-xl lg:text-2xl font-bold tracking-tight text-text-primary">Settings</h2>
-        <p className="text-sm text-text-secondary mt-1">Manage your preferences</p>
+        <h2 className="text-[17px] font-semibold text-white leading-tight">Settings</h2>
+        <p className="text-[13px] text-white/40 mt-0.5">Manage your preferences</p>
       </div>
 
       <motion.div

@@ -249,9 +249,9 @@ export default function ExpensesPage() {
         ? 'expenses'
         : filter === 'income'
           ? 'income'
-      : filter === 'recurring'
-        ? 'recurring'
-        : CATEGORIES.find((cat) => cat.id === filter)?.label || filter;
+          : filter === 'recurring'
+            ? 'recurring'
+            : CATEGORIES.find((cat) => cat.id === filter)?.label || filter;
 
     return {
       filtered: filteredExpenses,
@@ -271,7 +271,7 @@ export default function ExpensesPage() {
     <div>
       {/* Header */}
       <div className="app-page-header flex items-start sm:items-center justify-between gap-3">
-        <h2 className="text-xl lg:text-2xl font-bold tracking-tight text-text-primary">Expenses</h2>
+        <h2 className="text-[17px] font-semibold text-white leading-tight">Expenses</h2>
         <div className="flex gap-2">
           <Button
             variant="secondary"
@@ -359,9 +359,9 @@ export default function ExpensesPage() {
                     ? 'bg-[#2D8CFF] text-white border-transparent shadow-[0_2px_8px_rgba(45,140,255,0.4)]'
                     : 'bg-[#18181A] border-white/[0.06] text-white/50 hover:text-white/80'
                 )}
-                >
-                  All ({expenses.length})
-                </button>
+              >
+                All ({expenses.length})
+              </button>
               <button
                 onClick={() => setFilter('expense')}
                 className={clsx(

@@ -138,6 +138,9 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
     private let biometricResponseEventName = "spendwise-native-biometric-response"
     private let biometricEnabledDefaultsKey = "spendwise.biometric.enabled"
     private let demoModeEnabledDefaultsKey = "spendwise.demo.enabled"
+    // Keep iOS visual navigation aligned with the web design system.
+    // Set to true only when intentionally using the custom native tab chrome.
+    private let useNativeTabBar = false
     private var attachedMessageHandlers = false
     private weak var routeUserContentController: WKUserContentController?
 
@@ -161,8 +164,10 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
         super.viewDidLoad()
         view.backgroundColor = .black
         configureRootWebView()
-        setupNativeTabBar()
-        setupNativeTabSwipeGestures()
+        if useNativeTabBar {
+            setupNativeTabBar()
+            setupNativeTabSwipeGestures()
+        }
         setupBiometricLockOverlay()
         observeKeyboardVisibility()
         observeAppLifecycle()
@@ -255,14 +260,18 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
     private func attachMessageHandlersIfNeeded() {
         guard !attachedMessageHandlers, let webView = bridge?.webView else { return }
         let userContentController = webView.configuration.userContentController
-        userContentController.removeScriptMessageHandler(forName: routeHandlerName)
+        if useNativeTabBar {
+            userContentController.removeScriptMessageHandler(forName: routeHandlerName)
+        }
         userContentController.removeScriptMessageHandler(forName: modalHandlerName)
         userContentController.removeScriptMessageHandler(forName: toastHandlerName)
         userContentController.removeScriptMessageHandler(forName: confirmHandlerName)
         userContentController.removeScriptMessageHandler(forName: csvImportHandlerName)
         userContentController.removeScriptMessageHandler(forName: demoModeHandlerName)
         userContentController.removeScriptMessageHandler(forName: biometricHandlerName)
-        userContentController.add(self, name: routeHandlerName)
+        if useNativeTabBar {
+            userContentController.add(self, name: routeHandlerName)
+        }
         userContentController.add(self, name: modalHandlerName)
         userContentController.add(self, name: toastHandlerName)
         userContentController.add(self, name: confirmHandlerName)
@@ -481,6 +490,7 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
     }
 
     private func handleRouteMessage(_ body: Any) {
+        guard useNativeTabBar else { return }
         var path: String?
         var isVisible: Bool?
 

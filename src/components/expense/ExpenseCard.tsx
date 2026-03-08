@@ -1,6 +1,6 @@
 import { useState, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useMotionValue, useTransform } from 'framer-motion';
 import { HiPencil, HiTrash } from 'react-icons/hi2';
 import { CATEGORY_MAP, INCOME_CATEGORY_MAP } from '../../utils/constants';
 import { formatCurrency, formatDate } from '../../utils/formatters';
@@ -20,6 +20,10 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
   // Threshold for triggering actions
   const actionThreshold = 60;
   const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
+  const dragX = useMotionValue(0);
+  const actionsOpacity = useTransform(dragX, [-12, 0, 12], [1, 0, 1]);
+  const leftActionOpacity = useTransform(dragX, [0, 18, 60], [0, 0.5, 1]);
+  const rightActionOpacity = useTransform(dragX, [-60, -18, 0], [1, 0.5, 0]);
 
   const longPress = useLongPress({
     onLongPress: () => {
@@ -48,21 +52,25 @@ export default memo(function ExpenseCard({ expense, onEdit, onDelete }: { expens
       className="relative overflow-hidden group touch-pan-y"
     >
       {/* Background Action Container */}
-      <div className="absolute inset-0 flex items-center justify-between px-6 bg-[#18181A]/50">
+      <motion.div
+        style={{ opacity: actionsOpacity }}
+        className="pointer-events-none absolute inset-0 flex items-center justify-between px-6 bg-[#18181A]/50"
+      >
         {/* Left Action (Edit) */}
-        <div className="flex items-center justify-start flex-1 h-full text-[#2D8CFF]">
+        <motion.div style={{ opacity: leftActionOpacity }} className="flex items-center justify-start flex-1 h-full text-[#2D8CFF]">
           {onEdit && <HiPencil className="w-6 h-6 drop-shadow-[0_0_8px_rgba(45,140,255,0.6)]" />}
-        </div>
+        </motion.div>
 
         {/* Right Action (Delete) */}
-        <div className="flex items-center justify-end flex-1 h-full text-[#FF453A]">
+        <motion.div style={{ opacity: rightActionOpacity }} className="flex items-center justify-end flex-1 h-full text-[#FF453A]">
           {onDelete && <HiTrash className="w-6 h-6 drop-shadow-[0_0_8px_rgba(255,69,58,0.6)]" />}
-        </div>
-      </div>
+        </motion.div>
+      </motion.div>
 
       {/* Foreground Draggable Card */}
       <motion.div
         layoutId={`expense-card-${expense.id}`}
+        style={{ x: dragX }}
         drag={onEdit || onDelete ? 'x' : false}
         dragSnapToOrigin
         dragConstraints={{ left: 0, right: 0 }}

@@ -3,12 +3,24 @@ import { HiUser } from 'react-icons/hi2';
 import { useAuth } from '../../context/AuthContext';
 
 export default function Header() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const displayName =
+    profile?.displayName?.trim() ||
+    user?.displayName?.trim() ||
+    user?.email?.split('@')[0] ||
+    'there';
 
   return (
     <header className="app-page-header mb-2 px-4">
       <div className="flex items-center justify-between">
-        <div className="w-10 h-10"></div> {/* Spacer for symmetry if needed, or scan icon */}
+        <div className="min-w-0 pr-3">
+          <p className="text-[17px] font-semibold text-white leading-tight truncate">
+            {greeting}, {displayName}
+          </p>
+        </div>
 
         <Link
           to="/settings"

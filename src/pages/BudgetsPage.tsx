@@ -80,8 +80,8 @@ export default function BudgetsPage() {
     <div>
       <div className="app-page-header flex items-start sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl lg:text-2xl font-bold tracking-tight text-text-primary">Budgets</h2>
-          <p className="text-sm text-text-secondary mt-1">{formatMonth(currentMonth)}</p>
+          <h2 className="text-[17px] font-semibold text-white leading-tight">Budgets</h2>
+          <p className="text-[13px] text-white/40 mt-0.5">{formatMonth(currentMonth)}</p>
         </div>
         <Button
           onClick={() => setShowForm(true)}

@@ -192,10 +192,6 @@ html.ios-native {
   --liquid-nav-shadow: 0 -14px 34px rgba(0, 0, 0, 0.52);
 }
 
-html.ios-native [data-ios-liquid-tabbar='true'] {
-  display: none !important;
-}
-
 html.expense-flow-open [data-ios-liquid-tabbar='true'] {
   opacity: 0;
   pointer-events: none;
