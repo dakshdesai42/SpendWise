@@ -79,8 +79,8 @@ export default function SplitPage() {
       {/* Header */}
       <div className="app-page-header flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-[17px] font-semibold text-white leading-tight">Split</h1>
-          <p className="text-[13px] text-white/40 mt-0.5">Split expenses with friends</p>
+          <h1 className="text-[2rem] md:text-[2.5rem] font-bold tracking-tighter text-white leading-tight">Split</h1>
+          <p className="text-[14px] text-white/50 mt-1 font-medium">Split expenses with friends</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -141,8 +141,8 @@ export default function SplitPage() {
                 key={t}
                 onClick={() => { hapticLight(); setTab(t); }}
                 className={`flex-1 py-2.5 rounded-xl text-[13px] font-semibold transition-colors ${tab === t
-                    ? 'bg-white/[0.08] text-white'
-                    : 'text-white/40'
+                  ? 'bg-white/[0.08] text-white'
+                  : 'text-white/40'
                   }`}
               >
                 {t === 'balances' ? 'Balances' : 'Activity'}

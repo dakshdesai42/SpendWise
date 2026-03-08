@@ -270,8 +270,8 @@ export default function ExpensesPage() {
   return (
     <div>
       {/* Header */}
-      <div className="app-page-header flex items-start sm:items-center justify-between gap-3">
-        <h2 className="text-[17px] font-semibold text-white leading-tight">Expenses</h2>
+      <div className="app-page-header flex items-start sm:items-center justify-between gap-3 mb-6">
+        <h1 className="text-[2rem] md:text-[2.5rem] font-bold tracking-tighter text-white leading-tight">Expenses</h1>
         <div className="flex gap-2">
           <Button
             variant="secondary"

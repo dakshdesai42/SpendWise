@@ -17,9 +17,9 @@ export default function Header() {
     <header className="app-page-header mb-2 px-4">
       <div className="flex items-center justify-between">
         <div className="min-w-0 pr-3">
-          <p className="text-[17px] font-semibold text-white leading-tight truncate">
+          <h1 className="text-[2rem] md:text-[2.5rem] font-bold tracking-tighter text-white leading-tight truncate">
             {greeting}, {displayName}
-          </p>
+          </h1>
         </div>
 
         <Link
