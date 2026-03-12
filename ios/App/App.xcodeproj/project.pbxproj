@@ -15,6 +15,16 @@
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
+		E1A44A2F3C6B4D5E9A102201 /* SpendWiseNativeCore in Frameworks */ = {isa = PBXBuildFile; productRef = E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */; };
+		FB00A1000000000000000001 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FB00A1000000000000000002 /* GoogleService-Info.plist */; };
+		FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2010000000000000002 /* FirestoreHelpers.swift */; };
+		FB00A2020000000000000001 /* FirebaseAuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2020000000000000002 /* FirebaseAuthService.swift */; };
+		FB00A2030000000000000001 /* FirebaseExpensesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2030000000000000002 /* FirebaseExpensesService.swift */; };
+		FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2040000000000000002 /* FirebaseRecurringService.swift */; };
+		FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2050000000000000002 /* FirebaseBudgetService.swift */; };
+		FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2060000000000000002 /* FirebaseGoalsService.swift */; };
+		FB00A3000000000000000001 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000002 /* FirebaseAuth */; };
+		FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000004 /* FirebaseFirestore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,6 +38,13 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		FB00A1000000000000000002 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
+		FB00A2010000000000000002 /* FirestoreHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirestoreHelpers.swift; sourceTree = "<group>"; };
+		FB00A2020000000000000002 /* FirebaseAuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAuthService.swift; sourceTree = "<group>"; };
+		FB00A2030000000000000002 /* FirebaseExpensesService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseExpensesService.swift; sourceTree = "<group>"; };
+		FB00A2040000000000000002 /* FirebaseRecurringService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseRecurringService.swift; sourceTree = "<group>"; };
+		FB00A2050000000000000002 /* FirebaseBudgetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseBudgetService.swift; sourceTree = "<group>"; };
+		FB00A2060000000000000002 /* FirebaseGoalsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGoalsService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -36,6 +53,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
+				E1A44A2F3C6B4D5E9A102201 /* SpendWiseNativeCore in Frameworks */,
+				FB00A3000000000000000001 /* FirebaseAuth in Frameworks */,
+				FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -62,16 +82,39 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				FB00A4000000000000000001 /* Services */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
 				504EC3131FED79650016851F /* Info.plist */,
+				FB00A1000000000000000002 /* GoogleService-Info.plist */,
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		FB00A4000000000000000001 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				FB00A4000000000000000002 /* Firebase */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		FB00A4000000000000000002 /* Firebase */ = {
+			isa = PBXGroup;
+			children = (
+				FB00A2010000000000000002 /* FirestoreHelpers.swift */,
+				FB00A2020000000000000002 /* FirebaseAuthService.swift */,
+				FB00A2030000000000000002 /* FirebaseExpensesService.swift */,
+				FB00A2040000000000000002 /* FirebaseRecurringService.swift */,
+				FB00A2050000000000000002 /* FirebaseBudgetService.swift */,
+				FB00A2060000000000000002 /* FirebaseGoalsService.swift */,
+			);
+			path = Firebase;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -92,6 +135,9 @@
 			name = App;
 			packageProductDependencies = (
 				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
+				E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */,
+				FB00A3000000000000000002 /* FirebaseAuth */,
+				FB00A3000000000000000004 /* FirebaseFirestore */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -124,6 +170,8 @@
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
+				E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */,
+				FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -145,6 +193,7 @@
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				504EC30D1FED79650016851F /* Main.storyboard in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
+				FB00A1000000000000000001 /* GoogleService-Info.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -156,6 +205,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */,
+				FB00A2020000000000000001 /* FirebaseAuthService.swift in Sources */,
+				FB00A2030000000000000001 /* FirebaseExpensesService.swift in Sources */,
+				FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */,
+				FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */,
+				FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -230,7 +285,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -281,7 +336,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -299,7 +354,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 9PV995QYXS;
 				INFOPLIST_FILE = App/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -308,6 +363,7 @@
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SPENDWISE_LAUNCH_MODE = web;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -322,7 +378,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 9PV995QYXS;
 				INFOPLIST_FILE = App/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -330,6 +386,7 @@
 				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SPENDWISE_LAUNCH_MODE = native;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -364,13 +421,43 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "CapApp-SPM";
 		};
+		E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../native/SpendWiseNativeCore;
+		};
 /* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 11.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */;
 			productName = "CapApp-SPM";
+		};
+		E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */;
+			productName = SpendWiseNativeCore;
+		};
+		FB00A3000000000000000002 /* FirebaseAuth */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAuth;
+		};
+		FB00A3000000000000000004 /* FirebaseFirestore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFirestore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

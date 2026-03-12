@@ -12,10 +12,10 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.1.0"),
-        .package(name: "CapacitorHaptics", path: "../../../node_modules/@capacitor/haptics"),
-        .package(name: "CapacitorKeyboard", path: "../../../node_modules/@capacitor/keyboard"),
-        .package(name: "CapacitorSplashScreen", path: "../../../node_modules/@capacitor/splash-screen"),
-        .package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar")
+        .package(name: "CapacitorHaptics", path: "../../../web-app/node_modules/@capacitor/haptics"),
+        .package(name: "CapacitorKeyboard", path: "../../../web-app/node_modules/@capacitor/keyboard"),
+        .package(name: "CapacitorSplashScreen", path: "../../../web-app/node_modules/@capacitor/splash-screen"),
+        .package(name: "CapacitorStatusBar", path: "../../../web-app/node_modules/@capacitor/status-bar")
     ],
     targets: [
         .target(

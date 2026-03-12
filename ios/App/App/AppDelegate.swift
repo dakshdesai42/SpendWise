@@ -4,6 +4,11 @@ import WebKit
 import ObjectiveC.runtime
 import LocalAuthentication
 import UniformTypeIdentifiers
+import FirebaseCore
+#if canImport(SpendWiseNativeCore)
+import SwiftUI
+import SpendWiseNativeCore
+#endif
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -12,9 +17,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     private var didConfigureRootWebView = false
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        FirebaseApp.configure()
         window?.backgroundColor = .black
         DispatchQueue.main.async { [weak self] in
             self?.configureRootWebView()
+            self?.presentNativePrototypeIfNeeded()
         }
         return true
     }
@@ -95,6 +102,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         return nil
+    }
+
+    private func presentNativePrototypeIfNeeded() {
+        #if canImport(SpendWiseNativeCore)
+        guard NativePrototypeLaunchOptions.shouldPresent else { return }
+        guard #available(iOS 17.0, *) else { return }
+        guard let rootViewController = window?.rootViewController else { return }
+        guard rootViewController.presentedViewController == nil else { return }
+
+        let host = UIHostingController(rootView: SpendWiseNativePrototypeHostView())
+        host.modalPresentationStyle = .fullScreen
+        rootViewController.present(host, animated: false)
+        #endif
     }
 
 }
@@ -1492,3 +1512,919 @@ private enum NativeCSVImportError: LocalizedError {
         }
     }
 }
+
+#if canImport(SpendWiseNativeCore)
+private enum NativePrototypeLaunchOptions {
+    static var shouldPresent: Bool {
+        let process = ProcessInfo.processInfo
+        if process.arguments.contains("--native-prototype") {
+            return true
+        }
+        if process.environment["SPENDWISE_NATIVE_PROTOTYPE"] == "1" {
+            return true
+        }
+        if let bundleLaunchMode = Bundle.main.object(forInfoDictionaryKey: "SpendWiseLaunchMode") as? String {
+            let normalizedMode = bundleLaunchMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalizedMode == "native" {
+                return true
+            }
+            if normalizedMode == "web" {
+                return false
+            }
+        }
+        return UserDefaults.standard.bool(forKey: "spendwise.native.prototype.enabled")
+    }
+}
+
+@available(iOS 17.0, *)
+private struct SpendWiseNativePrototypeHostView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedTab = 0
+    @State private var activeUserId: String?
+    @State private var activeProfile: UserProfile?
+    @State private var stateStore: AppStateStore
+    @State private var bootstrapper: AppBootstrapper
+    @State private var startupCoordinator: StartupCoordinator
+    @State private var authViewModel: AuthFlowViewModel
+    @State private var dashboardViewModel: DashboardViewModel
+    @State private var expensesViewModel: ExpensesFeatureViewModel
+    @State private var budgetViewModel: BudgetViewModel
+    @State private var showAddExpenseSheet = false
+    @State private var showAddIncomeSheet = false
+    @State private var editingExpense: Expense?
+    @State private var showEditExpenseSheet = false
+    @State private var toastManager = ToastManager()
+
+    private let monthKey: String
+
+    init() {
+        let useFirebase = FirebaseApp.app() != nil
+
+        let authService: any AuthActionService
+        let expensesService: any ExpensesService
+        let recurringService: any RecurringService & RecurringSkipService
+        let budgetService: any BudgetDataService
+        let goalsService: any GoalsService
+
+        if useFirebase {
+            let fbAuth = FirebaseAuthService()
+            let fbExpenses = FirebaseExpensesService()
+            let fbRecurring = FirebaseRecurringService()
+            let fbBudget = FirebaseBudgetService()
+            let fbGoals = FirebaseGoalsService()
+            authService = fbAuth
+            expensesService = fbExpenses
+            recurringService = fbRecurring
+            budgetService = fbBudget
+            goalsService = fbGoals
+        } else {
+            let store = NativePrototypeDataStore()
+            let stubAuth = NativePrototypeAuthService(store: store)
+            let stubExpenses = NativePrototypeExpensesService(store: store)
+            let stubRecurring = NativePrototypeRecurringService(store: store)
+            let stubBudget = NativePrototypeBudgetService(store: store)
+            let stubGoals = NativePrototypeGoalsService(store: store)
+            authService = stubAuth
+            expensesService = stubExpenses
+            recurringService = stubRecurring
+            budgetService = stubBudget
+            goalsService = stubGoals
+        }
+
+        let initialMonth = MonthKeyFormatter.monthKey(for: Date())
+        let state = AppStateStore(initialPhase: .authLoading)
+        let bootstrapper = AppBootstrapper(
+            stateStore: state,
+            authService: authService,
+            expensesService: expensesService,
+            recurringService: recurringService,
+            budgetService: budgetService,
+            goalsService: goalsService
+        )
+
+        _stateStore = State(initialValue: state)
+        _bootstrapper = State(initialValue: bootstrapper)
+        _startupCoordinator = State(initialValue: StartupCoordinator(bootstrapper: bootstrapper))
+        _authViewModel = State(initialValue: AuthFlowViewModel(authService: authService))
+        _dashboardViewModel = State(initialValue: DashboardViewModel(
+            expensesService: expensesService,
+            recurringService: recurringService,
+            budgetService: budgetService
+        ))
+        _expensesViewModel = State(initialValue: ExpensesFeatureViewModel(
+            month: initialMonth,
+            expensesService: expensesService,
+            recurringService: recurringService
+        ))
+        _budgetViewModel = State(initialValue: BudgetViewModel(
+            month: initialMonth,
+            budgetService: budgetService,
+            expensesService: expensesService
+        ))
+
+        monthKey = initialMonth
+    }
+
+    var body: some View {
+        ZStack {
+            content
+            ToastOverlay(manager: toastManager)
+        }
+        .preferredColorScheme(.dark)
+        .tint(Color(red: 10/255, green: 132/255, blue: 255/255))
+        .task {
+            await startBootstrap()
+        }
+        .onChange(of: authViewModel.signedInUserId) { _, nextUserId in
+            Task {
+                await handleAuthChange(nextUserId)
+            }
+        }
+        .sheet(isPresented: $showAddExpenseSheet) {
+            if let userId = activeUserId {
+                AddExpenseSheet(
+                    currencyCode: activeProfile?.hostCurrency ?? "USD"
+                ) { draft in
+                    let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                    if success {
+                        toastManager.show("Expense added", style: .success)
+                        try? await dashboardViewModel.load(userId: userId, month: monthKey)
+                    }
+                    return success
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: $showAddIncomeSheet) {
+            if let userId = activeUserId {
+                AddIncomeSheet(
+                    currencyCode: activeProfile?.hostCurrency ?? "USD"
+                ) { draft in
+                    let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                    if success {
+                        toastManager.show("Income added", style: .success)
+                        try? await dashboardViewModel.load(userId: userId, month: monthKey)
+                    }
+                    return success
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: $showEditExpenseSheet) {
+            if let userId = activeUserId, let expense = editingExpense {
+                AddExpenseSheet(
+                    currencyCode: expense.currency,
+                    editingExpense: expense
+                ) { draft in
+                    let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                    if success {
+                        toastManager.show("Entry updated", style: .success)
+                        try? await dashboardViewModel.load(userId: userId, month: monthKey)
+                    }
+                    return success
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch stateStore.phase {
+        case .authLoading:
+            loadingView("Checking session…")
+
+        case .dataLoading:
+            loadingView("Loading your data…")
+
+        case .authRequired:
+            NativeAuthView(viewModel: authViewModel)
+
+        case .ready:
+            TabView(selection: $selectedTab) {
+                NativeDashboardView(
+                    viewModel: dashboardViewModel,
+                    profile: activeProfile,
+                    userId: activeUserId ?? "",
+                    month: monthKey,
+                    onAddExpense: { type in
+                        if type == .income {
+                            showAddIncomeSheet = true
+                        } else {
+                            showAddExpenseSheet = true
+                        }
+                    },
+                    onProfileTap: {
+                        withAnimation { selectedTab = 3 }
+                    }
+                )
+                .tabItem {
+                    Label("Home", systemImage: "house.fill")
+                }
+                .tag(0)
+
+                NativeExpensesView(
+                    viewModel: expensesViewModel,
+                    userId: activeUserId ?? "",
+                    currencyCode: activeProfile?.hostCurrency ?? "USD",
+                    onAddExpense: {
+                        showAddExpenseSheet = true
+                    },
+                    onEditExpense: { expense in
+                        editingExpense = expense
+                        showEditExpenseSheet = true
+                    },
+                    toastManager: toastManager
+                )
+                .tabItem {
+                    Label("Ledger", systemImage: "book.fill")
+                }
+                .tag(1)
+
+                NativeBudgetView(
+                    viewModel: budgetViewModel,
+                    userId: activeUserId ?? "",
+                    currencyCode: activeProfile?.hostCurrency ?? "USD",
+                    toastManager: toastManager
+                )
+                .tabItem {
+                    Label("Budget", systemImage: "chart.pie.fill")
+                }
+                .tag(2)
+
+                NativeSettingsView(
+                    profile: activeProfile,
+                    onSignOut: {
+                        Task { _ = await authViewModel.signOut() }
+                    },
+                    onRefresh: {
+                        Task { await refreshLoadedData() }
+                    }
+                )
+                .tabItem {
+                    Label("Settings", systemImage: "gearshape.fill")
+                }
+                .tag(3)
+            }
+            .tint(.white)
+            .toolbarBackground(SpendWiseColors.background, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
+            .toolbarColorScheme(.dark, for: .tabBar)
+            .onAppear {
+                let appearance = UITabBarAppearance()
+                appearance.configureWithOpaqueBackground()
+                appearance.backgroundColor = UIColor(SpendWiseColors.background)
+                appearance.stackedLayoutAppearance.normal.iconColor = UIColor.white.withAlphaComponent(0.45)
+                appearance.stackedLayoutAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]
+                appearance.stackedLayoutAppearance.selected.iconColor = UIColor.white
+                appearance.stackedLayoutAppearance.selected.titleTextAttributes = [.foregroundColor: UIColor.white]
+                UITabBar.appearance().standardAppearance = appearance
+                UITabBar.appearance().scrollEdgeAppearance = appearance
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 50)
+                    .onEnded { value in
+                        let horizontal = value.translation.width
+                        let vertical = value.translation.height
+                        guard abs(horizontal) > abs(vertical) else { return }
+                        if horizontal < 0, selectedTab < 3 {
+                            withAnimation(.easeInOut(duration: 0.25)) { selectedTab += 1 }
+                        } else if horizontal > 0, selectedTab > 0 {
+                            withAnimation(.easeInOut(duration: 0.25)) { selectedTab -= 1 }
+                        }
+                    }
+            )
+
+        case .error(let message):
+            errorView(message)
+        }
+    }
+
+    private func loadingView(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            ProgressView()
+                .tint(.white)
+                .controlSize(.large)
+            Text(message)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(Color(red: 255/255, green: 159/255, blue: 10/255))
+
+            Text("Something went wrong")
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+
+            Text(message)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .multilineTextAlignment(.center)
+
+            Button {
+                Task { await startBootstrap() }
+            } label: {
+                Text("Try Again")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Color(red: 10/255, green: 132/255, blue: 255/255))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+        }
+        .padding(24)
+        .frame(maxWidth: 360)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private func startBootstrap() async {
+        await startupCoordinator.start(month: monthKey)
+        await refreshLoadedData()
+    }
+
+    private func handleAuthChange(_ userId: String?) async {
+        guard userId != nil else {
+            activeUserId = nil
+            activeProfile = nil
+            stateStore.setPhase(.authRequired)
+            return
+        }
+
+        await startupCoordinator.start(month: monthKey)
+        await refreshLoadedData()
+    }
+
+    private func refreshLoadedData() async {
+        guard let snapshot = bootstrapper.snapshot else { return }
+        activeUserId = snapshot.userId
+        activeProfile = snapshot.profile
+        try? await dashboardViewModel.load(
+            userId: snapshot.userId,
+            month: snapshot.month
+        )
+        await expensesViewModel.load(
+            userId: snapshot.userId,
+            month: snapshot.month
+        )
+        await budgetViewModel.load(userId: snapshot.userId)
+    }
+}
+
+private actor NativePrototypeDataStore {
+    private(set) var currentUserId: String?
+    private var profilesByUserId: [String: UserProfile] = [:]
+    private var expensesByUserMonth: [String: [Expense]] = [:]
+    private var recurringRulesByUser: [String: [RecurringRule]] = [:]
+    private var skippedOccurrenceKeysByUser: [String: Set<String>] = [:]
+    private var budgetsByUserMonth: [String: BudgetData] = [:]
+    private var activeGoalsCountByUser: [String: Int] = [:]
+    private let calendar = Calendar.current
+
+    init() {}
+
+    func sessionUserId() -> String? {
+        currentUserId
+    }
+
+    func setSessionUserId(_ userId: String?) {
+        currentUserId = userId
+    }
+
+    func profile(userId: String) -> UserProfile? {
+        profilesByUserId[userId]
+    }
+
+    func upsertProfile(_ profile: UserProfile) {
+        profilesByUserId[profile.id] = profile
+    }
+
+    func ensureSeedData(userId: String, displayName: String = "SpendWise User", email: String = "user@spendwise.app", homeCurrency: String = "USD", hostCurrency: String = "USD") {
+        if profilesByUserId[userId] == nil {
+            profilesByUserId[userId] = UserProfile(
+                id: userId,
+                displayName: displayName,
+                email: email,
+                homeCurrency: homeCurrency,
+                hostCurrency: hostCurrency
+            )
+        }
+
+        let currentMonth = MonthKeyFormatter.monthKey(for: Date(), calendar: calendar)
+        let monthStoreKey = monthlyStoreKey(userId: userId, month: currentMonth)
+
+        if expensesByUserMonth[monthStoreKey] == nil {
+            let now = Date()
+            expensesByUserMonth[monthStoreKey] = [
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Chipotle",
+                    category: "food",
+                    amount: Decimal(string: "14.25")!,
+                    currency: "USD",
+                    date: now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Uber to campus",
+                    category: "transport",
+                    amount: Decimal(string: "12.80")!,
+                    currency: "USD",
+                    date: now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Trader Joe's groceries",
+                    category: "food",
+                    amount: Decimal(string: "67.42")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -1, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Amazon - headphones",
+                    category: "shopping",
+                    amount: Decimal(string: "49.99")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -1, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "CVS Pharmacy",
+                    category: "health",
+                    amount: Decimal(string: "23.15")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -2, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Movie tickets",
+                    category: "entertainment",
+                    amount: Decimal(string: "28.00")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -3, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Coursera subscription",
+                    category: "education",
+                    amount: Decimal(string: "39.00")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -4, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Waymo ride",
+                    category: "transport",
+                    amount: Decimal(string: "15.30")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -5, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "DoorDash dinner",
+                    category: "food",
+                    amount: Decimal(string: "24.10")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -5, to: now) ?? now,
+                    month: currentMonth,
+                    type: .expense
+                ),
+                Expense(
+                    id: UUID().uuidString,
+                    userId: userId,
+                    note: "Paycheck",
+                    category: "salary",
+                    amount: Decimal(string: "2100.00")!,
+                    currency: "USD",
+                    date: calendar.date(byAdding: .day, value: -6, to: now) ?? now,
+                    month: currentMonth,
+                    type: .income
+                ),
+            ]
+        }
+
+        if recurringRulesByUser[userId] == nil {
+            let firstOfMonth = MonthKeyNavigator.date(from: currentMonth, calendar: calendar) ?? Date()
+            recurringRulesByUser[userId] = [
+                RecurringRule(
+                    id: "rent-\(userId)",
+                    userId: userId,
+                    note: "Rent",
+                    amount: Decimal(string: "950.00")!,
+                    category: "rent",
+                    currency: "USD",
+                    frequency: .monthly,
+                    startDate: firstOfMonth,
+                    isActive: true
+                ),
+                RecurringRule(
+                    id: "gym-\(userId)",
+                    userId: userId,
+                    note: "Gym membership",
+                    amount: Decimal(string: "29.99")!,
+                    category: "health",
+                    currency: "USD",
+                    frequency: .monthly,
+                    startDate: calendar.date(byAdding: .day, value: -14, to: Date()) ?? Date(),
+                    isActive: true
+                ),
+                RecurringRule(
+                    id: "netflix-\(userId)",
+                    userId: userId,
+                    note: "Netflix",
+                    amount: Decimal(string: "15.49")!,
+                    category: "entertainment",
+                    currency: "USD",
+                    frequency: .monthly,
+                    startDate: firstOfMonth,
+                    isActive: true
+                ),
+                RecurringRule(
+                    id: "spotify-\(userId)",
+                    userId: userId,
+                    note: "Spotify Premium",
+                    amount: Decimal(string: "10.99")!,
+                    category: "subscription",
+                    currency: "USD",
+                    frequency: .monthly,
+                    startDate: firstOfMonth,
+                    isActive: true
+                ),
+            ]
+        }
+
+        if budgetsByUserMonth[monthStoreKey] == nil {
+            budgetsByUserMonth[monthStoreKey] = BudgetData(
+                overall: Decimal(string: "2500.00")!,
+                categories: [
+                    "food": Decimal(string: "600.00")!,
+                    "transport": Decimal(string: "300.00")!,
+                    "rent": Decimal(string: "950.00")!,
+                    "entertainment": Decimal(string: "200.00")!,
+                    "shopping": Decimal(string: "250.00")!,
+                    "health": Decimal(string: "100.00")!,
+                    "education": Decimal(string: "100.00")!,
+                ],
+                currency: "USD"
+            )
+        }
+        if activeGoalsCountByUser[userId] == nil {
+            activeGoalsCountByUser[userId] = 2
+        }
+        if skippedOccurrenceKeysByUser[userId] == nil {
+            skippedOccurrenceKeysByUser[userId] = []
+        }
+    }
+
+    func monthlyExpenses(userId: String, month: String) -> [Expense] {
+        expensesByUserMonth[monthlyStoreKey(userId: userId, month: month), default: []]
+    }
+
+    func addExpense(_ expense: Expense) {
+        let normalizedMonth = expense.month ?? MonthKeyFormatter.monthKey(for: expense.date, calendar: calendar)
+        let key = monthlyStoreKey(userId: expense.userId, month: normalizedMonth)
+        var current = expensesByUserMonth[key, default: []]
+        current.append(expense)
+        expensesByUserMonth[key] = current
+    }
+
+    func updateExpense(_ expense: Expense) {
+        removeExpense(expenseId: expense.id)
+        addExpense(expense)
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) {
+        let key = monthlyStoreKey(userId: userId, month: month)
+        var monthExpenses = expensesByUserMonth[key, default: []]
+        monthExpenses.removeAll { $0.id == expenseId }
+        expensesByUserMonth[key] = monthExpenses
+    }
+
+    func removeExpense(expenseId: String) {
+        for key in expensesByUserMonth.keys {
+            var values = expensesByUserMonth[key, default: []]
+            let originalCount = values.count
+            values.removeAll { $0.id == expenseId }
+            if values.count != originalCount {
+                expensesByUserMonth[key] = values
+            }
+        }
+    }
+
+    func recurringRules(userId: String) -> [RecurringRule] {
+        recurringRulesByUser[userId, default: []]
+    }
+
+    func deleteRecurringRule(userId: String, ruleId: String) {
+        var rules = recurringRulesByUser[userId, default: []]
+        rules.removeAll { $0.id == ruleId }
+        recurringRulesByUser[userId] = rules
+
+        for key in expensesByUserMonth.keys where key.hasPrefix("\(userId)::") {
+            var values = expensesByUserMonth[key, default: []]
+            values.removeAll { $0.recurringId == ruleId }
+            expensesByUserMonth[key] = values
+        }
+    }
+
+    func skippedOccurrenceKeys(userId: String) -> Set<String> {
+        skippedOccurrenceKeysByUser[userId, default: []]
+    }
+
+    func budget(userId: String, month: String) -> BudgetData? {
+        budgetsByUserMonth[monthlyStoreKey(userId: userId, month: month)]
+    }
+
+    func setBudget(userId: String, month: String, budget: BudgetData) {
+        budgetsByUserMonth[monthlyStoreKey(userId: userId, month: month)] = budget
+    }
+
+    func removeBudget(userId: String, month: String) {
+        budgetsByUserMonth.removeValue(forKey: monthlyStoreKey(userId: userId, month: month))
+    }
+
+    func activeGoalsCount(userId: String) -> Int {
+        activeGoalsCountByUser[userId, default: 0]
+    }
+
+    func hasRecurringOccurrence(userId: String, month: String, occurrenceKey: String) -> Bool {
+        let key = monthlyStoreKey(userId: userId, month: month)
+        return expensesByUserMonth[key, default: []].contains { $0.recurringOccurrenceKey == occurrenceKey }
+    }
+
+    private func monthlyStoreKey(userId: String, month: String) -> String {
+        "\(userId)::\(month)"
+    }
+}
+
+private final class NativePrototypeAuthService: AuthActionService {
+    private let store: NativePrototypeDataStore
+
+    init(store: NativePrototypeDataStore) {
+        self.store = store
+    }
+
+    func currentUserId() async throws -> String? {
+        await store.sessionUserId()
+    }
+
+    func loadProfile(userId: String) async throws -> UserProfile {
+        if let profile = await store.profile(userId: userId) {
+            return profile
+        }
+        throw NSError(domain: "NativePrototypeAuthService", code: 404, userInfo: [
+            NSLocalizedDescriptionKey: "Profile not found."
+        ])
+    }
+
+    func signOut() async throws {
+        await store.setSessionUserId(nil)
+    }
+
+    func signIn(email: String, password: String) async throws -> String {
+        guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Email is required."
+            ])
+        }
+        guard !password.isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Password is required."
+            ])
+        }
+
+        let userId = "demo-user"
+        await store.ensureSeedData(
+            userId: userId,
+            displayName: "Daksh",
+            email: email.lowercased(),
+            homeCurrency: "INR",
+            hostCurrency: "USD"
+        )
+        await store.setSessionUserId(userId)
+        return userId
+    }
+
+    func signUp(
+        email: String,
+        password: String,
+        displayName: String,
+        homeCurrency: String,
+        hostCurrency: String
+    ) async throws -> String {
+        guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Email is required."
+            ])
+        }
+        guard password.count >= 6 else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Password must be at least 6 characters."
+            ])
+        }
+        let cleanDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userId = cleanDisplayName.isEmpty ? "demo-user" : "user-\(abs(cleanDisplayName.hashValue))"
+        await store.ensureSeedData(
+            userId: userId,
+            displayName: cleanDisplayName.isEmpty ? "SpendWise User" : cleanDisplayName,
+            email: email.lowercased(),
+            homeCurrency: homeCurrency,
+            hostCurrency: hostCurrency
+        )
+        await store.setSessionUserId(userId)
+        return userId
+    }
+
+    func sendPasswordReset(email: String) async throws {
+        guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Email is required."
+            ])
+        }
+    }
+}
+
+private final class NativePrototypeExpensesService: ExpensesService {
+    private let store: NativePrototypeDataStore
+    private let calendar = Calendar.current
+
+    init(store: NativePrototypeDataStore) {
+        self.store = store
+    }
+
+    func expenses(userId: String, month: String) async throws -> [Expense] {
+        await store.ensureSeedData(userId: userId)
+        return await store.monthlyExpenses(userId: userId, month: month)
+    }
+
+    func addExpense(_ expense: Expense) async throws {
+        var normalized = expense
+        let normalizedDate = calendar.startOfDay(for: expense.date)
+        normalized.date = normalizedDate
+        normalized.month = expense.month ?? MonthKeyFormatter.monthKey(for: normalizedDate, calendar: calendar)
+        await store.addExpense(normalized)
+    }
+
+    func updateExpense(_ expense: Expense) async throws {
+        var normalized = expense
+        let normalizedDate = calendar.startOfDay(for: expense.date)
+        normalized.date = normalizedDate
+        normalized.month = expense.month ?? MonthKeyFormatter.monthKey(for: normalizedDate, calendar: calendar)
+        await store.updateExpense(normalized)
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) async throws {
+        await store.deleteExpense(userId: userId, expenseId: expenseId, month: month)
+    }
+}
+
+private final class NativePrototypeRecurringService: RecurringService, RecurringSkipService {
+    private let store: NativePrototypeDataStore
+    private let calendar = Calendar.current
+    private let calculator = UpcomingBillsCalculator(calendar: .current)
+
+    init(store: NativePrototypeDataStore) {
+        self.store = store
+    }
+
+    func recurringRules(userId: String) async throws -> [RecurringRule] {
+        await store.ensureSeedData(userId: userId)
+        return await store.recurringRules(userId: userId)
+    }
+
+    func autoPost(userId: String, month: String) async throws {
+        await store.ensureSeedData(userId: userId)
+        let rules = await store.recurringRules(userId: userId)
+        let skipped = await store.skippedOccurrenceKeys(userId: userId)
+
+        guard let monthStart = MonthKeyNavigator.date(from: month, calendar: calendar),
+              let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart),
+              let monthEnd = calendar.date(byAdding: .day, value: -1, to: nextMonthStart),
+              let span = calendar.dateComponents([.day], from: monthStart, to: monthEnd).day else {
+            return
+        }
+
+        let upcoming = calculator.calculate(
+            rules: rules,
+            from: monthStart,
+            daysAhead: max(span, 0),
+            skippedOccurrenceKeys: skipped
+        )
+
+        for bill in upcoming {
+            let billMonth = MonthKeyFormatter.monthKey(for: bill.dueDate, calendar: calendar)
+            guard billMonth == month else { continue }
+            let occurrenceKey = "\(bill.recurringRuleId):\(DayKeyFormatter.dayKey(for: bill.dueDate, calendar: calendar))"
+            let exists = await store.hasRecurringOccurrence(userId: userId, month: month, occurrenceKey: occurrenceKey)
+            if exists { continue }
+
+            let expense = Expense(
+                id: UUID().uuidString,
+                userId: userId,
+                note: bill.note,
+                category: bill.category,
+                amount: bill.amount,
+                amountHome: bill.amount,
+                exchangeRate: Decimal(string: "1.0"),
+                currency: bill.currency,
+                date: bill.dueDate,
+                month: month,
+                type: .expense,
+                isRecurring: true,
+                recurringId: bill.recurringRuleId,
+                recurringOccurrenceKey: occurrenceKey
+            )
+            await store.addExpense(expense)
+        }
+    }
+
+    func deleteRecurringRule(userId: String, ruleId: String) async throws {
+        await store.deleteRecurringRule(userId: userId, ruleId: ruleId)
+    }
+
+    func skippedOccurrenceKeys(userId: String, from startDate: Date, daysAhead: Int) async throws -> Set<String> {
+        _ = startDate
+        _ = daysAhead
+        return await store.skippedOccurrenceKeys(userId: userId)
+    }
+}
+
+private final class NativePrototypeBudgetService: BudgetDataService {
+    private let store: NativePrototypeDataStore
+
+    init(store: NativePrototypeDataStore) {
+        self.store = store
+    }
+
+    func monthlyBudget(userId: String, month: String) async throws -> Decimal? {
+        await store.ensureSeedData(userId: userId)
+        return await store.budget(userId: userId, month: month)?.overall
+    }
+
+    func loadBudget(userId: String, month: String) async throws -> BudgetData? {
+        await store.ensureSeedData(userId: userId)
+        return await store.budget(userId: userId, month: month)
+    }
+
+    func saveBudget(userId: String, month: String, budget: BudgetData) async throws {
+        await store.setBudget(userId: userId, month: month, budget: budget)
+    }
+
+    func deleteBudget(userId: String, month: String) async throws {
+        await store.removeBudget(userId: userId, month: month)
+    }
+}
+
+private final class NativePrototypeGoalsService: GoalsService {
+    private let store: NativePrototypeDataStore
+
+    init(store: NativePrototypeDataStore) {
+        self.store = store
+    }
+
+    func activeGoalsCount(userId: String) async throws -> Int {
+        await store.ensureSeedData(userId: userId)
+        return await store.activeGoalsCount(userId: userId)
+    }
+}
+#endif

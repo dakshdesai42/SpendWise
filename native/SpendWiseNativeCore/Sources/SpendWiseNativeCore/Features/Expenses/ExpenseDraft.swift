@@ -1,0 +1,84 @@
+import Foundation
+
+public struct ExpenseDraft: Equatable, Sendable {
+    public var amount: Decimal
+    public var amountHome: Decimal?
+    public var exchangeRate: Decimal?
+    public var category: String
+    public var note: String
+    public var date: Date
+    public var currency: String
+    public var type: EntryType
+    public var isRecurring: Bool
+    public var recurringFrequency: RecurringFrequency?
+    public var recurringId: String?
+    public var recurringOccurrenceKey: String?
+
+    public init(
+        amount: Decimal,
+        amountHome: Decimal? = nil,
+        exchangeRate: Decimal? = nil,
+        category: String,
+        note: String,
+        date: Date,
+        currency: String,
+        type: EntryType = .expense,
+        isRecurring: Bool = false,
+        recurringFrequency: RecurringFrequency? = nil,
+        recurringId: String? = nil,
+        recurringOccurrenceKey: String? = nil
+    ) {
+        self.amount = amount
+        self.amountHome = amountHome
+        self.exchangeRate = exchangeRate
+        self.category = category
+        self.note = note
+        self.date = date
+        self.currency = currency
+        self.type = type
+        self.isRecurring = isRecurring
+        self.recurringFrequency = recurringFrequency
+        self.recurringId = recurringId
+        self.recurringOccurrenceKey = recurringOccurrenceKey
+    }
+}
+
+public struct ExpensePatch: Equatable, Sendable {
+    public var amount: Decimal?
+    public var amountHome: Decimal?
+    public var exchangeRate: Decimal?
+    public var category: String?
+    public var note: String?
+    public var date: Date?
+    public var currency: String?
+    public var type: EntryType?
+    public var isRecurring: Bool?
+    public var recurringId: String?
+    public var recurringOccurrenceKey: String?
+
+    public init(
+        amount: Decimal? = nil,
+        amountHome: Decimal? = nil,
+        exchangeRate: Decimal? = nil,
+        category: String? = nil,
+        note: String? = nil,
+        date: Date? = nil,
+        currency: String? = nil,
+        type: EntryType? = nil,
+        isRecurring: Bool? = nil,
+        recurringId: String? = nil,
+        recurringOccurrenceKey: String? = nil
+    ) {
+        self.amount = amount
+        self.amountHome = amountHome
+        self.exchangeRate = exchangeRate
+        self.category = category
+        self.note = note
+        self.date = date
+        self.currency = currency
+        self.type = type
+        self.isRecurring = isRecurring
+        self.recurringId = recurringId
+        self.recurringOccurrenceKey = recurringOccurrenceKey
+    }
+}

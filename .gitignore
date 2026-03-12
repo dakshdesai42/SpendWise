@@ -27,6 +27,12 @@ android/build/
 # Firebase Functions
 functions/lib
 functions/node_modules
+web-app/functions/lib/
+web-app/functions/node_modules/
+
+# Native Swift package build artifacts
+native/SpendWiseNativeCore/.build/
+native/SpendWiseNativeCore/.swiftpm/
 
 # Editor directories and files
 .vscode/*

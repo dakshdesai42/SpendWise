@@ -1,0 +1,247 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+public struct AddIncomeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var amountText: String = ""
+    @State private var selectedCategory: String = "salary"
+    @State private var note: String = ""
+    @State private var date: Date = Date()
+    @State private var isSubmitting = false
+    @State private var errorMessage: String?
+
+    private let currencyCode: String
+    private let onSubmit: (ExpenseDraft) async -> Bool
+
+    private let categories = [
+        "salary", "freelance", "investment",
+        "gift", "refund", "rental", "other"
+    ]
+
+    public init(
+        currencyCode: String = "USD",
+        onSubmit: @escaping (ExpenseDraft) async -> Bool
+    ) {
+        self.currencyCode = currencyCode
+        self.onSubmit = onSubmit
+    }
+
+    public var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: SpendWiseSpacing.xxl) {
+                    amountSection
+                    categoryGrid
+                    formFields
+                    if let error = errorMessage {
+                        errorView(error)
+                    }
+                    submitButton
+                }
+                .padding(SpendWiseSpacing.xl)
+            }
+            .background(SpendWiseColors.background.ignoresSafeArea())
+            .navigationTitle("New Income")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+            }
+            #if os(iOS)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            #endif
+        }
+    }
+
+    // MARK: - Amount
+
+    private var amountSection: some View {
+        VStack(spacing: SpendWiseSpacing.sm) {
+            Text(currencyCode)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+
+            TextField("0.00", text: $amountText)
+                .font(.system(size: 52, weight: .bold, design: .rounded))
+                .foregroundStyle(SpendWiseColors.accentGreen)
+                .multilineTextAlignment(.center)
+                #if os(iOS)
+                .keyboardType(.decimalPad)
+                #endif
+                .tint(SpendWiseColors.accentGreen)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.lg)
+    }
+
+    // MARK: - Category Grid
+
+    private var categoryGrid: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("SOURCE")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .tracking(1)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3), spacing: SpendWiseSpacing.sm) {
+                ForEach(categories, id: \.self) { category in
+                    categoryButton(category)
+                }
+            }
+        }
+    }
+
+    private func categoryButton(_ category: String) -> some View {
+        let info = CategoryIcon.info(for: category)
+        let isSelected = selectedCategory == category
+
+        return Button {
+            HapticFeedback.selection()
+            withAnimation(.spring(response: 0.25)) { selectedCategory = category }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: info.symbol)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(info.color)
+                }
+                Text(info.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, SpendWiseSpacing.md)
+            .background(isSelected ? info.color.opacity(0.08) : Color.clear)
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .strokeBorder(isSelected ? info.color.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.5 : 0.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Form Fields
+
+    private var formFields: some View {
+        VStack(spacing: SpendWiseSpacing.lg) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("NOTE")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .tracking(1)
+                TextField("Where did this come from?", text: $note)
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .tint(SpendWiseColors.accentGreen)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(SpendWiseColors.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                            .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
+                    )
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("DATE")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .tracking(1)
+                DatePicker("", selection: $date, displayedComponents: .date)
+                    .datePickerStyle(.compact)
+                    .labelsHidden()
+                    .tint(SpendWiseColors.accentGreen)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(SpendWiseColors.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                    .colorScheme(.dark)
+            }
+        }
+    }
+
+    // MARK: - Error
+
+    private func errorView(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(SpendWiseColors.accentRed)
+            Text(message)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.accentRed)
+        }
+        .padding(SpendWiseSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SpendWiseColors.accentRed.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    // MARK: - Submit
+
+    private var submitButton: some View {
+        Button {
+            Task { await submit() }
+        } label: {
+            HStack(spacing: 8) {
+                if isSubmitting {
+                    ProgressView()
+                        .tint(.white)
+                        .controlSize(.small)
+                }
+                Text("Add Income")
+                    .font(SpendWiseFont.subheadline)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(SpendWiseColors.accentGreen)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isSubmitting)
+        .padding(.top, SpendWiseSpacing.sm)
+    }
+
+    private func submit() async {
+        errorMessage = nil
+
+        guard let amount = Decimal(string: amountText), amount > 0 else {
+            errorMessage = "Enter a valid amount."
+            return
+        }
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        let draft = ExpenseDraft(
+            amount: amount,
+            category: selectedCategory,
+            note: note,
+            date: date,
+            currency: currencyCode,
+            type: .income
+        )
+
+        let success = await onSubmit(draft)
+        if success {
+            HapticFeedback.success()
+            dismiss()
+        } else {
+            HapticFeedback.error()
+            errorMessage = "Failed to save. Please try again."
+        }
+    }
+}
+#endif

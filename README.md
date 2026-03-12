@@ -1,16 +1,31 @@
-# React + Vite
+# SpendWise (Native-First Layout)
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+This repo is now split so native iOS work is isolated from the web shell.
 
-Currently, two official plugins are available:
+## Native iOS workspace (primary)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- Xcode project: `/Users/dakshdesai/Documents/New project/SpendWise/ios/App/App.xcodeproj`
+- Native Swift core: `/Users/dakshdesai/Documents/New project/SpendWise/native/SpendWiseNativeCore`
 
-## React Compiler
+Open native app:
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+```bash
+open "/Users/dakshdesai/Documents/New project/SpendWise/ios/App/App.xcodeproj"
+```
 
-## Expanding the ESLint configuration
+The shared `App` scheme is configured for native prototype launch on Run.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Web/Capacitor workspace (separate)
+
+- Web app moved to: `/Users/dakshdesai/Documents/New project/SpendWise/web-app`
+- All web source, Firebase functions, and Android project live there.
+
+Run web app:
+
+```bash
+cd "/Users/dakshdesai/Documents/New project/SpendWise/web-app"
+npm install
+npm run dev
+```
+
+Capacitor iOS path in `web-app/capacitor.config.json` points to `../ios`.
