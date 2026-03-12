@@ -20,6 +20,7 @@ public final class BudgetViewModel {
     public private(set) var budget: BudgetData?
     public private(set) var spentByCategory: [String: Decimal] = [:]
     public private(set) var totalSpent: Decimal = 0
+    public private(set) var insights: BudgetInsights?
 
     public private(set) var isLoading = false
     public private(set) var isSaving = false
@@ -46,6 +47,7 @@ public final class BudgetViewModel {
     private let budgetService: BudgetDataService
     private let expensesService: ExpensesService?
     private let calendar: Calendar
+    private let referenceDateProvider: () -> Date
 
     public static let availableCategories = [
         "food", "transport", "rent", "entertainment",
@@ -56,12 +58,14 @@ public final class BudgetViewModel {
         month: String = MonthKeyFormatter.monthKey(for: Date()),
         budgetService: BudgetDataService,
         expensesService: ExpensesService? = nil,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        referenceDateProvider: @escaping () -> Date = Date.init
     ) {
         self.month = month
         self.budgetService = budgetService
         self.expensesService = expensesService
         self.calendar = calendar
+        self.referenceDateProvider = referenceDateProvider
     }
 
     public func load(userId: String) async {
@@ -85,6 +89,7 @@ public final class BudgetViewModel {
                 spentByCategory = byCategory
                 totalSpent = total
             }
+            recalculateInsights()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -167,6 +172,7 @@ public final class BudgetViewModel {
             isEditing = false
             editCategories = []
             recalculateOverall()
+            recalculateInsights()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -189,6 +195,7 @@ public final class BudgetViewModel {
             editOverall = "0.00"
             spentByCategory = [:]
             totalSpent = 0
+            insights = nil
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -219,6 +226,18 @@ public final class BudgetViewModel {
         return budget.overall - totalSpent
     }
 
+    public var projectedMonthEndSpend: Decimal? {
+        insights?.projectedMonthEndSpend
+    }
+
+    public var safeToSpendToday: Decimal? {
+        insights?.safeToSpendToday
+    }
+
+    public var projectedOverage: Decimal? {
+        insights?.projectedOverage
+    }
+
     private func recalculateOverall() {
         let sum = editCategories.compactMap { Decimal(string: $0.amount) }.reduce(Decimal.zero, +)
         let formatter = NumberFormatter()
@@ -226,5 +245,15 @@ public final class BudgetViewModel {
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         editOverall = formatter.string(from: NSDecimalNumber(decimal: sum)) ?? "0.00"
+    }
+
+    private func recalculateInsights() {
+        insights = BudgetInsightsCalculator.calculate(
+            month: month,
+            budget: budget?.overall,
+            spent: totalSpent,
+            referenceDate: referenceDateProvider(),
+            calendar: calendar
+        )
     }
 }

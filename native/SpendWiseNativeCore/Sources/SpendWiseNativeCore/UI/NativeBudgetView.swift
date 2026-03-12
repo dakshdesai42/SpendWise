@@ -6,6 +6,7 @@ public struct NativeBudgetView: View {
     private let userId: String
     private let currencyCode: String
     private let toastManager: ToastManager?
+    private let onBudgetChanged: (() -> Void)?
 
     @State private var showDeleteConfirm = false
 
@@ -13,12 +14,14 @@ public struct NativeBudgetView: View {
         viewModel: BudgetViewModel,
         userId: String = "",
         currencyCode: String = "USD",
-        toastManager: ToastManager? = nil
+        toastManager: ToastManager? = nil,
+        onBudgetChanged: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.userId = userId
         self.currencyCode = currencyCode
         self.toastManager = toastManager
+        self.onBudgetChanged = onBudgetChanged
     }
 
     public var body: some View {
@@ -41,6 +44,7 @@ public struct NativeBudgetView: View {
                     if success {
                         HapticFeedback.success()
                         toastManager?.show("Budget deleted", style: .success)
+                        onBudgetChanged?()
                     } else {
                         HapticFeedback.error()
                         toastManager?.show("Failed to delete budget", style: .error)
@@ -236,8 +240,55 @@ public struct NativeBudgetView: View {
                             .foregroundStyle(viewModel.remaining >= 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentRed)
                     }
                 }
+
+                HStack(spacing: SpendWiseSpacing.md) {
+                    budgetMetricCard(
+                        title: "Safe Today",
+                        value: viewModel.safeToSpendToday.map { CurrencyFormatter.format($0, currencyCode: currencyCode) } ?? "—",
+                        accent: SpendWiseColors.accentGreen
+                    )
+                    budgetMetricCard(
+                        title: "Projected Finish",
+                        value: viewModel.projectedMonthEndSpend.map { CurrencyFormatter.format($0, currencyCode: currencyCode) } ?? "—",
+                        accent: viewModel.insights?.isProjectedToOverspend == true ? SpendWiseColors.accentOrange : SpendWiseColors.accentBlue
+                    )
+                }
+
+                if let insights = viewModel.insights, insights.isProjectedToOverspend {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.accentOrange)
+                        Text("At this pace you may finish about \(CurrencyFormatter.format(insights.projectedOverage, currencyCode: currencyCode)) over budget.")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.accentOrange)
+                    }
+                    .padding(.horizontal, SpendWiseSpacing.md)
+                    .padding(.vertical, SpendWiseSpacing.sm)
+                    .background(SpendWiseColors.accentOrange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                }
             }
         }
+    }
+
+    private func budgetMetricCard(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .tracking(0.8)
+            Text(value)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
     }
 
     private func categoryBreakdown(_ budget: BudgetData) -> some View {
@@ -479,6 +530,7 @@ public struct NativeBudgetView: View {
                 if success {
                     HapticFeedback.success()
                     toastManager?.show("Budget saved", style: .success)
+                    onBudgetChanged?()
                 } else {
                     HapticFeedback.error()
                 }

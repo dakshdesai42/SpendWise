@@ -58,7 +58,7 @@ public struct NativeExpensesView: View {
             }
         } message: {
             if let expense = expenseToDelete {
-                Text("Delete \"\(expense.note.isEmpty ? CategoryIcon.info(for: expense.category).label : expense.note)\" for \(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))?")
+                Text("Delete \"\(expense.cleanedMerchantName)\" for \(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))?")
             }
         }
     }
@@ -68,6 +68,7 @@ public struct NativeExpensesView: View {
             Section {
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
                     monthSelector
+                    searchAndFilterControls
                     filterBar
                     summaryCard
                 }
@@ -165,6 +166,114 @@ public struct NativeExpensesView: View {
     }
 
     // MARK: - Filter Bar
+
+    private var searchAndFilterControls: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            searchField
+
+            HStack(spacing: SpendWiseSpacing.sm) {
+                amountField(
+                    title: "Min",
+                    text: Binding(
+                        get: { viewModel.minimumAmountText },
+                        set: { viewModel.minimumAmountText = $0 }
+                    )
+                )
+                amountField(
+                    title: "Max",
+                    text: Binding(
+                        get: { viewModel.maximumAmountText },
+                        set: { viewModel.maximumAmountText = $0 }
+                    )
+                )
+            }
+
+            if viewModel.hasActiveSearchFilters {
+                HStack {
+                    Text("\(viewModel.filteredExpenses.count) match\(viewModel.filteredExpenses.count == 1 ? "" : "es")")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    Spacer()
+                    Button("Clear Search") {
+                        HapticFeedback.light()
+                        viewModel.clearSearchFilters()
+                    }
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(SpendWiseColors.textTertiary)
+
+            TextField(
+                "Search merchants, notes, category, or date",
+                text: Binding(
+                    get: { viewModel.searchQuery },
+                    set: { viewModel.searchQuery = $0 }
+                )
+            )
+            .font(SpendWiseFont.callout)
+            .foregroundStyle(SpendWiseColors.textPrimary)
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            #endif
+            .tint(SpendWiseColors.accentBlue)
+
+            if !viewModel.searchQuery.isEmpty {
+                Button {
+                    HapticFeedback.selection()
+                    viewModel.searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, 12)
+        .background(SpendWiseColors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 1)
+        )
+    }
+
+    private func amountField(title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .tracking(0.8)
+
+            TextField("0", text: text)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+                #if os(iOS)
+                .keyboardType(.decimalPad)
+                #endif
+                .tint(SpendWiseColors.accentBlue)
+        }
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SpendWiseColors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 1)
+        )
+    }
 
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -416,7 +525,7 @@ public struct NativeExpensesView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(expense.note.isEmpty ? CategoryIcon.info(for: expense.category).label : expense.note)
+                    Text(expense.cleanedMerchantName)
                         .font(SpendWiseFont.body)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                         .lineLimit(1)
@@ -462,27 +571,43 @@ public struct NativeExpensesView: View {
                 .font(.system(size: 48, weight: .light))
                 .foregroundStyle(SpendWiseColors.textTertiary)
 
-            Text("No entries yet")
+            Text(viewModel.hasActiveSearchFilters ? "No matches found" : "No entries yet")
                 .font(SpendWiseFont.headline)
                 .foregroundStyle(SpendWiseColors.textSecondary)
 
-            Text("Tap + to add your first entry")
+            Text(viewModel.hasActiveSearchFilters ? "Try a broader search or clear the filters." : "Tap + to add your first entry")
                 .font(SpendWiseFont.callout)
                 .foregroundStyle(SpendWiseColors.textTertiary)
 
-            Button {
-                HapticFeedback.light()
-                onAddExpense?()
-            } label: {
-                Text("Add Entry")
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .background(SpendWiseColors.accentBlue)
-                    .clipShape(Capsule())
+            if viewModel.hasActiveSearchFilters {
+                Button {
+                    HapticFeedback.light()
+                    viewModel.clearSearchFilters()
+                } label: {
+                    Text("Clear Search")
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .background(SpendWiseColors.accentBlue)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    HapticFeedback.light()
+                    onAddExpense?()
+                } label: {
+                    Text("Add Entry")
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .background(SpendWiseColors.accentBlue)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 60)

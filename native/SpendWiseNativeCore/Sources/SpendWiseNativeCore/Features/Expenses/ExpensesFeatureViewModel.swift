@@ -13,11 +13,26 @@ public final class ExpensesFeatureViewModel {
     public var filter: ExpensesFilter = .all {
         didSet { applyFilter() }
     }
+    public var searchQuery: String = "" {
+        didSet { applyFilter() }
+    }
+    public var minimumAmountText: String = "" {
+        didSet { applyFilter() }
+    }
+    public var maximumAmountText: String = "" {
+        didSet { applyFilter() }
+    }
     public private(set) var filteredExpenses: [Expense] = []
 
     public private(set) var isLoading = false
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
+
+    public var hasActiveSearchFilters: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        parsedAmount(from: minimumAmountText) != nil ||
+        parsedAmount(from: maximumAmountText) != nil
+    }
 
     private let expensesService: ExpensesService
     private let recurringService: RecurringService
@@ -241,17 +256,20 @@ public final class ExpensesFeatureViewModel {
     }
 
     private func applyFilter() {
-        switch filter {
-        case .all:
-            filteredExpenses = expenses
-        case .recurring:
-            filteredExpenses = expenses.filter { $0.isRecurring }
-        case .category(let category):
-            let normalized = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            filteredExpenses = expenses.filter {
-                $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized
-            }
+        let minimumAmount = parsedAmount(from: minimumAmountText)
+        let maximumAmount = parsedAmount(from: maximumAmountText)
+
+        filteredExpenses = expenses.filter { expense in
+            matchesPrimaryFilter(expense)
+            && MerchantNormalizer.matchesSearch(searchQuery, expense: expense, calendar: calendar)
+            && matchesAmountFilter(expense, minimumAmount: minimumAmount, maximumAmount: maximumAmount)
         }
+    }
+
+    public func clearSearchFilters() {
+        searchQuery = ""
+        minimumAmountText = ""
+        maximumAmountText = ""
     }
 
     private func normalizeExpense(_ expense: Expense) -> Expense {
@@ -308,5 +326,36 @@ public final class ExpensesFeatureViewModel {
             return fallback
         }
         return "Operation failed."
+    }
+
+    private func matchesPrimaryFilter(_ expense: Expense) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .recurring:
+            return expense.isRecurring
+        case .category(let category):
+            let normalized = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return expense.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized
+        }
+    }
+
+    private func matchesAmountFilter(_ expense: Expense, minimumAmount: Decimal?, maximumAmount: Decimal?) -> Bool {
+        if let minimumAmount, expense.amount < minimumAmount {
+            return false
+        }
+        if let maximumAmount, expense.amount > maximumAmount {
+            return false
+        }
+        return true
+    }
+
+    private func parsedAmount(from text: String) -> Decimal? {
+        let cleaned = text
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return Decimal(string: cleaned)
     }
 }

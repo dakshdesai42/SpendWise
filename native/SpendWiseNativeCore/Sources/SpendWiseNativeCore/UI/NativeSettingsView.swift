@@ -2,15 +2,18 @@
 import SwiftUI
 
 public struct NativeSettingsView: View {
+    @Bindable private var budgetAlerts: BudgetAlertPreferencesStore
     private let profile: UserProfile?
     private let onSignOut: () -> Void
     private let onRefresh: () -> Void
 
     public init(
+        budgetAlerts: BudgetAlertPreferencesStore,
         profile: UserProfile?,
         onSignOut: @escaping () -> Void,
         onRefresh: @escaping () -> Void
     ) {
+        self.budgetAlerts = budgetAlerts
         self.profile = profile
         self.onSignOut = onSignOut
         self.onRefresh = onRefresh
@@ -25,6 +28,7 @@ public struct NativeSettingsView: View {
 
                 profileSection
                 currencySection
+                budgetAlertsSection
                 actionsSection
                 appInfoSection
 
@@ -132,6 +136,88 @@ public struct NativeSettingsView: View {
     }
 
     // MARK: - Actions
+
+    private var budgetAlertsSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("Budget Alerts")
+                .font(SpendWiseFont.subheadline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                    alertToggle(
+                        title: "Enable budget notifications",
+                        subtitle: "Get helpful nudges when you're close to the limit.",
+                        isOn: Binding(
+                            get: { budgetAlerts.isEnabled },
+                            set: { budgetAlerts.isEnabled = $0 }
+                        )
+                    )
+
+                    Divider().background(Color.white.opacity(0.06))
+
+                    alertToggle(
+                        title: "80% + over-budget alerts",
+                        subtitle: "Warn when you're close to or past the monthly budget.",
+                        isOn: Binding(
+                            get: { budgetAlerts.thresholdAlertsEnabled },
+                            set: { budgetAlerts.thresholdAlertsEnabled = $0 }
+                        )
+                    )
+                    .disabled(!budgetAlerts.isEnabled)
+                    .opacity(budgetAlerts.isEnabled ? 1 : 0.5)
+
+                    Divider().background(Color.white.opacity(0.06))
+
+                    alertToggle(
+                        title: "Projected overspend alerts",
+                        subtitle: "Warn when current pacing is likely to finish above budget.",
+                        isOn: Binding(
+                            get: { budgetAlerts.forecastAlertsEnabled },
+                            set: { budgetAlerts.forecastAlertsEnabled = $0 }
+                        )
+                    )
+                    .disabled(!budgetAlerts.isEnabled)
+                    .opacity(budgetAlerts.isEnabled ? 1 : 0.5)
+
+                    Divider().background(Color.white.opacity(0.06))
+
+                    HStack(spacing: 10) {
+                        Image(systemName: budgetAlerts.authorizationStatus.isAuthorized ? "bell.badge.fill" : "bell.slash.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(budgetAlerts.authorizationStatus.isAuthorized ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(budgetAlerts.authorizationStatus.label)
+                                .font(SpendWiseFont.callout)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                            if let statusMessage = budgetAlerts.statusMessage {
+                                Text(statusMessage)
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                            }
+                        }
+
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
+    private func alertToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text(subtitle)
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+        }
+        .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
+    }
 
     private var actionsSection: some View {
         VStack(spacing: SpendWiseSpacing.md) {

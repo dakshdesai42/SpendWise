@@ -141,6 +141,62 @@ struct ExpensesFeatureViewModelTests {
     }
 
     @Test
+    func searchAndAmountFiltersUseMerchantCleanup() async {
+        let expensesService = InMemoryExpensesService(
+            monthData: [
+                "2026-03": [
+                    Expense(
+                        id: "e1",
+                        userId: "u1",
+                        note: "POS DEBIT UBER *TRIP HELP.UBER.COM 4582",
+                        category: "transport",
+                        amount: Decimal(string: "18.75")!,
+                        currency: "USD",
+                        date: makeDate(2026, 3, 5),
+                        month: "2026-03",
+                        type: .expense
+                    ),
+                    Expense(
+                        id: "e2",
+                        userId: "u1",
+                        note: "DoorDash",
+                        category: "food",
+                        amount: Decimal(string: "32.40")!,
+                        currency: "USD",
+                        date: makeDate(2026, 3, 6),
+                        month: "2026-03",
+                        type: .expense
+                    )
+                ]
+            ]
+        )
+
+        let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
+
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: expensesService,
+            recurringService: recurringService,
+            upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
+            calendar: calendar
+        )
+
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
+
+        viewModel.searchQuery = "uber"
+        #expect(viewModel.filteredExpenses.count == 1)
+        #expect(viewModel.filteredExpenses.first?.cleanedMerchantName == "Uber")
+
+        viewModel.minimumAmountText = "20"
+        #expect(viewModel.filteredExpenses.isEmpty)
+
+        viewModel.searchQuery = "march food"
+        viewModel.minimumAmountText = "30"
+        #expect(viewModel.filteredExpenses.count == 1)
+        #expect(viewModel.filteredExpenses.first?.id == "e2")
+    }
+
+    @Test
     func monthNavigationHandlesYearBoundaries() {
         let expensesService = InMemoryExpensesService(monthData: [:])
         let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])

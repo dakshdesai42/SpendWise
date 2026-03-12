@@ -4,6 +4,7 @@ import WebKit
 import ObjectiveC.runtime
 import LocalAuthentication
 import UniformTypeIdentifiers
+import UserNotifications
 import FirebaseCore
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
@@ -11,13 +12,14 @@ import SpendWiseNativeCore
 #endif
 
 @UIApplicationMain
-class AppDelegate: UIResponder, UIApplicationDelegate {
+class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
 
     var window: UIWindow?
     private var didConfigureRootWebView = false
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         FirebaseApp.configure()
+        UNUserNotificationCenter.current().delegate = self
         window?.backgroundColor = .black
         DispatchQueue.main.async { [weak self] in
             self?.configureRootWebView()
@@ -60,6 +62,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Feel free to add additional processing here, but if you want the App API to support
         // tracking app url opens, make sure to keep this call
         return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
     }
 
     private func configureRootWebView() {
@@ -1555,6 +1565,7 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var editingExpense: Expense?
     @State private var showEditExpenseSheet = false
     @State private var toastManager = ToastManager()
+    @State private var budgetAlertPreferences = BudgetAlertPreferencesStore()
 
     private let monthKey: String
 
@@ -1641,6 +1652,21 @@ private struct SpendWiseNativePrototypeHostView: View {
                 await handleAuthChange(nextUserId)
             }
         }
+        .onChange(of: budgetAlertPreferences.isEnabled) { _, _ in
+            Task {
+                await handleBudgetAlertPreferenceChange()
+            }
+        }
+        .onChange(of: budgetAlertPreferences.thresholdAlertsEnabled) { _, _ in
+            Task {
+                await syncBudgetAlerts()
+            }
+        }
+        .onChange(of: budgetAlertPreferences.forecastAlertsEnabled) { _, _ in
+            Task {
+                await syncBudgetAlerts()
+            }
+        }
         .sheet(isPresented: $showAddExpenseSheet) {
             if let userId = activeUserId {
                 AddExpenseSheet(
@@ -1649,7 +1675,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                     let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
                     if success {
                         toastManager.show("Expense added", style: .success)
-                        try? await dashboardViewModel.load(userId: userId, month: monthKey)
+                        await refreshLoadedData()
                     }
                     return success
                 }
@@ -1665,7 +1691,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                     let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
                     if success {
                         toastManager.show("Income added", style: .success)
-                        try? await dashboardViewModel.load(userId: userId, month: monthKey)
+                        await refreshLoadedData()
                     }
                     return success
                 }
@@ -1679,10 +1705,26 @@ private struct SpendWiseNativePrototypeHostView: View {
                     currencyCode: expense.currency,
                     editingExpense: expense
                 ) { draft in
-                    let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                    let success = await expensesViewModel.updateExpense(
+                        userId: userId,
+                        expenseId: expense.id,
+                        patch: ExpensePatch(
+                            amount: draft.amount,
+                            amountHome: draft.amountHome,
+                            exchangeRate: draft.exchangeRate,
+                            category: draft.category,
+                            note: draft.note,
+                            date: draft.date,
+                            currency: draft.currency,
+                            type: draft.type,
+                            isRecurring: draft.isRecurring,
+                            recurringId: draft.recurringId,
+                            recurringOccurrenceKey: draft.recurringOccurrenceKey
+                        )
+                    )
                     if success {
                         toastManager.show("Entry updated", style: .success)
-                        try? await dashboardViewModel.load(userId: userId, month: monthKey)
+                        await refreshLoadedData()
                     }
                     return success
                 }
@@ -1749,7 +1791,10 @@ private struct SpendWiseNativePrototypeHostView: View {
                     viewModel: budgetViewModel,
                     userId: activeUserId ?? "",
                     currencyCode: activeProfile?.hostCurrency ?? "USD",
-                    toastManager: toastManager
+                    toastManager: toastManager,
+                    onBudgetChanged: {
+                        Task { await refreshLoadedData() }
+                    }
                 )
                 .tabItem {
                     Label("Budget", systemImage: "chart.pie.fill")
@@ -1757,6 +1802,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                 .tag(2)
 
                 NativeSettingsView(
+                    budgetAlerts: budgetAlertPreferences,
                     profile: activeProfile,
                     onSignOut: {
                         Task { _ = await authViewModel.signOut() }
@@ -1854,6 +1900,7 @@ private struct SpendWiseNativePrototypeHostView: View {
 
     private func startBootstrap() async {
         await startupCoordinator.start(month: monthKey)
+        await refreshBudgetAlertAuthorization()
         await refreshLoadedData()
     }
 
@@ -1862,10 +1909,14 @@ private struct SpendWiseNativePrototypeHostView: View {
             activeUserId = nil
             activeProfile = nil
             stateStore.setPhase(.authRequired)
+            #if canImport(SpendWiseNativeCore)
+            await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
+            #endif
             return
         }
 
         await startupCoordinator.start(month: monthKey)
+        await refreshBudgetAlertAuthorization()
         await refreshLoadedData()
     }
 
@@ -1882,6 +1933,73 @@ private struct SpendWiseNativePrototypeHostView: View {
             month: snapshot.month
         )
         await budgetViewModel.load(userId: snapshot.userId)
+        await syncBudgetAlerts()
+    }
+
+    private func refreshBudgetAlertAuthorization() async {
+        #if canImport(SpendWiseNativeCore)
+        let status = await BudgetAlertNotificationScheduler.shared.authorizationStatus()
+        await MainActor.run {
+            let message = status == .denied
+                ? "Turn notifications back on in iPhone Settings if you want budget alerts."
+                : "Alerts are scheduled on this device from your latest loaded month."
+            budgetAlertPreferences.updateAuthorizationStatus(status, message: message)
+        }
+        #endif
+    }
+
+    private func handleBudgetAlertPreferenceChange() async {
+        #if canImport(SpendWiseNativeCore)
+        let status: BudgetAlertAuthorizationStatus
+        if budgetAlertPreferences.isEnabled {
+            status = await BudgetAlertNotificationScheduler.shared.requestAuthorizationIfNeeded()
+        } else {
+            status = await BudgetAlertNotificationScheduler.shared.authorizationStatus()
+        }
+
+        await MainActor.run {
+            let message = status == .denied
+                ? "Budget notifications are blocked. Open iPhone Settings if you want to enable them."
+                : "Alerts are based on this device's latest synced budget data."
+            budgetAlertPreferences.updateAuthorizationStatus(status, message: message)
+            if budgetAlertPreferences.isEnabled && !status.isAuthorized {
+                budgetAlertPreferences.isEnabled = false
+            }
+        }
+
+        if !budgetAlertPreferences.isEnabled {
+            if status == .denied {
+                toastManager.show("Enable notifications in Settings to use budget alerts", style: .error)
+            }
+            await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
+            return
+        }
+
+        if status.isAuthorized {
+            toastManager.show("Budget alerts enabled", style: .success)
+            await syncBudgetAlerts()
+        }
+        #endif
+    }
+
+    private func syncBudgetAlerts() async {
+        #if canImport(SpendWiseNativeCore)
+        guard budgetAlertPreferences.isEnabled else {
+            await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
+            return
+        }
+
+        let insights = dashboardViewModel.budgetInsights ?? budgetViewModel.insights
+        let currencyCode = activeProfile?.hostCurrency ?? "USD"
+        let activeMonth = dashboardViewModel.budgetInsights?.month ?? budgetViewModel.insights?.month ?? monthKey
+
+        await BudgetAlertNotificationScheduler.shared.syncAlerts(
+            month: activeMonth,
+            currencyCode: currencyCode,
+            insights: insights,
+            preferences: budgetAlertPreferences.snapshot
+        )
+        #endif
     }
 }
 

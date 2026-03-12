@@ -24,6 +24,7 @@ public final class DashboardViewModel {
     public private(set) var upcomingBills: [UpcomingBill] = []
     public private(set) var upcomingBillsTotal: Decimal = 0
     public private(set) var monthlyBudget: Decimal?
+    public private(set) var budgetInsights: BudgetInsights?
     public private(set) var categoryBreakdown: [(category: String, amount: Decimal)] = []
     public private(set) var recentExpenses: [Expense] = []
     public private(set) var monthlyTrends: [MonthlyTrendPoint] = []
@@ -45,17 +46,20 @@ public final class DashboardViewModel {
     private let recurringService: RecurringService
     private let budgetService: BudgetService?
     private let upcomingBillsCalculator: UpcomingBillsCalculator
+    private let referenceDateProvider: () -> Date
 
     public init(
         expensesService: ExpensesService,
         recurringService: RecurringService,
         budgetService: BudgetService? = nil,
-        upcomingBillsCalculator: UpcomingBillsCalculator = UpcomingBillsCalculator()
+        upcomingBillsCalculator: UpcomingBillsCalculator = UpcomingBillsCalculator(),
+        referenceDateProvider: @escaping () -> Date = Date.init
     ) {
         self.expensesService = expensesService
         self.recurringService = recurringService
         self.budgetService = budgetService
         self.upcomingBillsCalculator = upcomingBillsCalculator
+        self.referenceDateProvider = referenceDateProvider
     }
 
     public func load(
@@ -81,6 +85,13 @@ public final class DashboardViewModel {
         let summary = ExpenseSummaryCalculator.summarize(expenses)
         totalSpent = summary.totalSpent
         transactionCount = summary.transactionCount
+        budgetInsights = BudgetInsightsCalculator.calculate(
+            month: month,
+            budget: monthlyBudget,
+            spent: summary.totalSpent,
+            referenceDate: referenceDateProvider(),
+            calendar: Calendar.current
+        )
 
         categoryBreakdown = summary.categoryTotals
             .map { (category: $0.key, amount: $0.value) }

@@ -9,6 +9,7 @@ struct BudgetViewModelTests {
     private func makeViewModel(
         budget: BudgetData? = nil,
         expenses: [Expense] = [],
+        referenceDate: Date = Date(timeIntervalSince1970: 0),
         saveBudgetHandler: @escaping (String, String, BudgetData) async throws -> Void = { _, _, _ in },
         deleteBudgetHandler: @escaping (String, String) async throws -> Void = { _, _ in }
     ) -> BudgetViewModel {
@@ -23,7 +24,8 @@ struct BudgetViewModelTests {
         return BudgetViewModel(
             month: "2025-03",
             budgetService: budgetStub,
-            expensesService: expensesStub
+            expensesService: expensesStub,
+            referenceDateProvider: { referenceDate }
         )
     }
 
@@ -204,6 +206,30 @@ struct BudgetViewModelTests {
         await vm.load(userId: "u1")
 
         #expect(vm.budgetProgress == 0.7)
+    }
+
+    @Test("Budget insights include projected finish and safe daily spend")
+    func budgetInsights() async {
+        let calendar = Calendar(identifier: .gregorian)
+        let referenceDate = calendar.date(from: DateComponents(year: 2025, month: 3, day: 10))!
+        let budget = BudgetData(overall: 900, categories: ["food": 900])
+        let expenses = [
+            Expense(
+                id: "e1", userId: "u1", note: "Groceries",
+                category: "food", amount: 300, currency: "USD",
+                date: referenceDate, month: "2025-03", type: .expense
+            ),
+        ]
+
+        let vm = makeViewModel(budget: budget, expenses: expenses, referenceDate: referenceDate)
+        await vm.load(userId: "u1")
+
+        let projected = NSDecimalNumber(decimal: vm.projectedMonthEndSpend ?? .zero).doubleValue
+        let safeToday = NSDecimalNumber(decimal: vm.safeToSpendToday ?? .zero).doubleValue
+
+        #expect(projected > 929 && projected < 931)
+        #expect(safeToday > 27.2 && safeToday < 27.3)
+        #expect(vm.insights?.isProjectedToOverspend == true)
     }
 
     @Test("Delete budget clears local state")

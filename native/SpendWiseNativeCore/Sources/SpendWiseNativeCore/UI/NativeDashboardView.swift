@@ -186,7 +186,7 @@ public struct NativeDashboardView: View {
 
     private func budgetProgressCard(budget: Decimal) -> some View {
         GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
                 HStack {
                     Text("Budget")
                         .font(SpendWiseFont.callout)
@@ -197,8 +197,44 @@ public struct NativeDashboardView: View {
                         .foregroundStyle(SpendWiseColors.textSecondary)
                 }
                 BudgetProgressBar(progress: viewModel.budgetProgress, height: 6, showLabel: false)
+
+                HStack(spacing: SpendWiseSpacing.md) {
+                    budgetInsightMetric(
+                        title: "Safe Today",
+                        value: viewModel.budgetInsights.map {
+                            CurrencyFormatter.format($0.safeToSpendToday, currencyCode: profile?.hostCurrency ?? "USD")
+                        } ?? "—",
+                        accent: SpendWiseColors.accentGreen
+                    )
+                    budgetInsightMetric(
+                        title: "Projected",
+                        value: viewModel.budgetInsights.map {
+                            CurrencyFormatter.format($0.projectedMonthEndSpend, currencyCode: profile?.hostCurrency ?? "USD")
+                        } ?? "—",
+                        accent: viewModel.budgetInsights?.isProjectedToOverspend == true ? SpendWiseColors.accentOrange : SpendWiseColors.accentBlue
+                    )
+                }
             }
         }
+    }
+
+    private func budgetInsightMetric(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .tracking(1)
+            Text(value)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
     }
 
     // MARK: - Monthly Trends
@@ -290,7 +326,7 @@ public struct NativeDashboardView: View {
             CategoryIconView(category: bill.category, size: 34)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(bill.note)
+                Text(bill.cleanedMerchantName)
                     .font(SpendWiseFont.callout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                 HStack(spacing: 4) {
@@ -343,7 +379,7 @@ public struct NativeDashboardView: View {
             CategoryIconView(category: expense.category, size: 34)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(expense.note.isEmpty ? CategoryIcon.info(for: expense.category).label : expense.note)
+                Text(expense.cleanedMerchantName)
                     .font(SpendWiseFont.callout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .lineLimit(1)
