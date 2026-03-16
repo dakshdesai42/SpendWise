@@ -5,25 +5,33 @@ public struct AddIncomeSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var amountText: String = ""
-    @State private var selectedCategory: String = "salary"
+    @State private var selectedCategoryId: String = ""
+    @State private var selectedCategoryName: String = "salary"
     @State private var note: String = ""
     @State private var date: Date = Date()
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
     private let currencyCode: String
+    private let userCategories: [SpendCategory]?
     private let onSubmit: (ExpenseDraft) async -> Bool
 
-    private let categories = [
+    private static let fallbackCategories = [
         "salary", "freelance", "investment",
         "gift", "refund", "rental", "other"
     ]
 
     public init(
         currencyCode: String = "USD",
+        categories: [SpendCategory]? = nil,
         onSubmit: @escaping (ExpenseDraft) async -> Bool
     ) {
+        if let cats = categories, let first = cats.first {
+            _selectedCategoryId = State(initialValue: first.id)
+            _selectedCategoryName = State(initialValue: first.name)
+        }
         self.currencyCode = currencyCode
+        self.userCategories = categories
         self.onSubmit = onSubmit
     }
 
@@ -76,9 +84,48 @@ public struct AddIncomeSheet: View {
                 .keyboardType(.decimalPad)
                 #endif
                 .tint(SpendWiseColors.accentGreen)
+                .onChange(of: amountText) { _, newValue in
+                    amountText = formatAmountInput(newValue)
+                }
+
+            if let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 {
+                Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, SpendWiseSpacing.lg)
+        .animation(.easeInOut(duration: 0.15), value: amountText)
+    }
+
+    private func formatAmountInput(_ text: String) -> String {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        guard !cleaned.isEmpty else { return "" }
+
+        let parts = cleaned.split(separator: ".", maxSplits: 2)
+        guard let integerPart = parts.first else { return cleaned }
+
+        let digits = String(integerPart).filter(\.isNumber)
+        guard !digits.isEmpty else {
+            if cleaned.hasPrefix(".") { return "0." }
+            return ""
+        }
+
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        formatter.maximumFractionDigits = 0
+        let formatted = formatter.string(from: NSNumber(value: Int(digits) ?? 0)) ?? digits
+
+        if parts.count > 1 {
+            let decimals = String(parts[1].prefix(2)).filter(\.isNumber)
+            return "\(formatted).\(decimals)"
+        } else if cleaned.hasSuffix(".") {
+            return "\(formatted)."
+        }
+        return formatted
     }
 
     // MARK: - Category Grid
@@ -91,20 +138,65 @@ public struct AddIncomeSheet: View {
                 .tracking(1)
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3), spacing: SpendWiseSpacing.sm) {
-                ForEach(categories, id: \.self) { category in
-                    categoryButton(category)
+                if let cats = userCategories {
+                    ForEach(cats) { cat in
+                        categoryButtonEntity(cat)
+                    }
+                } else {
+                    ForEach(Self.fallbackCategories, id: \.self) { category in
+                        categoryButtonLegacy(category)
+                    }
                 }
             }
         }
     }
 
-    private func categoryButton(_ category: String) -> some View {
-        let info = CategoryIcon.info(for: category)
-        let isSelected = selectedCategory == category
+    private func categoryButtonEntity(_ cat: SpendCategory) -> some View {
+        let info = CategoryIcon.info(for: cat)
+        let isSelected = selectedCategoryId == cat.id
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) { selectedCategory = category }
+            withAnimation(.spring(response: 0.25)) {
+                selectedCategoryId = cat.id
+                selectedCategoryName = cat.name
+            }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: info.symbol)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(info.color)
+                }
+                Text(info.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, SpendWiseSpacing.md)
+            .background(isSelected ? info.color.opacity(0.08) : Color.clear)
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .strokeBorder(isSelected ? info.color.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.5 : 0.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func categoryButtonLegacy(_ category: String) -> some View {
+        let info = CategoryIcon.info(for: category)
+        let isSelected = selectedCategoryName == category && selectedCategoryId.isEmpty
+
+        return Button {
+            HapticFeedback.selection()
+            withAnimation(.spring(response: 0.25)) {
+                selectedCategoryId = ""
+                selectedCategoryName = category
+            }
         } label: {
             VStack(spacing: 6) {
                 ZStack {
@@ -217,7 +309,7 @@ public struct AddIncomeSheet: View {
     private func submit() async {
         errorMessage = nil
 
-        guard let amount = Decimal(string: amountText), amount > 0 else {
+        guard let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 else {
             errorMessage = "Enter a valid amount."
             return
         }
@@ -227,7 +319,8 @@ public struct AddIncomeSheet: View {
 
         let draft = ExpenseDraft(
             amount: amount,
-            category: selectedCategory,
+            category: selectedCategoryName,
+            categoryId: selectedCategoryId.isEmpty ? nil : selectedCategoryId,
             note: note,
             date: date,
             currency: currencyCode,

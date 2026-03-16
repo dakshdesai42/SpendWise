@@ -9,8 +9,7 @@ public final class AuthFlowViewModel {
     public var displayName: String = ""
     public var email: String = ""
     public var password: String = ""
-    public var homeCurrency: String = "USD"
-    public var hostCurrency: String = "USD"
+    public var currency: String = "USD"
 
     public private(set) var isSubmitting = false
     public private(set) var errorMessage: String?
@@ -48,8 +47,7 @@ public final class AuthFlowViewModel {
                     email: email.trimmingCharacters(in: .whitespacesAndNewlines),
                     password: password,
                     displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
-                    homeCurrency: homeCurrency.trimmingCharacters(in: .whitespacesAndNewlines),
-                    hostCurrency: hostCurrency.trimmingCharacters(in: .whitespacesAndNewlines)
+                    currency: currency.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
                 signedInUserId = userId
                 infoMessage = "Account created."
@@ -120,11 +118,8 @@ public final class AuthFlowViewModel {
             guard !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw ValidationError("Display name is required.")
             }
-            guard !homeCurrency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw ValidationError("Home currency is required.")
-            }
-            guard !hostCurrency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw ValidationError("Host currency is required.")
+            guard !currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ValidationError("Currency is required.")
             }
         }
     }

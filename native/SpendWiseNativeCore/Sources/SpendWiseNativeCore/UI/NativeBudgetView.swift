@@ -232,13 +232,30 @@ public struct NativeBudgetView: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("Remaining")
+                        Text(viewModel.remaining >= 0 ? "Remaining" : "Over Budget")
                             .font(SpendWiseFont.caption)
                             .foregroundStyle(SpendWiseColors.textTertiary)
-                        Text(CurrencyFormatter.format(viewModel.remaining, currencyCode: currencyCode))
+                        Text(CurrencyFormatter.format(viewModel.remaining >= 0 ? viewModel.remaining : -viewModel.remaining, currencyCode: currencyCode))
                             .font(SpendWiseFont.subheadline)
                             .foregroundStyle(viewModel.remaining >= 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentRed)
                     }
+                }
+
+                if let insights = viewModel.insights, insights.remaining > 0 {
+                    let daysLeft = insights.daysRemainingInclusive
+                    HStack(spacing: 6) {
+                        Image(systemName: "calendar.day.timeline.leading")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.accentBlue)
+                        Text("\(CurrencyFormatter.format(insights.safeToSpendToday, currencyCode: currencyCode))/day for \(daysLeft) remaining day\(daysLeft == 1 ? "" : "s")")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
+                    .padding(.horizontal, SpendWiseSpacing.md)
+                    .padding(.vertical, SpendWiseSpacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SpendWiseColors.accentBlue.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
                 }
 
                 HStack(spacing: SpendWiseSpacing.md) {
@@ -299,7 +316,13 @@ public struct NativeBudgetView: View {
 
             GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
                 VStack(spacing: SpendWiseSpacing.md) {
-                    let sortedCategories = budget.categories.sorted { $0.value > $1.value }
+                    let sortedCategories = budget.categories.sorted { lhs, rhs in
+                        let lhsOver = (viewModel.spentByCategory[lhs.key] ?? 0) - lhs.value
+                        let rhsOver = (viewModel.spentByCategory[rhs.key] ?? 0) - rhs.value
+                        if lhsOver > 0 && rhsOver <= 0 { return true }
+                        if lhsOver <= 0 && rhsOver > 0 { return false }
+                        return lhs.value > rhs.value
+                    }
                     ForEach(Array(sortedCategories.enumerated()), id: \.offset) { _, entry in
                         categoryProgressRow(
                             category: entry.key,
@@ -316,13 +339,15 @@ public struct NativeBudgetView: View {
         let progress = budgeted > 0
             ? NSDecimalNumber(decimal: spent).doubleValue / NSDecimalNumber(decimal: budgeted).doubleValue
             : 0
+        let diff = budgeted - spent
+        let isOver = diff < 0
 
         return VStack(spacing: SpendWiseSpacing.sm) {
             HStack(spacing: SpendWiseSpacing.md) {
                 CategoryIconView(category: category, size: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(CategoryIcon.info(for: category).label)
+                    Text(viewModel.displayName(for: category))
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                     Text("\(CurrencyFormatter.format(spent, currencyCode: currencyCode)) of \(CurrencyFormatter.format(budgeted, currencyCode: currencyCode))")
@@ -332,14 +357,20 @@ public struct NativeBudgetView: View {
 
                 Spacer()
 
-                Text("\(Int(min(progress, 1) * 100))%")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.budgetColor(progress: progress))
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(Int(min(progress, 1) * 100))%")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.budgetColor(progress: progress))
+                    Text(isOver ? "\(CurrencyFormatter.format(-diff, currencyCode: currencyCode)) over" : "\(CurrencyFormatter.format(diff, currencyCode: currencyCode)) left")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isOver ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen)
+                }
             }
 
             BudgetProgressBar(progress: progress, height: 4)
         }
     }
+
 
     private var editBudgetButton: some View {
         Button {
@@ -432,23 +463,23 @@ public struct NativeBudgetView: View {
     }
 
     private func editCategoryRow(_ row: BudgetCategoryRow) -> some View {
-        let info = CategoryIcon.info(for: row.name)
+        let displayLabel = viewModel.displayName(for: row.name)
 
         return HStack(spacing: SpendWiseSpacing.md) {
             CategoryIconView(category: row.name, size: 36)
 
             Menu {
-                ForEach(BudgetViewModel.availableCategories, id: \.self) { category in
+                ForEach(viewModel.availableCategories, id: \.self) { category in
                     Button {
                         viewModel.setCategoryName(id: row.id, name: category)
                     } label: {
                         let catInfo = CategoryIcon.info(for: category)
-                        Label(catInfo.label, systemImage: catInfo.symbol)
+                        Label(viewModel.displayName(for: category), systemImage: catInfo.symbol)
                     }
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(info.label)
+                    Text(displayLabel)
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                     Image(systemName: "chevron.up.chevron.down")
@@ -504,7 +535,7 @@ public struct NativeBudgetView: View {
             .glassEffect(.regular.tint(.blue).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
         }
         .buttonStyle(.plain)
-        .disabled(viewModel.editCategories.count >= BudgetViewModel.availableCategories.count)
+        .disabled(viewModel.editCategories.count >= viewModel.availableCategories.count)
     }
 
     private var cancelButton: some View {

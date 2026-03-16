@@ -5,6 +5,7 @@ public struct ExpenseDraft: Equatable, Sendable {
     public var amountHome: Decimal?
     public var exchangeRate: Decimal?
     public var category: String
+    public var categoryId: String?
     public var note: String
     public var date: Date
     public var currency: String
@@ -19,6 +20,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         amountHome: Decimal? = nil,
         exchangeRate: Decimal? = nil,
         category: String,
+        categoryId: String? = nil,
         note: String,
         date: Date,
         currency: String,
@@ -32,6 +34,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         self.amountHome = amountHome
         self.exchangeRate = exchangeRate
         self.category = category
+        self.categoryId = categoryId
         self.note = note
         self.date = date
         self.currency = currency
@@ -48,6 +51,7 @@ public struct ExpensePatch: Equatable, Sendable {
     public var amountHome: Decimal?
     public var exchangeRate: Decimal?
     public var category: String?
+    public var categoryId: String?
     public var note: String?
     public var date: Date?
     public var currency: String?
@@ -61,6 +65,7 @@ public struct ExpensePatch: Equatable, Sendable {
         amountHome: Decimal? = nil,
         exchangeRate: Decimal? = nil,
         category: String? = nil,
+        categoryId: String? = nil,
         note: String? = nil,
         date: Date? = nil,
         currency: String? = nil,
@@ -73,6 +78,7 @@ public struct ExpensePatch: Equatable, Sendable {
         self.amountHome = amountHome
         self.exchangeRate = exchangeRate
         self.category = category
+        self.categoryId = categoryId
         self.note = note
         self.date = date
         self.currency = currency

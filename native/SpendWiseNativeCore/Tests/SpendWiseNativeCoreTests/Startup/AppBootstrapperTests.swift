@@ -11,7 +11,7 @@ struct AppBootstrapperTests {
             currentUserIdHandler: { nil },
             loadProfileHandler: { _ in
                 Issue.record("loadProfile should not be called when user is unauthenticated")
-                return UserProfile(id: "x", displayName: "x", email: "x", homeCurrency: "USD", hostCurrency: "USD")
+                return UserProfile(id: "x", displayName: "x", email: "x", currency: "USD")
             }
         )
 
@@ -37,8 +37,7 @@ struct AppBootstrapperTests {
             id: "u1",
             displayName: "Daksh",
             email: "daksh@example.com",
-            homeCurrency: "INR",
-            hostCurrency: "USD"
+            currency: "USD"
         )
 
         let sampleExpense = Expense(
@@ -94,7 +93,7 @@ struct AppBootstrapperTests {
             authService: AuthServiceStub(
                 currentUserIdHandler: { "u1" },
                 loadProfileHandler: { _ in
-                    UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", homeCurrency: "USD", hostCurrency: "USD")
+                    UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", currency: "USD")
                 }
             ),
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in

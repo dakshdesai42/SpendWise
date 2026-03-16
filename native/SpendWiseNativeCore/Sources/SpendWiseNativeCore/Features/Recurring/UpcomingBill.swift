@@ -7,6 +7,7 @@ public struct UpcomingBill: Equatable, Identifiable {
     public let amount: Decimal
     public let currency: String
     public let category: String
+    public let categoryId: String?
     public let note: String
 
     public init(
@@ -15,6 +16,7 @@ public struct UpcomingBill: Equatable, Identifiable {
         amount: Decimal,
         currency: String,
         category: String,
+        categoryId: String? = nil,
         note: String
     ) {
         self.recurringRuleId = recurringRuleId
@@ -22,6 +24,7 @@ public struct UpcomingBill: Equatable, Identifiable {
         self.amount = amount
         self.currency = currency
         self.category = category
+        self.categoryId = categoryId
         self.note = note
         let interval = Int(dueDate.timeIntervalSince1970)
         self.id = "\(recurringRuleId)-\(interval)"

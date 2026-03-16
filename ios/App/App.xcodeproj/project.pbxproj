@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 60;
+	objectVersion = 70;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -15,6 +15,9 @@
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
+		C49ABB5A2F635C790088066B /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C49ABB592F635C790088066B /* WidgetKit.framework */; };
+		C49ABB5C2F635C790088066B /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C49ABB5B2F635C790088066B /* SwiftUI.framework */; };
+		C49ABB672F635C7A0088066B /* SpendWiseWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E1A44A2F3C6B4D5E9A102201 /* SpendWiseNativeCore in Frameworks */ = {isa = PBXBuildFile; productRef = E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */; };
 		FB00A1000000000000000001 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FB00A1000000000000000002 /* GoogleService-Info.plist */; };
 		FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2010000000000000002 /* FirestoreHelpers.swift */; };
@@ -23,9 +26,37 @@
 		FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2040000000000000002 /* FirebaseRecurringService.swift */; };
 		FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2050000000000000002 /* FirebaseBudgetService.swift */; };
 		FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2060000000000000002 /* FirebaseGoalsService.swift */; };
+		FB00A2070000000000000001 /* FirebaseProfilePhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */; };
+		FB00A2080000000000000001 /* FirebaseCategoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2080000000000000002 /* FirebaseCategoryService.swift */; };
+		FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2090000000000000002 /* CategoryMigrationService.swift */; };
 		FB00A3000000000000000001 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000002 /* FirebaseAuth */; };
 		FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000004 /* FirebaseFirestore */; };
+		FB00A3000000000000000005 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000006 /* FirebaseStorage */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C49ABB652F635C7A0088066B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C49ABB562F635C780088066B;
+			remoteInfo = SpendWiseWidgetExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C49ABB682F635C7A0088066B /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C49ABB672F635C7A0088066B /* SpendWiseWidgetExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
@@ -38,6 +69,9 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SpendWiseWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C49ABB592F635C790088066B /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		C49ABB5B2F635C790088066B /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		FB00A1000000000000000002 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		FB00A2010000000000000002 /* FirestoreHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirestoreHelpers.swift; sourceTree = "<group>"; };
 		FB00A2020000000000000002 /* FirebaseAuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAuthService.swift; sourceTree = "<group>"; };
@@ -45,7 +79,24 @@
 		FB00A2040000000000000002 /* FirebaseRecurringService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseRecurringService.swift; sourceTree = "<group>"; };
 		FB00A2050000000000000002 /* FirebaseBudgetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseBudgetService.swift; sourceTree = "<group>"; };
 		FB00A2060000000000000002 /* FirebaseGoalsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGoalsService.swift; sourceTree = "<group>"; };
+		FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseProfilePhotoService.swift; sourceTree = "<group>"; };
+		FB00A2080000000000000002 /* FirebaseCategoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseCategoryService.swift; sourceTree = "<group>"; };
+		FB00A2090000000000000002 /* CategoryMigrationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryMigrationService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		C49ABB6B2F635C7A0088066B /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = C49ABB562F635C780088066B /* SpendWiseWidgetExtension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		C49ABB5D2F635C790088066B /* SpendWiseWidget */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (C49ABB6B2F635C7A0088066B /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = SpendWiseWidget; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		504EC3011FED79650016851F /* Frameworks */ = {
@@ -56,6 +107,16 @@
 				E1A44A2F3C6B4D5E9A102201 /* SpendWiseNativeCore in Frameworks */,
 				FB00A3000000000000000001 /* FirebaseAuth in Frameworks */,
 				FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */,
+				FB00A3000000000000000005 /* FirebaseStorage in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C49ABB542F635C780088066B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C49ABB5C2F635C790088066B /* SwiftUI.framework in Frameworks */,
+				C49ABB5A2F635C790088066B /* WidgetKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -67,6 +128,8 @@
 			children = (
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
+				C49ABB5D2F635C790088066B /* SpendWiseWidget */,
+				C49ABB582F635C790088066B /* Frameworks */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -75,6 +138,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -96,6 +160,15 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		C49ABB582F635C790088066B /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				C49ABB592F635C790088066B /* WidgetKit.framework */,
+				C49ABB5B2F635C790088066B /* SwiftUI.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 		FB00A4000000000000000001 /* Services */ = {
 			isa = PBXGroup;
 			children = (
@@ -113,6 +186,9 @@
 				FB00A2040000000000000002 /* FirebaseRecurringService.swift */,
 				FB00A2050000000000000002 /* FirebaseBudgetService.swift */,
 				FB00A2060000000000000002 /* FirebaseGoalsService.swift */,
+				FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */,
+				FB00A2080000000000000002 /* FirebaseCategoryService.swift */,
+				FB00A2090000000000000002 /* CategoryMigrationService.swift */,
 			);
 			path = Firebase;
 			sourceTree = "<group>";
@@ -127,10 +203,12 @@
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
+				C49ABB682F635C7A0088066B /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C49ABB662F635C7A0088066B /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -138,10 +216,33 @@
 				E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */,
 				FB00A3000000000000000002 /* FirebaseAuth */,
 				FB00A3000000000000000004 /* FirebaseFirestore */,
+				FB00A3000000000000000006 /* FirebaseStorage */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
+		};
+		C49ABB562F635C780088066B /* SpendWiseWidgetExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C49ABB6C2F635C7A0088066B /* Build configuration list for PBXNativeTarget "SpendWiseWidgetExtension" */;
+			buildPhases = (
+				C49ABB532F635C780088066B /* Sources */,
+				C49ABB542F635C780088066B /* Frameworks */,
+				C49ABB552F635C780088066B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C49ABB5D2F635C790088066B /* SpendWiseWidget */,
+			);
+			name = SpendWiseWidgetExtension;
+			packageProductDependencies = (
+			);
+			productName = SpendWiseWidgetExtension;
+			productReference = C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -149,13 +250,16 @@
 		504EC2FC1FED79650016851F /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
-				LastSwiftUpdateCheck = 0920;
+				LastSwiftUpdateCheck = 2630;
 				LastUpgradeCheck = 0920;
 				TargetAttributes = {
 					504EC3031FED79650016851F = {
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
 						ProvisioningStyle = Automatic;
+					};
+					C49ABB562F635C780088066B = {
+						CreatedOnToolsVersion = 26.3;
 					};
 				};
 			};
@@ -178,6 +282,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				C49ABB562F635C780088066B /* SpendWiseWidgetExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -197,6 +302,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C49ABB552F635C780088066B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -211,10 +323,28 @@
 				FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */,
 				FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */,
 				FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */,
+				FB00A2070000000000000001 /* FirebaseProfilePhotoService.swift in Sources */,
+				FB00A2080000000000000001 /* FirebaseCategoryService.swift in Sources */,
+				FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C49ABB532F635C780088066B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C49ABB662F635C7A0088066B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C49ABB562F635C780088066B /* SpendWiseWidgetExtension */;
+			targetProxy = C49ABB652F635C7A0088066B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		504EC30B1FED79650016851F /* Main.storyboard */ = {
@@ -359,7 +489,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2;
+				MARKETING_VERSION = 2;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -383,11 +513,95 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2;
+				MARKETING_VERSION = 2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SPENDWISE_LAUNCH_MODE = native;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C49ABB692F635C7A0088066B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 9PV995QYXS;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SpendWiseWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = SpendWiseWidget;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 2;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app.SpendWiseWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C49ABB6A2F635C7A0088066B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 9PV995QYXS;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SpendWiseWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = SpendWiseWidget;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 2;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app.SpendWiseWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -410,6 +624,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C49ABB6C2F635C7A0088066B /* Build configuration list for PBXNativeTarget "SpendWiseWidgetExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C49ABB692F635C7A0088066B /* Debug */,
+				C49ABB6A2F635C7A0088066B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -458,6 +681,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseFirestore;
+		};
+		FB00A3000000000000000006 /* FirebaseStorage */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseStorage;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

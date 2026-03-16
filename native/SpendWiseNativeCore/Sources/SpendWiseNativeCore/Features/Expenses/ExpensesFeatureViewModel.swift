@@ -24,9 +24,55 @@ public final class ExpensesFeatureViewModel {
     }
     public private(set) var filteredExpenses: [Expense] = []
 
+    // MARK: - Layered Filters (used by progressive UI)
+
+    public var typeFilter: ExpensesTypeFilter = .all {
+        didSet { syncLegacyFilter(); applyFilter() }
+    }
+
+    public var advancedFilter: AdvancedExpensesFilter = .empty {
+        didSet {
+            minimumAmountText = advancedFilter.minimumAmountText
+            maximumAmountText = advancedFilter.maximumAmountText
+            syncLegacyFilter()
+            applyFilter()
+        }
+    }
+
+    /// Sync the legacy `filter` property from the layered filters.
+    private func syncLegacyFilter() {
+        if let cat = advancedFilter.category {
+            filter = .category(cat)
+        } else if advancedFilter.recurringOnly {
+            filter = .recurring
+        } else {
+            switch typeFilter {
+            case .all: filter = .all
+            case .expenses: filter = .expenses
+            case .income: filter = .income
+            }
+        }
+    }
+
+    public func removeAdvancedFilter(id: String) {
+        switch id {
+        case "category": advancedFilter.category = nil
+        case "recurring": advancedFilter.recurringOnly = false
+        case "min": advancedFilter.minimumAmountText = ""
+        case "max": advancedFilter.maximumAmountText = ""
+        default: break
+        }
+    }
+
+    public func clearAdvancedFilters() {
+        advancedFilter = .empty
+    }
+
     public private(set) var isLoading = false
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
+    public private(set) var syncMessage: String?
+    public private(set) var pendingOfflineMutations: Int = 0
 
     public var hasActiveSearchFilters: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -34,23 +80,31 @@ public final class ExpensesFeatureViewModel {
         parsedAmount(from: maximumAmountText) != nil
     }
 
+    /// Whether any filter beyond the simple type switch is active.
+    public var hasActiveFilters: Bool {
+        hasActiveSearchFilters || advancedFilter.isActive
+    }
+
     private let expensesService: ExpensesService
     private let recurringService: RecurringService
     private let upcomingBillsCalculator: UpcomingBillsCalculator
     private let calendar: Calendar
+    private let offlineQueue: OfflineExpenseMutationQueue
 
     public init(
         month: String = MonthKeyFormatter.monthKey(for: Date()),
         expensesService: ExpensesService,
         recurringService: RecurringService,
         upcomingBillsCalculator: UpcomingBillsCalculator = UpcomingBillsCalculator(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        offlineQueue: OfflineExpenseMutationQueue = .shared
     ) {
         self.month = month
         self.expensesService = expensesService
         self.recurringService = recurringService
         self.upcomingBillsCalculator = upcomingBillsCalculator
         self.calendar = calendar
+        self.offlineQueue = offlineQueue
     }
 
     public func load(
@@ -66,6 +120,13 @@ public final class ExpensesFeatureViewModel {
         isLoading = true
         defer { isLoading = false }
         errorMessage = nil
+        syncMessage = nil
+
+        let flushedOfflineChanges = await flushPendingMutations(userId: userId)
+        pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+        if flushedOfflineChanges > 0 {
+            syncMessage = "Synced \(flushedOfflineChanges) offline \(flushedOfflineChanges == 1 ? "change" : "changes")."
+        }
 
         do {
             try await recurringService.autoPost(userId: userId, month: month)
@@ -82,7 +143,14 @@ public final class ExpensesFeatureViewModel {
             let nextRules = try await loadedRules
             let nextSkippedKeys = try await skippedKeys
 
-            expenses = sortByDateDescending(nextExpenses.map(normalizeExpense))
+            let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
+            let mergedExpenses = applyOfflineMutations(
+                pendingMutations,
+                to: nextExpenses,
+                month: month
+            )
+
+            expenses = sortByDateDescending(mergedExpenses.map(normalizeExpense))
             recurringRules = nextRules
             summary = ExpenseSummaryCalculator.summarize(expenses)
             upcomingBills = upcomingBillsCalculator.calculate(
@@ -92,8 +160,32 @@ public final class ExpensesFeatureViewModel {
                 skippedOccurrenceKeys: nextSkippedKeys
             )
             applyFilter()
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            if pendingOfflineMutations > 0 {
+                syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+            }
         } catch {
-            errorMessage = Self.userFacingMessage(from: error)
+            if isLikelyOfflineError(error) {
+                let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
+                if !pendingMutations.isEmpty {
+                    let mergedExpenses = applyOfflineMutations(
+                        pendingMutations,
+                        to: expenses,
+                        month: month
+                    )
+                    expenses = sortByDateDescending(mergedExpenses.map(normalizeExpense))
+                    summary = ExpenseSummaryCalculator.summarize(expenses)
+                    applyFilter()
+                }
+
+                pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+                if pendingOfflineMutations > 0 {
+                    syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                }
+                errorMessage = "You're offline. New entries save locally and sync when connection returns."
+            } else {
+                errorMessage = Self.userFacingMessage(from: error)
+            }
         }
     }
 
@@ -131,6 +223,7 @@ public final class ExpensesFeatureViewModel {
             userId: userId,
             note: draft.note.trimmingCharacters(in: .whitespacesAndNewlines),
             category: draft.category.trimmingCharacters(in: .whitespacesAndNewlines),
+            categoryId: draft.categoryId,
             amount: draft.amount,
             amountHome: draft.amountHome,
             exchangeRate: draft.exchangeRate,
@@ -146,10 +239,29 @@ public final class ExpensesFeatureViewModel {
         do {
             try await expensesService.addExpense(expense)
             mergeOrAppend(expense)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = pendingOfflineMutations > 0
+                ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                : nil
             return true
         } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
+            guard isLikelyOfflineError(error) else {
+                errorMessage = Self.userFacingMessage(from: error)
+                return false
+            }
+
+            await offlineQueue.enqueue(
+                OfflineExpenseMutation(
+                    userId: userId,
+                    month: expense.month ?? month,
+                    type: .add,
+                    expense: expense
+                )
+            )
+            mergeOrAppend(expense)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = "Saved offline. We'll sync when you're back online."
+            return true
         }
     }
 
@@ -170,6 +282,7 @@ public final class ExpensesFeatureViewModel {
             userId: existing.userId,
             note: patch.note ?? existing.note,
             category: patch.category ?? existing.category,
+            categoryId: patch.categoryId ?? existing.categoryId,
             amount: patch.amount ?? existing.amount,
             amountHome: patch.amountHome ?? existing.amountHome,
             exchangeRate: patch.exchangeRate ?? existing.exchangeRate,
@@ -186,10 +299,30 @@ public final class ExpensesFeatureViewModel {
             try await expensesService.updateExpense(updated)
             removeExpenseIfNeeded(id: expenseId)
             mergeOrAppend(updated)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = pendingOfflineMutations > 0
+                ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                : nil
             return true
         } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
+            guard isLikelyOfflineError(error) else {
+                errorMessage = Self.userFacingMessage(from: error)
+                return false
+            }
+
+            await offlineQueue.enqueue(
+                OfflineExpenseMutation(
+                    userId: userId,
+                    month: updated.month ?? month,
+                    type: .update,
+                    expense: updated
+                )
+            )
+            removeExpenseIfNeeded(id: expenseId)
+            mergeOrAppend(updated)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = "Update saved offline. It will sync automatically."
+            return true
         }
     }
 
@@ -202,10 +335,29 @@ public final class ExpensesFeatureViewModel {
         do {
             try await expensesService.deleteExpense(userId: userId, expenseId: expenseId, month: month)
             removeExpenseIfNeeded(id: expenseId)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = pendingOfflineMutations > 0
+                ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                : nil
             return true
         } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
+            guard isLikelyOfflineError(error) else {
+                errorMessage = Self.userFacingMessage(from: error)
+                return false
+            }
+
+            await offlineQueue.enqueue(
+                OfflineExpenseMutation(
+                    userId: userId,
+                    month: month,
+                    type: .delete,
+                    expenseId: expenseId
+                )
+            )
+            removeExpenseIfNeeded(id: expenseId)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = "Delete saved offline. It will sync automatically."
+            return true
         }
     }
 
@@ -279,6 +431,7 @@ public final class ExpensesFeatureViewModel {
             userId: expense.userId,
             note: expense.note,
             category: expense.category,
+            categoryId: expense.categoryId,
             amount: expense.amount,
             amountHome: expense.amountHome,
             exchangeRate: expense.exchangeRate,
@@ -334,9 +487,16 @@ public final class ExpensesFeatureViewModel {
             return true
         case .recurring:
             return expense.isRecurring
+        case .expenses:
+            return expense.type == .expense
+        case .income:
+            return expense.type == .income
         case .category(let category):
-            let normalized = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return expense.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized
+            // Compare using the same canonical key that the filter sheet stores
+            // (e.g. "system_food") against the canonical key for the expense.
+            let filterKey = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let expenseKey = CategoryResolver.key(for: expense)
+            return expenseKey == filterKey
         }
     }
 
@@ -357,5 +517,98 @@ public final class ExpensesFeatureViewModel {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
         return Decimal(string: cleaned)
+    }
+
+    private func flushPendingMutations(userId: String) async -> Int {
+        let pending = await offlineQueue.pendingMutations(userId: userId)
+        guard !pending.isEmpty else { return 0 }
+
+        var flushedIds: [String] = []
+
+        for mutation in pending {
+            do {
+                switch mutation.type {
+                case .add:
+                    guard let expense = mutation.expense else { continue }
+                    try await expensesService.addExpense(expense)
+                case .update:
+                    guard let expense = mutation.expense else { continue }
+                    try await expensesService.updateExpense(expense)
+                case .delete:
+                    guard let expenseId = mutation.expenseId else { continue }
+                    try await expensesService.deleteExpense(
+                        userId: mutation.userId,
+                        expenseId: expenseId,
+                        month: mutation.month
+                    )
+                }
+                flushedIds.append(mutation.id)
+            } catch {
+                if isLikelyOfflineError(error) {
+                    break
+                }
+                // Keep the failed mutation in the queue to avoid data loss.
+                break
+            }
+        }
+
+        if !flushedIds.isEmpty {
+            await offlineQueue.remove(ids: flushedIds)
+        }
+        return flushedIds.count
+    }
+
+    private func applyOfflineMutations(
+        _ mutations: [OfflineExpenseMutation],
+        to baseExpenses: [Expense],
+        month: String
+    ) -> [Expense] {
+        var merged: [String: Expense] = [:]
+        for expense in baseExpenses {
+            let normalized = normalizeExpense(expense)
+            merged[normalized.id] = normalized
+        }
+
+        for mutation in mutations.sorted(by: { $0.createdAt < $1.createdAt }) {
+            guard mutation.month == month else { continue }
+            switch mutation.type {
+            case .add, .update:
+                guard let expense = mutation.expense else { continue }
+                let normalized = normalizeExpense(expense)
+                if normalized.month == month {
+                    merged[normalized.id] = normalized
+                } else {
+                    merged.removeValue(forKey: normalized.id)
+                }
+            case .delete:
+                guard let expenseId = mutation.expenseId else { continue }
+                merged.removeValue(forKey: expenseId)
+            }
+        }
+
+        return Array(merged.values)
+    }
+
+    private func isLikelyOfflineError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            let offlineCodes: Set<Int> = [
+                NSURLErrorNotConnectedToInternet,
+                NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotFindHost,
+                NSURLErrorCannotConnectToHost,
+                NSURLErrorDNSLookupFailed,
+                NSURLErrorTimedOut
+            ]
+            if offlineCodes.contains(nsError.code) {
+                return true
+            }
+        }
+
+        let message = nsError.localizedDescription.lowercased()
+        return message.contains("offline")
+            || message.contains("network")
+            || message.contains("internet")
+            || message.contains("connection")
     }
 }

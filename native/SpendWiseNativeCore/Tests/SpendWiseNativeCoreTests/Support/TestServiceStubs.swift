@@ -14,8 +14,9 @@ struct AuthServiceStub: AuthActionService {
     var loadProfileHandler: (String) async throws -> UserProfile
     var signOutHandler: () async throws -> Void = {}
     var signInHandler: (String, String) async throws -> String = { _, _ in "user-1" }
-    var signUpHandler: (String, String, String, String, String) async throws -> String = { _, _, _, _, _ in "user-1" }
+    var signUpHandler: (String, String, String, String) async throws -> String = { _, _, _, _ in "user-1" }
     var sendPasswordResetHandler: (String) async throws -> Void = { _ in }
+    var updateCurrencyHandler: (String, String) async throws -> Void = { _, _ in }
 
     func currentUserId() async throws -> String? {
         try await currentUserIdHandler()
@@ -23,6 +24,10 @@ struct AuthServiceStub: AuthActionService {
 
     func loadProfile(userId: String) async throws -> UserProfile {
         try await loadProfileHandler(userId)
+    }
+
+    func updateCurrency(userId: String, currency: String) async throws {
+        try await updateCurrencyHandler(userId, currency)
     }
 
     func signOut() async throws {
@@ -37,10 +42,9 @@ struct AuthServiceStub: AuthActionService {
         email: String,
         password: String,
         displayName: String,
-        homeCurrency: String,
-        hostCurrency: String
+        currency: String
     ) async throws -> String {
-        try await signUpHandler(email, password, displayName, homeCurrency, hostCurrency)
+        try await signUpHandler(email, password, displayName, currency)
     }
 
     func sendPasswordReset(email: String) async throws {
@@ -74,6 +78,8 @@ struct ExpensesServiceStub: ExpensesService {
 struct RecurringServiceStub: RecurringService {
     var recurringRulesHandler: (String) async throws -> [RecurringRule]
     var autoPostHandler: (String, String) async throws -> Void = { _, _ in }
+    var markOccurrencePaidHandler: (String, UpcomingBill) async throws -> Void = { _, _ in }
+    var skipOccurrenceHandler: (String, String, Date) async throws -> Void = { _, _, _ in }
     var deleteRecurringRuleHandler: (String, String) async throws -> Void = { _, _ in }
 
     func recurringRules(userId: String) async throws -> [RecurringRule] {
@@ -82,6 +88,14 @@ struct RecurringServiceStub: RecurringService {
 
     func autoPost(userId: String, month: String) async throws {
         try await autoPostHandler(userId, month)
+    }
+
+    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+        try await markOccurrencePaidHandler(userId, bill)
+    }
+
+    func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws {
+        try await skipOccurrenceHandler(userId, recurringRuleId, dueDate)
     }
 
     func deleteRecurringRule(userId: String, ruleId: String) async throws {
@@ -92,6 +106,8 @@ struct RecurringServiceStub: RecurringService {
 struct RecurringServiceWithSkipsStub: RecurringService, RecurringSkipService {
     var recurringRulesHandler: (String) async throws -> [RecurringRule]
     var autoPostHandler: (String, String) async throws -> Void = { _, _ in }
+    var markOccurrencePaidHandler: (String, UpcomingBill) async throws -> Void = { _, _ in }
+    var skipOccurrenceHandler: (String, String, Date) async throws -> Void = { _, _, _ in }
     var deleteRecurringRuleHandler: (String, String) async throws -> Void = { _, _ in }
     var skippedKeysHandler: (String, Date, Int) async throws -> Set<String> = { _, _, _ in [] }
 
@@ -101,6 +117,14 @@ struct RecurringServiceWithSkipsStub: RecurringService, RecurringSkipService {
 
     func autoPost(userId: String, month: String) async throws {
         try await autoPostHandler(userId, month)
+    }
+
+    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+        try await markOccurrencePaidHandler(userId, bill)
+    }
+
+    func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws {
+        try await skipOccurrenceHandler(userId, recurringRuleId, dueDate)
     }
 
     func deleteRecurringRule(userId: String, ruleId: String) async throws {
@@ -148,5 +172,86 @@ struct GoalsServiceStub: GoalsService {
 
     func activeGoalsCount(userId: String) async throws -> Int {
         try await goalsHandler(userId)
+    }
+}
+
+struct GoalsDataServiceStub: GoalsDataService {
+    var goalsHandler: (String) async throws -> Int = { _ in 0 }
+    var loadGoalsHandler: (String) async throws -> [SavingsGoal] = { _ in [] }
+    var addGoalHandler: (SavingsGoal) async throws -> Void = { _ in }
+    var updateGoalHandler: (SavingsGoal) async throws -> Void = { _ in }
+    var deleteGoalHandler: (String, String) async throws -> Void = { _, _ in }
+    var addSavingsHandler: (String, String, Decimal) async throws -> Void = { _, _, _ in }
+
+    func activeGoalsCount(userId: String) async throws -> Int {
+        try await goalsHandler(userId)
+    }
+
+    func loadGoals(userId: String) async throws -> [SavingsGoal] {
+        try await loadGoalsHandler(userId)
+    }
+
+    func addGoal(_ goal: SavingsGoal) async throws {
+        try await addGoalHandler(goal)
+    }
+
+    func updateGoal(_ goal: SavingsGoal) async throws {
+        try await updateGoalHandler(goal)
+    }
+
+    func deleteGoal(userId: String, goalId: String) async throws {
+        try await deleteGoalHandler(userId, goalId)
+    }
+
+    func addSavings(userId: String, goalId: String, amount: Decimal) async throws {
+        try await addSavingsHandler(userId, goalId, amount)
+    }
+}
+
+struct CategoryServiceStub: CategoryService {
+    var loadCategoriesHandler: (String) async throws -> [SpendCategory] = { _ in [] }
+    var addCategoryHandler: (SpendCategory) async throws -> Void = { _ in }
+    var updateCategoryHandler: (SpendCategory) async throws -> Void = { _ in }
+    var archiveCategoryHandler: (String, String) async throws -> Void = { _, _ in }
+    var restoreCategoryHandler: (String, String) async throws -> Void = { _, _ in }
+    var seedDefaultCategoriesHandler: (String) async throws -> Void = { _ in }
+
+    func loadCategories(userId: String) async throws -> [SpendCategory] {
+        try await loadCategoriesHandler(userId)
+    }
+
+    func addCategory(_ category: SpendCategory) async throws {
+        try await addCategoryHandler(category)
+    }
+
+    func updateCategory(_ category: SpendCategory) async throws {
+        try await updateCategoryHandler(category)
+    }
+
+    func archiveCategory(userId: String, categoryId: String) async throws {
+        try await archiveCategoryHandler(userId, categoryId)
+    }
+
+    func restoreCategory(userId: String, categoryId: String) async throws {
+        try await restoreCategoryHandler(userId, categoryId)
+    }
+
+    func seedDefaultCategories(userId: String) async throws {
+        try await seedDefaultCategoriesHandler(userId)
+    }
+}
+
+struct ProfilePhotoServiceStub: ProfilePhotoService {
+    var uploadHandler: (String, Data) async throws -> String = { userId, _ in
+        "https://example.com/photos/\(userId).jpg"
+    }
+    var updateURLHandler: (String, String) async throws -> Void = { _, _ in }
+
+    func uploadProfilePhoto(userId: String, imageData: Data) async throws -> String {
+        try await uploadHandler(userId, imageData)
+    }
+
+    func updatePhotoURL(userId: String, url: String) async throws {
+        try await updateURLHandler(userId, url)
     }
 }

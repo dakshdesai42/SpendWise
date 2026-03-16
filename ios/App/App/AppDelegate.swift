@@ -20,6 +20,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         FirebaseApp.configure()
         UNUserNotificationCenter.current().delegate = self
+        #if canImport(SpendWiseNativeCore)
+        Task {
+            await BillReminderNotificationScheduler.shared.configureCategories()
+        }
+        #endif
         window?.backgroundColor = .black
         DispatchQueue.main.async { [weak self] in
             self?.configureRootWebView()
@@ -70,6 +75,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        #if canImport(SpendWiseNativeCore)
+        Task {
+            await handleReminderNotificationAction(response)
+            completionHandler()
+        }
+        #else
+        completionHandler()
+        #endif
     }
 
     private func configureRootWebView() {
@@ -126,6 +146,35 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         rootViewController.present(host, animated: false)
         #endif
     }
+
+    #if canImport(SpendWiseNativeCore)
+    private func handleReminderNotificationAction(_ response: UNNotificationResponse) async {
+        guard
+            let payload = await BillReminderNotificationScheduler.shared.payload(
+                from: response.notification.request.content.userInfo
+            )
+        else {
+            return
+        }
+
+        switch response.actionIdentifier {
+        case BillReminderNotificationScheduler.markPaidActionIdentifier:
+            guard let bill = payload.toUpcomingBill() else { return }
+            try? await FirebaseRecurringService().markOccurrencePaid(userId: payload.userId, bill: bill)
+        case BillReminderNotificationScheduler.skipMonthActionIdentifier:
+            guard let dueDate = payload.dueDate else { return }
+            try? await FirebaseRecurringService().skipOccurrence(
+                userId: payload.userId,
+                recurringRuleId: payload.recurringRuleId,
+                dueDate: dueDate
+            )
+        case BillReminderNotificationScheduler.snoozeActionIdentifier:
+            await BillReminderNotificationScheduler.shared.scheduleSnoozedReminder(for: payload)
+        default:
+            break
+        }
+    }
+    #endif
 
 }
 
@@ -1312,8 +1361,7 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
             "profile": [
                 "displayName": "Demo User",
                 "email": "demo@spendwise.app",
-                "homeCurrency": "USD",
-                "hostCurrency": "USD",
+                "currency": "USD",
                 "hasSeenOnboarding": true,
             ],
             "expenses": [
@@ -1560,14 +1608,24 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var dashboardViewModel: DashboardViewModel
     @State private var expensesViewModel: ExpensesFeatureViewModel
     @State private var budgetViewModel: BudgetViewModel
+    @State private var goalsViewModel: SavingsGoalViewModel
+    @State private var categoryViewModel: CategoryViewModel?
     @State private var showAddExpenseSheet = false
     @State private var showAddIncomeSheet = false
     @State private var editingExpense: Expense?
     @State private var showEditExpenseSheet = false
+    @State private var planSegment: NativePlanView.Segment = .budget
+    @State private var showCategoriesSheet = false
     @State private var toastManager = ToastManager()
     @State private var budgetAlertPreferences = BudgetAlertPreferencesStore()
+    @State private var billReminderPreferences = BillReminderPreferencesStore()
 
     private let monthKey: String
+    private let authService: any AuthActionService
+    private let goalsService: any GoalsDataService
+    private let categoryService: (any CategoryService)?
+    private let categoryMigration: CategoryMigrationService?
+    private let profilePhotoService: (any ProfilePhotoService)?
 
     init() {
         let useFirebase = FirebaseApp.app() != nil
@@ -1576,7 +1634,10 @@ private struct SpendWiseNativePrototypeHostView: View {
         let expensesService: any ExpensesService
         let recurringService: any RecurringService & RecurringSkipService
         let budgetService: any BudgetDataService
-        let goalsService: any GoalsService
+        let goalsService: any GoalsDataService
+        var categoryService: (any CategoryService)?
+
+        var profilePhotoService: (any ProfilePhotoService)?
 
         if useFirebase {
             let fbAuth = FirebaseAuthService()
@@ -1584,11 +1645,15 @@ private struct SpendWiseNativePrototypeHostView: View {
             let fbRecurring = FirebaseRecurringService()
             let fbBudget = FirebaseBudgetService()
             let fbGoals = FirebaseGoalsService()
+            let fbCategories = FirebaseCategoryService()
             authService = fbAuth
             expensesService = fbExpenses
             recurringService = fbRecurring
             budgetService = fbBudget
             goalsService = fbGoals
+            categoryService = fbCategories
+            categoryMigration = CategoryMigrationService()
+            profilePhotoService = FirebaseProfilePhotoService()
         } else {
             let store = NativePrototypeDataStore()
             let stubAuth = NativePrototypeAuthService(store: store)
@@ -1601,6 +1666,9 @@ private struct SpendWiseNativePrototypeHostView: View {
             recurringService = stubRecurring
             budgetService = stubBudget
             goalsService = stubGoals
+            categoryService = nil
+            categoryMigration = nil
+            profilePhotoService = nil
         }
 
         let initialMonth = MonthKeyFormatter.monthKey(for: Date())
@@ -1621,7 +1689,8 @@ private struct SpendWiseNativePrototypeHostView: View {
         _dashboardViewModel = State(initialValue: DashboardViewModel(
             expensesService: expensesService,
             recurringService: recurringService,
-            budgetService: budgetService
+            budgetService: budgetService,
+            goalsService: goalsService
         ))
         _expensesViewModel = State(initialValue: ExpensesFeatureViewModel(
             month: initialMonth,
@@ -1633,8 +1702,16 @@ private struct SpendWiseNativePrototypeHostView: View {
             budgetService: budgetService,
             expensesService: expensesService
         ))
+        _goalsViewModel = State(initialValue: SavingsGoalViewModel(goalsService: goalsService))
+        if let catService = categoryService {
+            _categoryViewModel = State(initialValue: CategoryViewModel(categoryService: catService))
+        }
 
         monthKey = initialMonth
+        self.authService = authService
+        self.goalsService = goalsService
+        self.categoryService = categoryService
+        self.profilePhotoService = profilePhotoService
     }
 
     var body: some View {
@@ -1667,10 +1744,27 @@ private struct SpendWiseNativePrototypeHostView: View {
                 await syncBudgetAlerts()
             }
         }
+        .onChange(of: billReminderPreferences.isEnabled) { _, _ in
+            Task {
+                await handleBillReminderPreferenceChange()
+            }
+        }
+        .onChange(of: billReminderPreferences.daysAhead) { _, _ in
+            Task {
+                await syncBillReminders()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task {
+                await refreshBudgetAlertAuthorization()
+                await refreshBillReminderAuthorization()
+            }
+        }
         .sheet(isPresented: $showAddExpenseSheet) {
             if let userId = activeUserId {
                 AddExpenseSheet(
-                    currencyCode: activeProfile?.hostCurrency ?? "USD"
+                    currencyCode: activeProfile?.currency ?? "USD",
+                    categories: categoryViewModel?.activeExpenseCategories
                 ) { draft in
                     let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
                     if success {
@@ -1686,7 +1780,8 @@ private struct SpendWiseNativePrototypeHostView: View {
         .sheet(isPresented: $showAddIncomeSheet) {
             if let userId = activeUserId {
                 AddIncomeSheet(
-                    currencyCode: activeProfile?.hostCurrency ?? "USD"
+                    currencyCode: activeProfile?.currency ?? "USD",
+                    categories: categoryViewModel?.activeIncomeCategories
                 ) { draft in
                     let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
                     if success {
@@ -1703,7 +1798,10 @@ private struct SpendWiseNativePrototypeHostView: View {
             if let userId = activeUserId, let expense = editingExpense {
                 AddExpenseSheet(
                     currencyCode: expense.currency,
-                    editingExpense: expense
+                    editingExpense: expense,
+                    categories: expense.type == .income
+                        ? categoryViewModel?.activeIncomeCategories
+                        : categoryViewModel?.activeExpenseCategories
                 ) { draft in
                     let success = await expensesViewModel.updateExpense(
                         userId: userId,
@@ -1713,13 +1811,11 @@ private struct SpendWiseNativePrototypeHostView: View {
                             amountHome: draft.amountHome,
                             exchangeRate: draft.exchangeRate,
                             category: draft.category,
+                            categoryId: draft.categoryId,
                             note: draft.note,
                             date: draft.date,
                             currency: draft.currency,
-                            type: draft.type,
-                            isRecurring: draft.isRecurring,
-                            recurringId: draft.recurringId,
-                            recurringOccurrenceKey: draft.recurringOccurrenceKey
+                            type: draft.type
                         )
                     )
                     if success {
@@ -1762,8 +1858,17 @@ private struct SpendWiseNativePrototypeHostView: View {
                     },
                     onProfileTap: {
                         withAnimation { selectedTab = 3 }
+                    },
+                    onGoalsTap: {
+                        planSegment = .goals
+                        withAnimation { selectedTab = 2 }
                     }
                 )
+                .onAppear {
+                    dashboardViewModel.onBillActionCompleted = {
+                        await syncBillReminders()
+                    }
+                }
                 .tabItem {
                     Label("Home", systemImage: "house.fill")
                 }
@@ -1772,7 +1877,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                 NativeExpensesView(
                     viewModel: expensesViewModel,
                     userId: activeUserId ?? "",
-                    currencyCode: activeProfile?.hostCurrency ?? "USD",
+                    currencyCode: activeProfile?.currency ?? "USD",
                     onAddExpense: {
                         showAddExpenseSheet = true
                     },
@@ -1787,30 +1892,85 @@ private struct SpendWiseNativePrototypeHostView: View {
                 }
                 .tag(1)
 
-                NativeBudgetView(
-                    viewModel: budgetViewModel,
-                    userId: activeUserId ?? "",
-                    currencyCode: activeProfile?.hostCurrency ?? "USD",
-                    toastManager: toastManager,
-                    onBudgetChanged: {
-                        Task { await refreshLoadedData() }
-                    }
-                )
+                NativePlanView(selectedSegment: $planSegment) {
+                    NativeBudgetView(
+                        viewModel: budgetViewModel,
+                        userId: activeUserId ?? "",
+                        currencyCode: activeProfile?.currency ?? "USD",
+                        toastManager: toastManager,
+                        onBudgetChanged: {
+                            Task { await refreshLoadedData() }
+                        }
+                    )
+                } goals: {
+                    NativeGoalsView(
+                        viewModel: goalsViewModel,
+                        userId: activeUserId ?? "",
+                        currencyCode: activeProfile?.currency ?? "USD"
+                    )
+                }
                 .tabItem {
-                    Label("Budget", systemImage: "chart.pie.fill")
+                    Label("Plan", systemImage: "target")
                 }
                 .tag(2)
 
                 NativeSettingsView(
                     budgetAlerts: budgetAlertPreferences,
+                    billReminders: billReminderPreferences,
                     profile: activeProfile,
                     onSignOut: {
                         Task { _ = await authViewModel.signOut() }
                     },
                     onRefresh: {
                         Task { await refreshLoadedData() }
-                    }
+                    },
+                    onCurrencyChange: { [authService] newCurrency in
+                        Task {
+                            guard let userId = activeUserId else { return }
+                            try? await authService.updateCurrency(userId: userId, currency: newCurrency)
+                            await refreshLoadedData()
+                        }
+                    },
+                    onPhotoSelected: profilePhotoService != nil ? { [profilePhotoService] jpegData in
+                        guard let service = profilePhotoService,
+                              let userId = activeUserId else { return nil }
+                        do {
+                            let url = try await service.uploadProfilePhoto(userId: userId, imageData: jpegData)
+                            try await service.updatePhotoURL(userId: userId, url: url)
+                            activeProfile?.photoURL = url
+                            return url
+                        } catch {
+                            return nil
+                        }
+                    } : nil,
+                    onManageCategories: categoryViewModel != nil ? {
+                        showCategoriesSheet = true
+                    } : nil
                 )
+                .sheet(isPresented: $showCategoriesSheet, onDismiss: {
+                    // Propagate category edits to Dashboard and Budget caches
+                    Task {
+                        if let cats = categoryViewModel?.activeExpenseCategories {
+                            budgetViewModel.setCategories(cats)
+                        }
+                        if let allCats = categoryViewModel?.categories {
+                            dashboardViewModel.userCategories = allCats
+                            CategoryIcon.userCategories = allCats
+                        }
+                        if let userId = activeUserId {
+                            await budgetViewModel.load(userId: userId)
+                            try? await dashboardViewModel.load(
+                                userId: userId,
+                                month: dashboardViewModel.lastMonth ?? MonthKeyFormatter.monthKey(for: Date()),
+                                currencyCode: activeProfile?.currency ?? "USD"
+                            )
+                        }
+                    }
+                }) {
+                    if let vm = categoryViewModel, let userId = activeUserId {
+                        ManageCategoriesView(viewModel: vm, userId: userId)
+                    }
+                }
                 .tabItem {
                     Label("Settings", systemImage: "gearshape.fill")
                 }
@@ -1901,6 +2061,7 @@ private struct SpendWiseNativePrototypeHostView: View {
     private func startBootstrap() async {
         await startupCoordinator.start(month: monthKey)
         await refreshBudgetAlertAuthorization()
+        await refreshBillReminderAuthorization()
         await refreshLoadedData()
     }
 
@@ -1911,12 +2072,14 @@ private struct SpendWiseNativePrototypeHostView: View {
             stateStore.setPhase(.authRequired)
             #if canImport(SpendWiseNativeCore)
             await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
+            await BillReminderNotificationScheduler.shared.clearPendingReminders()
             #endif
             return
         }
 
         await startupCoordinator.start(month: monthKey)
         await refreshBudgetAlertAuthorization()
+        await refreshBillReminderAuthorization()
         await refreshLoadedData()
     }
 
@@ -1924,16 +2087,29 @@ private struct SpendWiseNativePrototypeHostView: View {
         guard let snapshot = bootstrapper.snapshot else { return }
         activeUserId = snapshot.userId
         activeProfile = snapshot.profile
+        try? await categoryService?.seedDefaultCategories(userId: snapshot.userId)
+        try? await categoryMigration?.migrateIfNeeded(userId: snapshot.userId)
+        await categoryViewModel?.load(userId: snapshot.userId)
+        if let cats = categoryViewModel?.activeExpenseCategories {
+            budgetViewModel.setCategories(cats)
+        }
+        if let allCats = categoryViewModel?.categories {
+            dashboardViewModel.userCategories = allCats
+            CategoryIcon.userCategories = allCats
+        }
         try? await dashboardViewModel.load(
             userId: snapshot.userId,
-            month: snapshot.month
+            month: snapshot.month,
+            currencyCode: activeProfile?.currency ?? "USD"
         )
         await expensesViewModel.load(
             userId: snapshot.userId,
             month: snapshot.month
         )
         await budgetViewModel.load(userId: snapshot.userId)
+        await goalsViewModel.load(userId: snapshot.userId)
         await syncBudgetAlerts()
+        await syncBillReminders()
     }
 
     private func refreshBudgetAlertAuthorization() async {
@@ -1982,6 +2158,52 @@ private struct SpendWiseNativePrototypeHostView: View {
         #endif
     }
 
+    private func refreshBillReminderAuthorization() async {
+        #if canImport(SpendWiseNativeCore)
+        let status = await BillReminderNotificationScheduler.shared.authorizationStatus()
+        await MainActor.run {
+            let message = status == .denied
+                ? "Turn notifications back on in iPhone Settings to receive recurring bill reminders."
+                : "Bill reminders include quick actions to mark paid, snooze, or skip this month."
+            billReminderPreferences.updateAuthorizationStatus(status, message: message)
+        }
+        #endif
+    }
+
+    private func handleBillReminderPreferenceChange() async {
+        #if canImport(SpendWiseNativeCore)
+        let status: BillReminderAuthorizationStatus
+        if billReminderPreferences.isEnabled {
+            status = await BillReminderNotificationScheduler.shared.requestAuthorizationIfNeeded()
+        } else {
+            status = await BillReminderNotificationScheduler.shared.authorizationStatus()
+        }
+
+        await MainActor.run {
+            let message = status == .denied
+                ? "Recurring reminders are blocked. Enable notifications in iPhone Settings."
+                : "Bill reminders will fire for upcoming recurring expenses with quick actions."
+            billReminderPreferences.updateAuthorizationStatus(status, message: message)
+            if billReminderPreferences.isEnabled && !status.isAuthorized {
+                billReminderPreferences.isEnabled = false
+            }
+        }
+
+        if !billReminderPreferences.isEnabled {
+            if status == .denied {
+                toastManager.show("Enable notifications in Settings to use bill reminders", style: .error)
+            }
+            await BillReminderNotificationScheduler.shared.clearPendingReminders()
+            return
+        }
+
+        if status.isAuthorized {
+            toastManager.show("Bill reminders enabled", style: .success)
+            await syncBillReminders()
+        }
+        #endif
+    }
+
     private func syncBudgetAlerts() async {
         #if canImport(SpendWiseNativeCore)
         guard budgetAlertPreferences.isEnabled else {
@@ -1990,7 +2212,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
 
         let insights = dashboardViewModel.budgetInsights ?? budgetViewModel.insights
-        let currencyCode = activeProfile?.hostCurrency ?? "USD"
+        let currencyCode = activeProfile?.currency ?? "USD"
         let activeMonth = dashboardViewModel.budgetInsights?.month ?? budgetViewModel.insights?.month ?? monthKey
 
         await BudgetAlertNotificationScheduler.shared.syncAlerts(
@@ -1998,6 +2220,25 @@ private struct SpendWiseNativePrototypeHostView: View {
             currencyCode: currencyCode,
             insights: insights,
             preferences: budgetAlertPreferences.snapshot
+        )
+        #endif
+    }
+
+    private func syncBillReminders() async {
+        #if canImport(SpendWiseNativeCore)
+        guard billReminderPreferences.isEnabled else {
+            await BillReminderNotificationScheduler.shared.clearPendingReminders()
+            return
+        }
+        guard let userId = activeUserId else {
+            await BillReminderNotificationScheduler.shared.clearPendingReminders()
+            return
+        }
+
+        await BillReminderNotificationScheduler.shared.syncReminders(
+            userId: userId,
+            bills: dashboardViewModel.upcomingBills,
+            preferences: billReminderPreferences.snapshot
         )
         #endif
     }
@@ -2031,14 +2272,13 @@ private actor NativePrototypeDataStore {
         profilesByUserId[profile.id] = profile
     }
 
-    func ensureSeedData(userId: String, displayName: String = "SpendWise User", email: String = "user@spendwise.app", homeCurrency: String = "USD", hostCurrency: String = "USD") {
+    func ensureSeedData(userId: String, displayName: String = "SpendWise User", email: String = "user@spendwise.app", currency: String = "USD") {
         if profilesByUserId[userId] == nil {
             profilesByUserId[userId] = UserProfile(
                 id: userId,
                 displayName: displayName,
                 email: email,
-                homeCurrency: homeCurrency,
-                hostCurrency: hostCurrency
+                currency: currency
             )
         }
 
@@ -2289,6 +2529,18 @@ private actor NativePrototypeDataStore {
         skippedOccurrenceKeysByUser[userId, default: []]
     }
 
+    func addSkippedOccurrenceKey(userId: String, occurrenceKey: String) {
+        var keys = skippedOccurrenceKeysByUser[userId, default: []]
+        keys.insert(occurrenceKey)
+        skippedOccurrenceKeysByUser[userId] = keys
+    }
+
+    func removeSkippedOccurrenceKey(userId: String, occurrenceKey: String) {
+        var keys = skippedOccurrenceKeysByUser[userId, default: []]
+        keys.remove(occurrenceKey)
+        skippedOccurrenceKeysByUser[userId] = keys
+    }
+
     func budget(userId: String, month: String) -> BudgetData? {
         budgetsByUserMonth[monthlyStoreKey(userId: userId, month: month)]
     }
@@ -2308,6 +2560,15 @@ private actor NativePrototypeDataStore {
     func hasRecurringOccurrence(userId: String, month: String, occurrenceKey: String) -> Bool {
         let key = monthlyStoreKey(userId: userId, month: month)
         return expensesByUserMonth[key, default: []].contains { $0.recurringOccurrenceKey == occurrenceKey }
+    }
+
+    func removeRecurringOccurrence(userId: String, month: String, occurrenceKey: String) -> Bool {
+        let key = monthlyStoreKey(userId: userId, month: month)
+        var values = expensesByUserMonth[key, default: []]
+        let originalCount = values.count
+        values.removeAll { $0.recurringOccurrenceKey == occurrenceKey }
+        expensesByUserMonth[key] = values
+        return values.count != originalCount
     }
 
     private func monthlyStoreKey(userId: String, month: String) -> String {
@@ -2335,6 +2596,13 @@ private final class NativePrototypeAuthService: AuthActionService {
         ])
     }
 
+    func updateCurrency(userId: String, currency: String) async throws {
+        if var profile = await store.profile(userId: userId) {
+            profile.currency = currency
+            await store.upsertProfile(profile)
+        }
+    }
+
     func signOut() async throws {
         await store.setSessionUserId(nil)
     }
@@ -2356,8 +2624,7 @@ private final class NativePrototypeAuthService: AuthActionService {
             userId: userId,
             displayName: "Daksh",
             email: email.lowercased(),
-            homeCurrency: "INR",
-            hostCurrency: "USD"
+            currency: "USD"
         )
         await store.setSessionUserId(userId)
         return userId
@@ -2367,8 +2634,7 @@ private final class NativePrototypeAuthService: AuthActionService {
         email: String,
         password: String,
         displayName: String,
-        homeCurrency: String,
-        hostCurrency: String
+        currency: String
     ) async throws -> String {
         guard !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
@@ -2386,8 +2652,7 @@ private final class NativePrototypeAuthService: AuthActionService {
             userId: userId,
             displayName: cleanDisplayName.isEmpty ? "SpendWise User" : cleanDisplayName,
             email: email.lowercased(),
-            homeCurrency: homeCurrency,
-            hostCurrency: hostCurrency
+            currency: currency
         )
         await store.setSessionUserId(userId)
         return userId
@@ -2496,6 +2761,50 @@ private final class NativePrototypeRecurringService: RecurringService, Recurring
         }
     }
 
+    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+        await store.ensureSeedData(userId: userId)
+        let month = MonthKeyFormatter.monthKey(for: bill.dueDate, calendar: calendar)
+        let occurrenceKey = "\(bill.recurringRuleId):\(DayKeyFormatter.dayKey(for: bill.dueDate, calendar: calendar))"
+
+        let alreadyExists = await store.hasRecurringOccurrence(
+            userId: userId,
+            month: month,
+            occurrenceKey: occurrenceKey
+        )
+        guard !alreadyExists else { return }
+
+        let expense = Expense(
+            id: UUID().uuidString,
+            userId: userId,
+            note: bill.note,
+            category: bill.category,
+            amount: bill.amount,
+            amountHome: bill.amount,
+            exchangeRate: Decimal(string: "1.0"),
+            currency: bill.currency,
+            date: bill.dueDate,
+            month: month,
+            type: .expense,
+            isRecurring: true,
+            recurringId: bill.recurringRuleId,
+            recurringOccurrenceKey: occurrenceKey
+        )
+        await store.addSkippedOccurrenceKey(userId: userId, occurrenceKey: occurrenceKey)
+        await store.addExpense(expense)
+    }
+
+    func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws {
+        await store.ensureSeedData(userId: userId)
+        let month = MonthKeyFormatter.monthKey(for: dueDate, calendar: calendar)
+        let occurrenceKey = "\(recurringRuleId):\(DayKeyFormatter.dayKey(for: dueDate, calendar: calendar))"
+        await store.addSkippedOccurrenceKey(userId: userId, occurrenceKey: occurrenceKey)
+        _ = await store.removeRecurringOccurrence(
+            userId: userId,
+            month: month,
+            occurrenceKey: occurrenceKey
+        )
+    }
+
     func deleteRecurringRule(userId: String, ruleId: String) async throws {
         await store.deleteRecurringRule(userId: userId, ruleId: ruleId)
     }
@@ -2533,7 +2842,7 @@ private final class NativePrototypeBudgetService: BudgetDataService {
     }
 }
 
-private final class NativePrototypeGoalsService: GoalsService {
+private final class NativePrototypeGoalsService: GoalsDataService {
     private let store: NativePrototypeDataStore
 
     init(store: NativePrototypeDataStore) {
@@ -2544,5 +2853,15 @@ private final class NativePrototypeGoalsService: GoalsService {
         await store.ensureSeedData(userId: userId)
         return await store.activeGoalsCount(userId: userId)
     }
+
+    func loadGoals(userId: String) async throws -> [SavingsGoal] {
+        // Stub returns empty for prototype
+        return []
+    }
+
+    func addGoal(_ goal: SavingsGoal) async throws {}
+    func updateGoal(_ goal: SavingsGoal) async throws {}
+    func deleteGoal(userId: String, goalId: String) async throws {}
+    func addSavings(userId: String, goalId: String, amount: Decimal) async throws {}
 }
 #endif

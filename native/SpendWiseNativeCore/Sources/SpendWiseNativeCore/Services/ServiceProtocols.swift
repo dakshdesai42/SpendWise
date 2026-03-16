@@ -3,7 +3,13 @@ import Foundation
 public protocol AuthService {
     func currentUserId() async throws -> String?
     func loadProfile(userId: String) async throws -> UserProfile
+    func updateCurrency(userId: String, currency: String) async throws
     func signOut() async throws
+}
+
+public protocol ProfilePhotoService {
+    func uploadProfilePhoto(userId: String, imageData: Data) async throws -> String
+    func updatePhotoURL(userId: String, url: String) async throws
 }
 
 public protocol AuthActionService: AuthService {
@@ -12,8 +18,7 @@ public protocol AuthActionService: AuthService {
         email: String,
         password: String,
         displayName: String,
-        homeCurrency: String,
-        hostCurrency: String
+        currency: String
     ) async throws -> String
     func sendPasswordReset(email: String) async throws
 }
@@ -28,6 +33,8 @@ public protocol ExpensesService {
 public protocol RecurringService {
     func recurringRules(userId: String) async throws -> [RecurringRule]
     func autoPost(userId: String, month: String) async throws
+    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws
+    func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws
     func deleteRecurringRule(userId: String, ruleId: String) async throws
 }
 
@@ -49,6 +56,23 @@ public protocol BudgetDataService: BudgetService {
     func deleteBudget(userId: String, month: String) async throws
 }
 
+public protocol CategoryService {
+    func loadCategories(userId: String) async throws -> [SpendCategory]
+    func addCategory(_ category: SpendCategory) async throws
+    func updateCategory(_ category: SpendCategory) async throws
+    func archiveCategory(userId: String, categoryId: String) async throws
+    func restoreCategory(userId: String, categoryId: String) async throws
+    func seedDefaultCategories(userId: String) async throws
+}
+
 public protocol GoalsService {
     func activeGoalsCount(userId: String) async throws -> Int
+}
+
+public protocol GoalsDataService: GoalsService {
+    func loadGoals(userId: String) async throws -> [SavingsGoal]
+    func addGoal(_ goal: SavingsGoal) async throws
+    func updateGoal(_ goal: SavingsGoal) async throws
+    func deleteGoal(userId: String, goalId: String) async throws
+    func addSavings(userId: String, goalId: String, amount: Decimal) async throws
 }

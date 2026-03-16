@@ -74,6 +74,7 @@ struct ExpensesFeatureViewModelTests {
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
 
+        // totalSpent uses expense.amount directly — single-currency, no conversion
         #expect(viewModel.summary.totalSpent == Decimal(string: "950")!)
         #expect(viewModel.summary.transactionCount == 1)
         #expect(viewModel.filteredExpenses.count == 2)
@@ -215,6 +216,47 @@ struct ExpensesFeatureViewModelTests {
         viewModel.moveToNextMonth()
         #expect(viewModel.month == "2026-02")
     }
+
+    @Test
+    func offlineMutationsAreQueuedAndSyncedOnReconnect() async {
+        let storageKey = "test.offline.queue.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: "SpendWiseNativeCoreTests")!
+        defaults.removeObject(forKey: storageKey)
+        let offlineQueue = OfflineExpenseMutationQueue(userDefaults: defaults, storageKey: storageKey)
+
+        let service = FlakyExpensesService(monthData: ["2026-03": []], isOffline: true)
+        let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: service,
+            recurringService: recurringService,
+            calendar: calendar,
+            offlineQueue: offlineQueue
+        )
+
+        let addedOffline = await viewModel.addExpense(
+            userId: "u1",
+            draft: ExpenseDraft(
+                amount: Decimal(string: "19.50")!,
+                category: "food",
+                note: "Offline coffee",
+                date: makeDate(2026, 3, 10),
+                currency: "USD",
+                type: .expense
+            )
+        )
+
+        #expect(addedOffline)
+        #expect(viewModel.pendingOfflineMutations == 1)
+        #expect(viewModel.filteredExpenses.count == 1)
+
+        await service.setOffline(false)
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 10))
+
+        #expect(viewModel.pendingOfflineMutations == 0)
+        #expect(viewModel.filteredExpenses.count == 1)
+        #expect(viewModel.summary.totalSpent == Decimal(string: "19.50")!)
+    }
 }
 
 private actor ExpensesStore {
@@ -283,6 +325,65 @@ private final class InMemoryExpensesService: ExpensesService {
     }
 }
 
+private final class FlakyExpensesService: ExpensesService {
+    private let store: ExpensesStore
+    private let offlineState: LockedBool
+
+    init(monthData: [String: [Expense]], isOffline: Bool) {
+        self.store = ExpensesStore(monthData: monthData)
+        self.offlineState = LockedBool(initialValue: isOffline)
+    }
+
+    func setOffline(_ isOffline: Bool) async {
+        await offlineState.set(isOffline)
+    }
+
+    func expenses(userId: String, month: String) async throws -> [Expense] {
+        if await offlineState.value {
+            throw URLError(.notConnectedToInternet)
+        }
+        return await store.load(month: month).filter { $0.userId == userId }
+    }
+
+    func addExpense(_ expense: Expense) async throws {
+        if await offlineState.value {
+            throw URLError(.notConnectedToInternet)
+        }
+        await store.add(expense)
+    }
+
+    func updateExpense(_ expense: Expense) async throws {
+        if await offlineState.value {
+            throw URLError(.notConnectedToInternet)
+        }
+        await store.update(expense)
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) async throws {
+        _ = userId
+        if await offlineState.value {
+            throw URLError(.notConnectedToInternet)
+        }
+        await store.delete(id: expenseId, month: month)
+    }
+}
+
+private actor LockedBool {
+    private var rawValue: Bool
+
+    init(initialValue: Bool) {
+        self.rawValue = initialValue
+    }
+
+    var value: Bool {
+        rawValue
+    }
+
+    func set(_ nextValue: Bool) {
+        rawValue = nextValue
+    }
+}
+
 private struct InMemoryRecurringService: RecurringService, RecurringSkipService {
     var rules: [RecurringRule]
     var skippedKeys: Set<String>
@@ -294,6 +395,17 @@ private struct InMemoryRecurringService: RecurringService, RecurringSkipService 
     func autoPost(userId: String, month: String) async throws {
         _ = userId
         _ = month
+    }
+
+    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+        _ = userId
+        _ = bill
+    }
+
+    func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws {
+        _ = userId
+        _ = recurringRuleId
+        _ = dueDate
     }
 
     func deleteRecurringRule(userId: String, ruleId: String) async throws {

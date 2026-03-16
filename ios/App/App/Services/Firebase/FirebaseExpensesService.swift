@@ -26,6 +26,7 @@ final class FirebaseExpensesService: ExpensesService {
                 userId: userId,
                 note: data["note"] as? String ?? "",
                 category: data["category"] as? String ?? "other",
+                categoryId: data["categoryId"] as? String,
                 amount: amount,
                 amountHome: FirestoreHelpers.toDecimal(data["amountHome"]),
                 exchangeRate: FirestoreHelpers.toDecimal(data["exchangeRate"]),
@@ -46,6 +47,7 @@ final class FirebaseExpensesService: ExpensesService {
         var docData: [String: Any] = [
             "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
             "category": expense.category,
+            "categoryId": expense.categoryId as Any? ?? NSNull(),
             "note": expense.note,
             "date": Timestamp(date: expense.date),
             "month": month,
@@ -64,7 +66,9 @@ final class FirebaseExpensesService: ExpensesService {
             docData["exchangeRate"] = FirestoreHelpers.toFirestoreNumber(exchangeRate)
         }
 
-        try await expensesRef(expense.userId).addDocument(data: docData)
+        try await expensesRef(expense.userId)
+            .document(expense.id)
+            .setData(docData, merge: true)
         try await updateMonthlySummary(userId: expense.userId, month: month)
     }
 
@@ -74,6 +78,7 @@ final class FirebaseExpensesService: ExpensesService {
         var docData: [String: Any] = [
             "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
             "category": expense.category,
+            "categoryId": expense.categoryId as Any? ?? NSNull(),
             "note": expense.note,
             "date": Timestamp(date: expense.date),
             "month": month,
@@ -103,7 +108,7 @@ final class FirebaseExpensesService: ExpensesService {
         try await updateMonthlySummary(userId: userId, month: month)
     }
 
-    private func updateMonthlySummary(userId: String, month: String) async throws {
+    func updateMonthlySummary(userId: String, month: String) async throws {
         let allExpenses = try await expenses(userId: userId, month: month)
         let spendingExpenses = allExpenses.filter { $0.type != .income }
 
@@ -114,7 +119,7 @@ final class FirebaseExpensesService: ExpensesService {
 
         var categoryTotals: [String: Double] = [:]
         for expense in spendingExpenses {
-            categoryTotals[expense.category, default: 0] += FirestoreHelpers.toFirestoreNumber(expense.amount)
+            categoryTotals[CategoryResolver.key(for: expense), default: 0] += FirestoreHelpers.toFirestoreNumber(expense.amount)
         }
 
         let summaryRef = db.collection("users").document(userId)

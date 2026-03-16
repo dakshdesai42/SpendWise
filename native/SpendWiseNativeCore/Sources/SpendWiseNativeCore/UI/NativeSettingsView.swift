@@ -1,22 +1,38 @@
 #if canImport(SwiftUI)
 import SwiftUI
+import PhotosUI
 
 public struct NativeSettingsView: View {
     @Bindable private var budgetAlerts: BudgetAlertPreferencesStore
+    @Bindable private var billReminders: BillReminderPreferencesStore
     private let profile: UserProfile?
     private let onSignOut: () -> Void
     private let onRefresh: () -> Void
+    private let onCurrencyChange: (String) -> Void
+    private let onPhotoSelected: ((Data) async -> String?)?
+    private let onManageCategories: (() -> Void)?
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var isUploadingPhoto = false
+    @State private var showCurrencyPicker = false
 
     public init(
         budgetAlerts: BudgetAlertPreferencesStore,
+        billReminders: BillReminderPreferencesStore,
         profile: UserProfile?,
         onSignOut: @escaping () -> Void,
-        onRefresh: @escaping () -> Void
+        onRefresh: @escaping () -> Void,
+        onCurrencyChange: @escaping (String) -> Void = { _ in },
+        onPhotoSelected: ((Data) async -> String?)? = nil,
+        onManageCategories: (() -> Void)? = nil
     ) {
         self.budgetAlerts = budgetAlerts
+        self.billReminders = billReminders
         self.profile = profile
         self.onSignOut = onSignOut
         self.onRefresh = onRefresh
+        self.onCurrencyChange = onCurrencyChange
+        self.onPhotoSelected = onPhotoSelected
+        self.onManageCategories = onManageCategories
     }
 
     public var body: some View {
@@ -28,7 +44,11 @@ public struct NativeSettingsView: View {
 
                 profileSection
                 currencySection
+                if onManageCategories != nil {
+                    categoriesSection
+                }
                 budgetAlertsSection
+                billRemindersSection
                 actionsSection
                 appInfoSection
 
@@ -60,6 +80,58 @@ public struct NativeSettingsView: View {
     }
 
     private var avatarView: some View {
+        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+            VStack(spacing: 4) {
+                ZStack {
+                    if let photoURL = profile?.photoURL, let url = URL(string: photoURL) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            default:
+                                initialsFallback
+                            }
+                        }
+                    } else {
+                        initialsFallback
+                    }
+
+                    if isUploadingPhoto {
+                        Circle()
+                            .fill(Color.black.opacity(0.4))
+                        ProgressView()
+                            .tint(.white)
+                    }
+                }
+                .frame(width: 54, height: 54)
+                .clipShape(Circle())
+
+                Text("Edit")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+            }
+        }
+        .buttonStyle(.plain)
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            Task {
+                guard let newItem else { return }
+                isUploadingPhoto = true
+                defer { isUploadingPhoto = false }
+                guard let data = try? await newItem.loadTransferable(type: Data.self) else { return }
+                #if canImport(UIKit)
+                guard let uiImage = UIImage(data: data),
+                      let jpeg = uiImage.jpegData(compressionQuality: 0.7) else { return }
+                #else
+                let jpeg = data
+                #endif
+                _ = await onPhotoSelected?(jpeg)
+            }
+        }
+    }
+
+    private var initialsFallback: some View {
         let initials = (profile?.displayName ?? "U")
             .components(separatedBy: " ")
             .prefix(2)
@@ -80,58 +152,156 @@ public struct NativeSettingsView: View {
                 .font(.system(size: 20, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
         }
-        .frame(width: 54, height: 54)
     }
 
     // MARK: - Currency
 
     private var currencySection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            Text("Currencies")
+        let currentCode = profile?.currency ?? "USD"
+        let selectedItem = SupportedCurrencies.all.first(where: { $0.code == currentCode })
+
+        return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("Currency")
                 .font(SpendWiseFont.subheadline)
                 .foregroundStyle(SpendWiseColors.textPrimary)
 
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(spacing: SpendWiseSpacing.md) {
-                    currencyRow(
-                        label: "Home Currency",
-                        value: profile?.homeCurrency ?? "USD",
-                        icon: "house.fill",
-                        color: SpendWiseColors.accentGreen
-                    )
-                    Divider().background(Color.white.opacity(0.06))
-                    currencyRow(
-                        label: "Host Currency",
-                        value: profile?.hostCurrency ?? "USD",
-                        icon: "globe",
-                        color: SpendWiseColors.accentBlue
-                    )
+            Button {
+                showCurrencyPicker = true
+            } label: {
+                GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                    HStack(spacing: SpendWiseSpacing.md) {
+                        ZStack {
+                            Circle()
+                                .fill(SpendWiseColors.accentBlue.opacity(0.15))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "banknote.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Your Currency")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                            if let item = selectedItem {
+                                Text("\(item.flag) \(item.code) – \(item.name)")
+                                    .font(SpendWiseFont.body)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                            } else {
+                                Text(currentCode)
+                                    .font(SpendWiseFont.body)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                            }
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                    }
                 }
+            }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $showCurrencyPicker) {
+                currencyPickerSheet(currentCode: currentCode)
             }
         }
     }
 
-    private func currencyRow(label: String, value: String, icon: String, color: Color) -> some View {
-        HStack(spacing: SpendWiseSpacing.md) {
-            ZStack {
-                Circle()
-                    .fill(color.opacity(0.15))
-                    .frame(width: 36, height: 36)
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(color)
+    private func currencyPickerSheet(currentCode: String) -> some View {
+        NavigationStack {
+            List {
+                ForEach(SupportedCurrencies.all, id: \.code) { item in
+                    Button {
+                        if item.code != currentCode {
+                            onCurrencyChange(item.code)
+                        }
+                        showCurrencyPicker = false
+                    } label: {
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            Text(item.flag)
+                                .font(.title2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.code)
+                                    .font(SpendWiseFont.body)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                                Text(item.name)
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                            }
+                            Spacer()
+                            if item.code == currentCode {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(SpendWiseColors.accentBlue)
+                            }
+                        }
+                    }
+                    .listRowBackground(SpendWiseColors.surface)
+                }
             }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                Text(value)
-                    .font(SpendWiseFont.body)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(SpendWiseColors.background.ignoresSafeArea())
+            .navigationTitle("Select Currency")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showCurrencyPicker = false }
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
             }
+            #if os(iOS)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            #endif
+        }
+    }
 
-            Spacer()
+    // MARK: - Categories
+
+    private var categoriesSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("Categories")
+                .font(SpendWiseFont.subheadline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                Button {
+                    onManageCategories?()
+                } label: {
+                    HStack(spacing: SpendWiseSpacing.md) {
+                        ZStack {
+                            Circle()
+                                .fill(SpendWiseColors.accentPurple.opacity(0.15))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "tag.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.accentPurple)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Manage Categories")
+                                .font(SpendWiseFont.body)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                            Text("Add, edit, reorder, or archive categories")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -248,6 +418,74 @@ public struct NativeSettingsView: View {
                 .glassEffect(.regular.tint(.red).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    private var billRemindersSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("Bill Reminders")
+                .font(SpendWiseFont.subheadline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                    alertToggle(
+                        title: "Enable recurring bill reminders",
+                        subtitle: "Get notifications with actions to mark paid, snooze, or skip this month.",
+                        isOn: Binding(
+                            get: { billReminders.isEnabled },
+                            set: { billReminders.isEnabled = $0 }
+                        )
+                    )
+
+                    Divider().background(Color.white.opacity(0.06))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Look ahead")
+                                .font(SpendWiseFont.body)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                            Spacer()
+                            Text("\(billReminders.daysAhead) day\(billReminders.daysAhead == 1 ? "" : "s")")
+                                .font(SpendWiseFont.callout)
+                                .foregroundStyle(SpendWiseColors.textSecondary)
+                        }
+                        Stepper(
+                            "Days Ahead",
+                            value: Binding(
+                                get: { billReminders.daysAhead },
+                                set: { billReminders.daysAhead = $0 }
+                            ),
+                            in: 1...21
+                        )
+                        .labelsHidden()
+                        .tint(SpendWiseColors.accentBlue)
+                    }
+                    .disabled(!billReminders.isEnabled)
+                    .opacity(billReminders.isEnabled ? 1 : 0.5)
+
+                    Divider().background(Color.white.opacity(0.06))
+
+                    HStack(spacing: 10) {
+                        Image(systemName: billReminders.authorizationStatus.isAuthorized ? "bell.badge.fill" : "bell.slash.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(billReminders.authorizationStatus.isAuthorized ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(billReminders.authorizationStatus.label)
+                                .font(SpendWiseFont.callout)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                            if let statusMessage = billReminders.statusMessage {
+                                Text(statusMessage)
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                            }
+                        }
+
+                        Spacer()
+                    }
+                }
+            }
         }
     }
 

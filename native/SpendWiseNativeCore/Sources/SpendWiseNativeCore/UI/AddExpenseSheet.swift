@@ -5,36 +5,45 @@ public struct AddExpenseSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var amountText: String = ""
-    @State private var selectedCategory: String = "food"
+    @State private var selectedCategoryId: String = ""
+    @State private var selectedCategoryName: String = "food"
     @State private var note: String = ""
     @State private var date: Date = Date()
-    @State private var isRecurring = false
-    @State private var recurringFrequency: RecurringFrequency = .monthly
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
     private let currencyCode: String
+    private let entryType: EntryType
     private let editingExpense: Expense?
+    private let userCategories: [SpendCategory]?
     private let onSubmit: (ExpenseDraft) async -> Bool
 
-    private let categories = [
+    private static let fallbackCategories = [
         "food", "transport", "rent", "entertainment",
         "education", "shopping", "health", "subscription", "other"
     ]
 
     public init(
         currencyCode: String = "USD",
+        entryType: EntryType = .expense,
         editingExpense: Expense? = nil,
+        categories: [SpendCategory]? = nil,
         onSubmit: @escaping (ExpenseDraft) async -> Bool
     ) {
         if let expense = editingExpense {
             _amountText = State(initialValue: "\(expense.amount)")
-            _selectedCategory = State(initialValue: expense.category)
+            _selectedCategoryId = State(initialValue: expense.categoryId ?? "")
+            _selectedCategoryName = State(initialValue: expense.category)
             _note = State(initialValue: expense.note)
             _date = State(initialValue: expense.date)
+        } else if let cats = categories, let first = cats.first {
+            _selectedCategoryId = State(initialValue: first.id)
+            _selectedCategoryName = State(initialValue: first.name)
         }
         self.currencyCode = currencyCode
+        self.entryType = editingExpense?.type ?? entryType
         self.editingExpense = editingExpense
+        self.userCategories = categories
         self.onSubmit = onSubmit
     }
 
@@ -45,9 +54,6 @@ public struct AddExpenseSheet: View {
                     amountSection
                     categoryGrid
                     formFields
-                    if editingExpense == nil {
-                        recurringSection
-                    }
                     if let error = errorMessage {
                         errorView(error)
                     }
@@ -56,7 +62,7 @@ public struct AddExpenseSheet: View {
                 .padding(SpendWiseSpacing.xl)
             }
             .background(SpendWiseColors.background.ignoresSafeArea())
-            .navigationTitle(editingExpense != nil ? "Edit Expense" : "New Expense")
+            .navigationTitle(editingExpense != nil ? "Edit \(entryType == .income ? "Income" : "Expense")" : "New Expense")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -90,9 +96,48 @@ public struct AddExpenseSheet: View {
                 .keyboardType(.decimalPad)
                 #endif
                 .tint(SpendWiseColors.accentBlue)
+                .onChange(of: amountText) { _, newValue in
+                    amountText = formatAmountInput(newValue)
+                }
+
+            if let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 {
+                Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, SpendWiseSpacing.lg)
+        .animation(.easeInOut(duration: 0.15), value: amountText)
+    }
+
+    private func formatAmountInput(_ text: String) -> String {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        guard !cleaned.isEmpty else { return "" }
+
+        let parts = cleaned.split(separator: ".", maxSplits: 2)
+        guard let integerPart = parts.first else { return cleaned }
+
+        let digits = String(integerPart).filter(\.isNumber)
+        guard !digits.isEmpty else {
+            if cleaned.hasPrefix(".") { return "0." }
+            return ""
+        }
+
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        formatter.maximumFractionDigits = 0
+        let formatted = formatter.string(from: NSNumber(value: Int(digits) ?? 0)) ?? digits
+
+        if parts.count > 1 {
+            let decimals = String(parts[1].prefix(2)).filter(\.isNumber)
+            return "\(formatted).\(decimals)"
+        } else if cleaned.hasSuffix(".") {
+            return "\(formatted)."
+        }
+        return formatted
     }
 
     // MARK: - Category Grid
@@ -105,20 +150,65 @@ public struct AddExpenseSheet: View {
                 .tracking(1)
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3), spacing: SpendWiseSpacing.sm) {
-                ForEach(categories, id: \.self) { category in
-                    categoryButton(category)
+                if let cats = userCategories {
+                    ForEach(cats) { cat in
+                        categoryButtonEntity(cat)
+                    }
+                } else {
+                    ForEach(Self.fallbackCategories, id: \.self) { category in
+                        categoryButtonLegacy(category)
+                    }
                 }
             }
         }
     }
 
-    private func categoryButton(_ category: String) -> some View {
-        let info = CategoryIcon.info(for: category)
-        let isSelected = selectedCategory == category
+    private func categoryButtonEntity(_ cat: SpendCategory) -> some View {
+        let info = CategoryIcon.info(for: cat)
+        let isSelected = selectedCategoryId == cat.id
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) { selectedCategory = category }
+            withAnimation(.spring(response: 0.25)) {
+                selectedCategoryId = cat.id
+                selectedCategoryName = cat.name
+            }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: info.symbol)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(info.color)
+                }
+                Text(info.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, SpendWiseSpacing.md)
+            .background(isSelected ? info.color.opacity(0.08) : Color.clear)
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .strokeBorder(isSelected ? info.color.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.5 : 0.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func categoryButtonLegacy(_ category: String) -> some View {
+        let info = CategoryIcon.info(for: category)
+        let isSelected = selectedCategoryName == category && selectedCategoryId.isEmpty
+
+        return Button {
+            HapticFeedback.selection()
+            withAnimation(.spring(response: 0.25)) {
+                selectedCategoryId = ""
+                selectedCategoryName = category
+            }
         } label: {
             VStack(spacing: 6) {
                 ZStack {
@@ -186,74 +276,6 @@ public struct AddExpenseSheet: View {
         }
     }
 
-    // MARK: - Recurring
-
-    private var recurringSection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            HStack {
-                Image(systemName: "repeat")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.accentPurple)
-                Text("Recurring Expense")
-                    .font(SpendWiseFont.body)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                Spacer()
-                Toggle("", isOn: $isRecurring)
-                    .labelsHidden()
-                    .tint(SpendWiseColors.accentPurple)
-                    .onChange(of: isRecurring) { _, newValue in
-                        if newValue { HapticFeedback.selection() }
-                    }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(SpendWiseColors.surface)
-            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                    .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-            )
-
-            if isRecurring {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("FREQUENCY")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                        .tracking(1)
-
-                    HStack(spacing: SpendWiseSpacing.sm) {
-                        frequencyPill("Daily", frequency: .daily)
-                        frequencyPill("Weekly", frequency: .weekly)
-                        frequencyPill("Monthly", frequency: .monthly)
-                    }
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isRecurring)
-    }
-
-    private func frequencyPill(_ title: String, frequency: RecurringFrequency) -> some View {
-        let isActive = recurringFrequency == frequency
-        return Button {
-            HapticFeedback.selection()
-            recurringFrequency = frequency
-        } label: {
-            Text(title)
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(isActive ? .white : SpendWiseColors.textSecondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(isActive ? SpendWiseColors.accentPurple : SpendWiseColors.surface)
-                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                        .strokeBorder(isActive ? Color.clear : SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - Error
 
     private func errorView(_ message: String) -> some View {
@@ -299,7 +321,7 @@ public struct AddExpenseSheet: View {
     private func submit() async {
         errorMessage = nil
 
-        guard let amount = Decimal(string: amountText), amount > 0 else {
+        guard let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 else {
             errorMessage = "Enter a valid amount."
             return
         }
@@ -309,13 +331,12 @@ public struct AddExpenseSheet: View {
 
         let draft = ExpenseDraft(
             amount: amount,
-            category: selectedCategory,
+            category: selectedCategoryName,
+            categoryId: selectedCategoryId.isEmpty ? nil : selectedCategoryId,
             note: note,
             date: date,
             currency: currencyCode,
-            type: .expense,
-            isRecurring: isRecurring,
-            recurringFrequency: isRecurring ? recurringFrequency : nil
+            type: entryType
         )
 
         let success = await onSubmit(draft)

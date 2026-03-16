@@ -11,6 +11,7 @@ public struct NativeExpensesView: View {
 
     @State private var expenseToDelete: Expense?
     @State private var showDeleteConfirm = false
+    @State private var showFilterSheet = false
 
     public init(
         viewModel: ExpensesFeatureViewModel,
@@ -34,6 +35,11 @@ public struct NativeExpensesView: View {
             fabButton
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
+        .sheet(isPresented: $showFilterSheet) {
+            advancedFilterSheet
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
         .confirmationDialog(
             "Delete Expense",
             isPresented: $showDeleteConfirm,
@@ -65,12 +71,18 @@ public struct NativeExpensesView: View {
 
     private var mainContent: some View {
         List {
+            // Row 1: Month selector
+            // Row 2: Search bar
+            // Row 3: Type switch + Filters button
+            // Row 4 (conditional): Active filter chips
+            // Row 5 (conditional): Compact summary
             Section {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
                     monthSelector
-                    searchAndFilterControls
-                    filterBar
-                    summaryCard
+                    searchField
+                    typeAndFiltersRow
+                    activeFilterChips
+                    compactSummary
                 }
             }
             .listRowBackground(Color.clear)
@@ -88,6 +100,14 @@ public struct NativeExpensesView: View {
                 if let error = viewModel.errorMessage {
                     Section {
                         errorBanner(error)
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
+                }
+                if let syncMessage = viewModel.syncMessage {
+                    Section {
+                        syncBanner(syncMessage, pendingCount: viewModel.pendingOfflineMutations)
                     }
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -165,46 +185,7 @@ public struct NativeExpensesView: View {
         viewModel.month == MonthKeyFormatter.monthKey(for: Date())
     }
 
-    // MARK: - Filter Bar
-
-    private var searchAndFilterControls: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            searchField
-
-            HStack(spacing: SpendWiseSpacing.sm) {
-                amountField(
-                    title: "Min",
-                    text: Binding(
-                        get: { viewModel.minimumAmountText },
-                        set: { viewModel.minimumAmountText = $0 }
-                    )
-                )
-                amountField(
-                    title: "Max",
-                    text: Binding(
-                        get: { viewModel.maximumAmountText },
-                        set: { viewModel.maximumAmountText = $0 }
-                    )
-                )
-            }
-
-            if viewModel.hasActiveSearchFilters {
-                HStack {
-                    Text("\(viewModel.filteredExpenses.count) match\(viewModel.filteredExpenses.count == 1 ? "" : "es")")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    Spacer()
-                    Button("Clear Search") {
-                        HapticFeedback.light()
-                        viewModel.clearSearchFilters()
-                    }
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.accentBlue)
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
+    // MARK: - Search Field
 
     private var searchField: some View {
         HStack(spacing: SpendWiseSpacing.sm) {
@@ -213,7 +194,7 @@ public struct NativeExpensesView: View {
                 .foregroundStyle(SpendWiseColors.textTertiary)
 
             TextField(
-                "Search merchants, notes, category, or date",
+                "Search merchants, notes, or dates",
                 text: Binding(
                     get: { viewModel.searchQuery },
                     set: { viewModel.searchQuery = $0 }
@@ -249,7 +230,440 @@ public struct NativeExpensesView: View {
         )
     }
 
-    private func amountField(title: String, text: Binding<String>) -> some View {
+    // MARK: - Type Switch + Filters Button
+
+    private var typeAndFiltersRow: some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            typeSwitch
+            filtersButton
+        }
+    }
+
+    private var typeSwitch: some View {
+        HStack(spacing: 0) {
+            ForEach(ExpensesTypeFilter.allCases, id: \.self) { type in
+                Button {
+                    HapticFeedback.selection()
+                    viewModel.typeFilter = type
+                } label: {
+                    Text(type.rawValue)
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(viewModel.typeFilter == type ? .white : SpendWiseColors.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            viewModel.typeFilter == type
+                                ? SpendWiseColors.accentBlue.opacity(0.25)
+                                : Color.clear
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(SpendWiseColors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
+        )
+    }
+
+    private var filtersButton: some View {
+        let count = viewModel.advancedFilter.activeCount
+
+        return Button {
+            HapticFeedback.selection()
+            showFilterSheet = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 13, weight: .semibold))
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(SpendWiseColors.accentBlue)
+                        .clipShape(Circle())
+                }
+            }
+            .foregroundStyle(count > 0 ? SpendWiseColors.accentBlue : SpendWiseColors.textSecondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(SpendWiseColors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .strokeBorder(count > 0 ? SpendWiseColors.accentBlue.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: count > 0 ? 1.5 : 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Active Filter Chips
+
+    @ViewBuilder
+    private var activeFilterChips: some View {
+        let labels = viewModel.advancedFilter.activeLabels
+        let showSearch = !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !labels.isEmpty || showSearch {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if showSearch {
+                            chipView(label: "\"\(viewModel.searchQuery)\"", icon: "magnifyingglass") {
+                                viewModel.searchQuery = ""
+                            }
+                        }
+                        ForEach(labels, id: \.id) { item in
+                            chipView(label: item.label, icon: chipIcon(for: item.id)) {
+                                viewModel.removeAdvancedFilter(id: item.id)
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    HapticFeedback.light()
+                    viewModel.searchQuery = ""
+                    viewModel.clearAdvancedFilters()
+                } label: {
+                    Text("Clear all")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SpendWiseColors.accentBlue)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func chipIcon(for id: String) -> String {
+        switch id {
+        case "category": return "tag"
+        case "recurring": return "repeat"
+        case "min": return "arrow.up"
+        case "max": return "arrow.down"
+        default: return "line.3.horizontal.decrease"
+        }
+    }
+
+    private func chipView(label: String, icon: String, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+            Button {
+                HapticFeedback.light()
+                onRemove()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(SpendWiseColors.textPrimary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(SpendWiseColors.accentBlue.opacity(0.1))
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(SpendWiseColors.accentBlue.opacity(0.2), lineWidth: 0.5))
+    }
+
+    // MARK: - Compact Summary
+
+    @ViewBuilder
+    private var compactSummary: some View {
+        let stats = filteredSummary
+        let hasFilters = viewModel.hasActiveFilters
+
+        if hasFilters {
+            // Show full summary when filters are active
+            fullSummaryCard(stats)
+        } else {
+            // One-line summary for default browsing
+            onLineSummary(stats)
+        }
+    }
+
+    private func onLineSummary(_ stats: FilteredStats) -> some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            HStack(spacing: 4) {
+                Text("\(stats.count) expense\(stats.count == 1 ? "" : "s")")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                Text(CurrencyFormatter.format(stats.total, currencyCode: currencyCode))
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .contentTransition(.numericText())
+            }
+            if stats.income > .zero {
+                Spacer()
+                HStack(spacing: 4) {
+                    Text("\(stats.incomeCount) income")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    Text("+\(CurrencyFormatter.format(stats.income, currencyCode: currencyCode))")
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(SpendWiseColors.accentGreen)
+                        .contentTransition(.numericText())
+                }
+            } else {
+                Spacer()
+            }
+        }
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: viewModel.typeFilter)
+    }
+
+    private func fullSummaryCard(_ stats: FilteredStats) -> some View {
+        let isIncomeFilter = viewModel.typeFilter == .income
+        let displayAmount = isIncomeFilter ? stats.income : stats.total
+        let displayCount = isIncomeFilter ? stats.incomeCount : stats.count
+        let countLabel = isIncomeFilter ? (displayCount == 1 ? "entry" : "entries") : (displayCount == 1 ? "expense" : "expenses")
+
+        return GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+            VStack(spacing: SpendWiseSpacing.md) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(viewModel.filteredExpenses.count) match\(viewModel.filteredExpenses.count == 1 ? "" : "es")")
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                            .tracking(1)
+                        Text(CurrencyFormatter.format(displayAmount, currencyCode: currencyCode))
+                            .font(SpendWiseFont.largeTitle(34))
+                            .foregroundStyle(isIncomeFilter ? SpendWiseColors.accentGreen : SpendWiseColors.textPrimary)
+                            .contentTransition(.numericText())
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("\(displayCount)")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundStyle(isIncomeFilter ? SpendWiseColors.accentGreen : SpendWiseColors.accentBlue)
+                            .contentTransition(.numericText())
+                        Text(countLabel)
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                    }
+                }
+
+                if !isIncomeFilter && stats.income > .zero {
+                    HStack(spacing: SpendWiseSpacing.sm) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.accentGreen)
+                        Text("Income")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                        Spacer()
+                        Text("+\(CurrencyFormatter.format(stats.income, currencyCode: currencyCode))")
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.accentGreen)
+                            .contentTransition(.numericText())
+                    }
+                    .padding(.horizontal, SpendWiseSpacing.md)
+                    .padding(.vertical, SpendWiseSpacing.sm)
+                    .background(SpendWiseColors.accentGreen.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                }
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: viewModel.typeFilter)
+    }
+
+    private struct FilteredStats {
+        let total: Decimal
+        let count: Int
+        let income: Decimal
+        let incomeCount: Int
+    }
+
+    private var filteredSummary: FilteredStats {
+        let items = viewModel.filteredExpenses
+        var total: Decimal = .zero
+        var count = 0
+        var income: Decimal = .zero
+        var incomeCount = 0
+        for item in items {
+            if item.type == .income {
+                income += item.amount
+                incomeCount += 1
+            } else {
+                total += item.amount
+                count += 1
+            }
+        }
+        return FilteredStats(total: total, count: count, income: income, incomeCount: incomeCount)
+    }
+
+    // MARK: - Advanced Filter Sheet
+
+    private var advancedFilterSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
+                    // Category picker
+                    categorySection
+
+                    // Recurring toggle
+                    recurringSection
+
+                    // Amount range
+                    amountRangeSection
+                }
+                .padding(SpendWiseSpacing.xl)
+            }
+            .background(SpendWiseColors.background.ignoresSafeArea())
+            .navigationTitle("Filters")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset") {
+                        HapticFeedback.light()
+                        viewModel.clearAdvancedFilters()
+                    }
+                    .foregroundStyle(viewModel.advancedFilter.isActive ? SpendWiseColors.accentBlue : SpendWiseColors.textTertiary)
+                    .disabled(!viewModel.advancedFilter.isActive)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        showFilterSheet = false
+                    }
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                }
+            }
+            #if os(iOS)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            #endif
+        }
+    }
+
+    private var categorySection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("CATEGORY")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .tracking(1)
+
+            let categories = uniqueCategories
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3), spacing: SpendWiseSpacing.sm) {
+                sheetCategoryPill("Any", isActive: viewModel.advancedFilter.category == nil) {
+                    viewModel.advancedFilter.category = nil
+                }
+                ForEach(categories, id: \.self) { category in
+                    let info = CategoryIcon.info(for: category)
+                    sheetCategoryPill(info.label, icon: info.symbol, color: info.color, isActive: viewModel.advancedFilter.category == category) {
+                        viewModel.advancedFilter.category = category
+                    }
+                }
+            }
+        }
+    }
+
+    private func sheetCategoryPill(_ title: String, icon: String? = nil, color: Color = SpendWiseColors.accentBlue, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            HapticFeedback.selection()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isActive ? color : SpendWiseColors.textTertiary)
+                }
+                Text(title)
+                    .font(SpendWiseFont.caption)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isActive ? .white : SpendWiseColors.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(isActive ? color.opacity(0.2) : SpendWiseColors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                    .strokeBorder(isActive ? color.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: isActive ? 1.5 : 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var recurringSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("TYPE")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .tracking(1)
+
+            Button {
+                HapticFeedback.selection()
+                viewModel.advancedFilter.recurringOnly.toggle()
+            } label: {
+                HStack(spacing: SpendWiseSpacing.md) {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentPurple : SpendWiseColors.textTertiary)
+
+                    Text("Recurring only")
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+
+                    Spacer()
+
+                    Image(systemName: viewModel.advancedFilter.recurringOnly ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentPurple : SpendWiseColors.textTertiary)
+                }
+                .padding(.horizontal, SpendWiseSpacing.lg)
+                .padding(.vertical, SpendWiseSpacing.md)
+                .background(SpendWiseColors.surface)
+                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                        .strokeBorder(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentPurple.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: viewModel.advancedFilter.recurringOnly ? 1.5 : 0.5)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var amountRangeSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            Text("AMOUNT RANGE")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .tracking(1)
+
+            HStack(spacing: SpendWiseSpacing.sm) {
+                sheetAmountField(
+                    title: "Min",
+                    text: Binding(
+                        get: { viewModel.advancedFilter.minimumAmountText },
+                        set: { viewModel.advancedFilter.minimumAmountText = $0 }
+                    )
+                )
+                sheetAmountField(
+                    title: "Max",
+                    text: Binding(
+                        get: { viewModel.advancedFilter.maximumAmountText },
+                        set: { viewModel.advancedFilter.maximumAmountText = $0 }
+                    )
+                )
+            }
+        }
+    }
+
+    private func sheetAmountField(title: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(SpendWiseFont.label)
@@ -275,88 +689,13 @@ public struct NativeExpensesView: View {
         )
     }
 
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: SpendWiseSpacing.sm) {
-                filterPill("All", isActive: viewModel.filter == .all) {
-                    viewModel.filter = .all
-                }
-                filterPill("Recurring", isActive: viewModel.filter == .recurring, icon: "repeat") {
-                    viewModel.filter = .recurring
-                }
-
-                let categories = uniqueCategories
-                ForEach(categories, id: \.self) { category in
-                    let info = CategoryIcon.info(for: category)
-                    filterPill(
-                        info.label,
-                        isActive: viewModel.filter == .category(category),
-                        icon: info.symbol,
-                        color: info.color
-                    ) {
-                        viewModel.filter = .category(category)
-                    }
-                }
-            }
-        }
-    }
-
     private var uniqueCategories: [String] {
         var seen = Set<String>()
         return viewModel.expenses.compactMap { expense in
-            let key = expense.category.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = CategoryResolver.key(for: expense)
             if seen.contains(key) { return nil }
             seen.insert(key)
-            return expense.category
-        }
-    }
-
-    private func filterPill(_ title: String, isActive: Bool, icon: String? = nil, color: Color = SpendWiseColors.accentBlue, action: @escaping () -> Void) -> some View {
-        Button {
-            HapticFeedback.selection()
-            action()
-        } label: {
-            HStack(spacing: 5) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(title)
-                    .font(SpendWiseFont.caption)
-            }
-            .foregroundStyle(isActive ? .white : SpendWiseColors.textSecondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .glassEffect(isActive ? .regular.tint(color) : .regular, in: .capsule)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Summary Card
-
-    private var summaryCard: some View {
-        GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("TOTAL SPENT")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                        .tracking(1)
-                    Text(CurrencyFormatter.format(viewModel.summary.totalSpent, currencyCode: currencyCode))
-                        .font(SpendWiseFont.largeTitle(34))
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                        .contentTransition(.numericText())
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text("\(viewModel.summary.transactionCount)")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(SpendWiseColors.accentBlue)
-                    Text("entries")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                }
-            }
+            return key
         }
     }
 
@@ -415,6 +754,22 @@ public struct NativeExpensesView: View {
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
     }
 
+    private func syncBanner(_ message: String, pendingCount: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: pendingCount > 0 ? "icloud.slash.fill" : "icloud.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(pendingCount > 0 ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen)
+            Text(message)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .lineLimit(2)
+        }
+        .padding(SpendWiseSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
     // MARK: - Expenses List
 
     @ViewBuilder
@@ -451,7 +806,7 @@ public struct NativeExpensesView: View {
                                 } label: {
                                     Label("Edit", systemImage: "pencil")
                                 }
-                                .tint(.red)
+                                .tint(SpendWiseColors.accentBlue)
                             }
                             .contextMenu {
                                 Button {
@@ -520,8 +875,10 @@ public struct NativeExpensesView: View {
     }
 
     private func expenseRow(_ expense: Expense) -> some View {
-        HStack(spacing: SpendWiseSpacing.md) {
-            CategoryIconView(category: expense.category, size: 40)
+        let catKey = CategoryResolver.key(for: expense)
+
+        return HStack(spacing: SpendWiseSpacing.md) {
+            CategoryIconView(category: catKey, size: 40)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -541,7 +898,7 @@ public struct NativeExpensesView: View {
                     }
                 }
 
-                Text(CategoryIcon.info(for: expense.category).label)
+                Text(CategoryIcon.info(for: catKey).label)
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
@@ -558,8 +915,14 @@ public struct NativeExpensesView: View {
         }
         .padding(.vertical, SpendWiseSpacing.md)
         .padding(.horizontal, SpendWiseSpacing.lg)
-        .background(SpendWiseColors.surface)
+        .background(expense.type == .income ? SpendWiseColors.accentGreen.opacity(0.06) : SpendWiseColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+        .overlay(
+            expense.type == .income
+                ? RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .strokeBorder(SpendWiseColors.accentGreen.opacity(0.15), lineWidth: 1)
+                : nil
+        )
         .padding(.vertical, 2)
     }
 
@@ -571,20 +934,21 @@ public struct NativeExpensesView: View {
                 .font(.system(size: 48, weight: .light))
                 .foregroundStyle(SpendWiseColors.textTertiary)
 
-            Text(viewModel.hasActiveSearchFilters ? "No matches found" : "No entries yet")
+            Text(viewModel.hasActiveFilters ? "No matches found" : "No entries yet")
                 .font(SpendWiseFont.headline)
                 .foregroundStyle(SpendWiseColors.textSecondary)
 
-            Text(viewModel.hasActiveSearchFilters ? "Try a broader search or clear the filters." : "Tap + to add your first entry")
+            Text(viewModel.hasActiveFilters ? "Try a broader search or clear the filters." : "Tap + to add your first entry")
                 .font(SpendWiseFont.callout)
                 .foregroundStyle(SpendWiseColors.textTertiary)
 
-            if viewModel.hasActiveSearchFilters {
+            if viewModel.hasActiveFilters {
                 Button {
                     HapticFeedback.light()
-                    viewModel.clearSearchFilters()
+                    viewModel.searchQuery = ""
+                    viewModel.clearAdvancedFilters()
                 } label: {
-                    Text("Clear Search")
+                    Text("Clear Filters")
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 24)
@@ -625,10 +989,11 @@ public struct NativeExpensesView: View {
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
                 .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
+                .padding(20)
         }
-        .buttonStyle(.plain)
-        .padding(.trailing, SpendWiseSpacing.xl)
-        .padding(.bottom, SpendWiseSpacing.xxl)
+        .contentShape(Rectangle())
+        .padding(.trailing, SpendWiseSpacing.xl - 20)
+        .padding(.bottom, SpendWiseSpacing.xxl - 20)
     }
 }
 #endif

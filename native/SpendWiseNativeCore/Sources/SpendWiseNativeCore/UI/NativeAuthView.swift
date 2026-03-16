@@ -65,16 +65,7 @@ public struct NativeAuthView: View {
                     authField("Password", text: $viewModel.password, icon: "lock.fill", secure: true)
 
                     if viewModel.mode == .signUp {
-                        HStack(spacing: SpendWiseSpacing.md) {
-                            authField("Home Currency", text: $viewModel.homeCurrency, icon: "house.fill")
-                                #if os(iOS)
-                                .textInputAutocapitalization(.characters)
-                                #endif
-                            authField("Host Currency", text: $viewModel.hostCurrency, icon: "globe")
-                                #if os(iOS)
-                                .textInputAutocapitalization(.characters)
-                                #endif
-                        }
+                        currencyPicker
                     }
                 }
                 .animation(.spring(response: 0.35, dampingFraction: 0.9), value: viewModel.mode)
@@ -173,6 +164,55 @@ public struct NativeAuthView: View {
                 .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
         )
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private var currencyPicker: some View {
+        let selectedItem = SupportedCurrencies.all.first(where: { $0.code == viewModel.currency })
+        return Menu {
+            ForEach(SupportedCurrencies.all) { item in
+                Button {
+                    viewModel.currency = item.code
+                } label: {
+                    HStack {
+                        Text("\(item.flag) \(item.code) – \(item.name)")
+                        if viewModel.currency == item.code {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: SpendWiseSpacing.md) {
+                Image(systemName: "banknote.fill")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .frame(width: 20)
+
+                if let item = selectedItem {
+                    Text("\(item.flag) \(item.code) – \(item.name)")
+                        .font(SpendWiseFont.body)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                } else {
+                    Text("Select Currency")
+                        .font(SpendWiseFont.body)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.md)
+            .background(SpendWiseColors.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                    .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        }
     }
 
     private func statusBanner(text: String, icon: String, color: Color) -> some View {

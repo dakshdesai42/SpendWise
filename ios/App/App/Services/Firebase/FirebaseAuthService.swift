@@ -16,13 +16,25 @@ final class FirebaseAuthService: AuthActionService {
             throw NSError(domain: "FirebaseAuthService", code: 404,
                           userInfo: [NSLocalizedDescriptionKey: "Profile not found."])
         }
+        // Backward compatibility: try "currency" first, fall back to legacy fields
+        let currency = data["currency"] as? String
+                     ?? data["hostCurrency"] as? String
+                     ?? data["homeCurrency"] as? String
+                     ?? "USD"
         return UserProfile(
             id: userId,
             displayName: data["displayName"] as? String ?? "User",
             email: data["email"] as? String ?? "",
-            homeCurrency: data["homeCurrency"] as? String ?? "USD",
-            hostCurrency: data["hostCurrency"] as? String ?? "USD"
+            currency: currency,
+            photoURL: data["photoURL"] as? String
         )
+    }
+
+    func updateCurrency(userId: String, currency: String) async throws {
+        try await db.collection("users").document(userId).updateData([
+            "currency": currency,
+            "updatedAt": FieldValue.serverTimestamp(),
+        ])
     }
 
     func signOut() async throws {
@@ -35,7 +47,7 @@ final class FirebaseAuthService: AuthActionService {
     }
 
     func signUp(email: String, password: String, displayName: String,
-                homeCurrency: String, hostCurrency: String) async throws -> String {
+                currency: String) async throws -> String {
         let result = try await Auth.auth().createUser(withEmail: email, password: password)
         let uid = result.user.uid
 
@@ -46,8 +58,7 @@ final class FirebaseAuthService: AuthActionService {
         try await db.collection("users").document(uid).setData([
             "displayName": displayName,
             "email": email,
-            "homeCurrency": homeCurrency,
-            "hostCurrency": hostCurrency,
+            "currency": currency,
             "currentStreak": 0,
             "longestStreak": 0,
             "lastLogDate": NSNull(),

@@ -55,5 +55,12 @@ public struct CurrencyFormatter {
         formatter.maximumFractionDigits = 2
         return formatter.string(from: number) ?? "$0.00"
     }
+
+    public static func symbol(for currencyCode: String) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = currencyCode
+        return formatter.currencySymbol ?? currencyCode
+    }
 }
 #endif

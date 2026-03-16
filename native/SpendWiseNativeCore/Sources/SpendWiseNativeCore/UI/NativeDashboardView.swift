@@ -8,6 +8,10 @@ public struct NativeDashboardView: View {
     private let month: String
     private let onAddExpense: ((EntryType) -> Void)?
     private let onProfileTap: (() -> Void)?
+    private let onGoalsTap: (() -> Void)?
+
+    @State private var showAddMenu = false
+    @State private var displayMonth: String
 
     public init(
         viewModel: DashboardViewModel,
@@ -15,7 +19,8 @@ public struct NativeDashboardView: View {
         userId: String = "",
         month: String = "",
         onAddExpense: ((EntryType) -> Void)? = nil,
-        onProfileTap: (() -> Void)? = nil
+        onProfileTap: (() -> Void)? = nil,
+        onGoalsTap: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.profile = profile
@@ -23,40 +28,53 @@ public struct NativeDashboardView: View {
         self.month = month
         self.onAddExpense = onAddExpense
         self.onProfileTap = onProfileTap
+        self.onGoalsTap = onGoalsTap
+        self._displayMonth = State(initialValue: month.isEmpty ? MonthKeyFormatter.monthKey(for: Date()) : month)
     }
 
     public var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 0) {
-                heroSection
-                    .padding(.bottom, SpendWiseSpacing.xl)
+        ZStack(alignment: .bottomTrailing) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    heroSection
+                        .padding(.bottom, SpendWiseSpacing.xxxl)
 
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
-                    if let budget = viewModel.monthlyBudget {
-                        budgetProgressCard(budget: budget)
+                    VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
+                        if let budget = viewModel.monthlyBudget {
+                            budgetProgressCard(budget: budget)
+                        }
+                        if let recap = viewModel.monthlyRecap {
+                            monthlyRecapSection(recap)
+                        }
+                        if !viewModel.monthlyTrends.isEmpty {
+                            monthlyTrendsSection
+                        }
+                        if !viewModel.categoryBreakdown.isEmpty {
+                            categoryBreakdownSection
+                        }
+                        if !viewModel.monthOverMonthInsights.isEmpty {
+                            insightsSection
+                        }
+                        goalsSection
+                        if !viewModel.upcomingBills.isEmpty {
+                            upcomingBillsSection
+                        }
+                        Spacer(minLength: 100)
                     }
-                    if !viewModel.monthlyTrends.isEmpty {
-                        monthlyTrendsSection
-                    }
-                    if !viewModel.categoryBreakdown.isEmpty {
-                        categoryBreakdownSection
-                    }
-                    if !viewModel.upcomingBills.isEmpty {
-                        upcomingBillsSection
-                    }
-                    if !viewModel.recentExpenses.isEmpty {
-                        recentTransactionsSection
-                    }
-                    Spacer(minLength: 80)
+                    .padding(.horizontal, SpendWiseSpacing.xl)
                 }
-                .padding(.horizontal, SpendWiseSpacing.xl)
+                .padding(.top, SpendWiseSpacing.sm)
             }
-            .padding(.top, SpendWiseSpacing.sm)
-        }
-        .refreshable {
-            HapticFeedback.light()
-            guard !userId.isEmpty else { return }
-            try? await viewModel.load(userId: userId, month: month.isEmpty ? MonthKeyFormatter.monthKey(for: Date()) : month)
+            .refreshable {
+                HapticFeedback.light()
+                guard !userId.isEmpty else { return }
+                try? await viewModel.load(userId: userId, month: displayMonth, currencyCode: profile?.currency ?? "USD")
+            }
+
+            // Floating Add Button
+            addFAB
+                .padding(.trailing, SpendWiseSpacing.xl)
+                .padding(.bottom, SpendWiseSpacing.lg)
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
     }
@@ -73,9 +91,7 @@ public struct NativeDashboardView: View {
                         .foregroundStyle(SpendWiseColors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    Text(currentMonthLabel)
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
+                    monthNavigator
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 0)
@@ -88,14 +104,47 @@ public struct NativeDashboardView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
-            .padding(.bottom, SpendWiseSpacing.xxl)
+            .padding(.bottom, 40)
 
-            // Big centered amount
-            VStack(spacing: SpendWiseSpacing.sm) {
-                Text(CurrencyFormatter.format(viewModel.totalSpent, currencyCode: profile?.hostCurrency ?? "USD"))
-                    .font(.system(size: 52, weight: .bold, design: .rounded))
+            // Big centered amount — generous breathing room
+            VStack(spacing: SpendWiseSpacing.md) {
+                Text("Spent this month")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .textCase(.uppercase)
+                    .tracking(1)
+
+                Text(CurrencyFormatter.format(viewModel.totalSpent, currencyCode: profile?.currency ?? "USD"))
+                    .font(.system(size: 56, weight: .bold, design: .rounded))
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .contentTransition(.numericText())
+                    .padding(.vertical, SpendWiseSpacing.sm)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 28)
+
+            // Subtle metadata row
+            VStack(spacing: SpendWiseSpacing.sm) {
+                if viewModel.totalIncome > .zero {
+                    let netBalance = viewModel.totalIncome - viewModel.totalSpent
+                    HStack(spacing: SpendWiseSpacing.lg) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("+\(CurrencyFormatter.format(viewModel.totalIncome, currencyCode: profile?.currency ?? "USD")) income")
+                                .font(SpendWiseFont.caption)
+                        }
+                        .foregroundStyle(SpendWiseColors.accentGreen)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: netBalance >= .zero ? "arrow.up.right" : "arrow.down.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Net \(netBalance >= .zero ? "+" : "-")\(CurrencyFormatter.format(netBalance >= .zero ? netBalance : -netBalance, currencyCode: profile?.currency ?? "USD"))")
+                                .font(SpendWiseFont.caption)
+                        }
+                        .foregroundStyle(netBalance >= .zero ? SpendWiseColors.accentGreen : SpendWiseColors.accentRed)
+                    }
+                }
 
                 HStack(spacing: SpendWiseSpacing.md) {
                     HStack(spacing: 4) {
@@ -110,7 +159,7 @@ public struct NativeDashboardView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "calendar.badge.clock")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("\(CurrencyFormatter.format(viewModel.upcomingBillsTotal, currencyCode: profile?.hostCurrency ?? "USD")) upcoming")
+                            Text("\(CurrencyFormatter.format(viewModel.upcomingBillsTotal, currencyCode: profile?.currency ?? "USD")) upcoming")
                                 .font(SpendWiseFont.caption)
                         }
                         .foregroundStyle(SpendWiseColors.textTertiary)
@@ -118,47 +167,66 @@ public struct NativeDashboardView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.bottom, SpendWiseSpacing.xxl)
+        }
+    }
 
-            // Capsule action buttons
-            GlassEffectContainer {
-                HStack(spacing: SpendWiseSpacing.md) {
-                    Button {
-                        HapticFeedback.medium()
-                        onAddExpense?(.income)
-                    } label: {
-                        Text("Add Income")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                    }
-                    .buttonStyle(.plain)
+    // MARK: - Floating Add Button
 
-                    Button {
-                        HapticFeedback.medium()
-                        onAddExpense?(.expense)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("+")
-                                .font(.system(size: 18, weight: .bold))
-                            Text("Add Expense")
-                                .font(.system(size: 16, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .glassEffect(.regular.tint(.blue).interactive(), in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                }
+    private var addFAB: some View {
+        Button {
+            HapticFeedback.medium()
+            showAddMenu = true
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(SpendWiseColors.accentBlue)
+                .clipShape(Circle())
+                .shadow(color: SpendWiseColors.accentBlue.opacity(0.4), radius: 12, x: 0, y: 4)
+        }
+        .buttonStyle(.plain)
+        .confirmationDialog("Add new entry", isPresented: $showAddMenu, titleVisibility: .hidden) {
+            Button {
+                HapticFeedback.medium()
+                onAddExpense?(.expense)
+            } label: {
+                Label("Add Expense", systemImage: "arrow.up.circle")
             }
-            .padding(.horizontal, SpendWiseSpacing.xl)
+
+            Button {
+                HapticFeedback.medium()
+                onAddExpense?(.income)
+            } label: {
+                Label("Add Income", systemImage: "arrow.down.circle")
+            }
+
+            Button("Cancel", role: .cancel) { }
         }
     }
 
     private var profileAvatar: some View {
+        Group {
+            if let photoURL = profile?.photoURL, let url = URL(string: photoURL) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 40, height: 40)
+                            .clipShape(Circle())
+                    default:
+                        avatarFallback
+                    }
+                }
+            } else {
+                avatarFallback
+            }
+        }
+    }
+
+    private var avatarFallback: some View {
         Image(systemName: "person.fill")
             .font(.system(size: 16, weight: .medium))
             .foregroundStyle(SpendWiseColors.textSecondary)
@@ -176,10 +244,68 @@ public struct NativeDashboardView: View {
         return name.isEmpty ? timeGreeting : "\(timeGreeting), \(name)"
     }
 
-    private var currentMonthLabel: String {
+    private var monthNavigator: some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            Button {
+                HapticFeedback.selection()
+                navigateMonth(by: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+            .buttonStyle(.plain)
+
+            Text(displayMonthLabel)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .contentTransition(.numericText())
+
+            Button {
+                HapticFeedback.selection()
+                navigateMonth(by: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isDisplayingCurrentMonth ? SpendWiseColors.textTertiary.opacity(0.3) : SpendWiseColors.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisplayingCurrentMonth)
+        }
+    }
+
+    private var displayMonthLabel: String {
+        guard let date = MonthKeyNavigator.date(from: displayMonth) else {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MMMM yyyy"
+            return formatter.string(from: Date())
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = "MMMM yyyy"
-        return formatter.string(from: Date())
+        return formatter.string(from: date)
+    }
+
+    private var isDisplayingCurrentMonth: Bool {
+        displayMonth == MonthKeyFormatter.monthKey(for: Date())
+    }
+
+    private func navigateMonth(by delta: Int) {
+        let newMonth: String?
+        if delta < 0 {
+            newMonth = MonthKeyNavigator.previousMonth(from: displayMonth)
+        } else {
+            newMonth = MonthKeyNavigator.nextMonth(from: displayMonth)
+        }
+        guard let newMonth else { return }
+        let current = MonthKeyFormatter.monthKey(for: Date())
+        if newMonth > current { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            displayMonth = newMonth
+        }
+        guard !userId.isEmpty else { return }
+        Task {
+            try? await viewModel.load(userId: userId, month: newMonth, currencyCode: profile?.currency ?? "USD")
+        }
     }
 
     // MARK: - Budget Progress
@@ -192,25 +318,33 @@ public struct NativeDashboardView: View {
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                     Spacer()
-                    Text("\(CurrencyFormatter.format(viewModel.totalSpent, currencyCode: profile?.hostCurrency ?? "USD")) / \(CurrencyFormatter.format(budget, currencyCode: profile?.hostCurrency ?? "USD"))")
+                    Text("\(CurrencyFormatter.format(viewModel.budgetSpent, currencyCode: profile?.currency ?? "USD")) / \(CurrencyFormatter.format(budget, currencyCode: profile?.currency ?? "USD"))")
                         .font(SpendWiseFont.caption)
                         .foregroundStyle(SpendWiseColors.textSecondary)
                 }
                 BudgetProgressBar(progress: viewModel.budgetProgress, height: 6, showLabel: false)
 
+                let remaining = budget - viewModel.budgetSpent
+                HStack {
+                    Text(remaining >= .zero ? "\(CurrencyFormatter.format(remaining, currencyCode: profile?.currency ?? "USD")) remaining" : "\(CurrencyFormatter.format(-remaining, currencyCode: profile?.currency ?? "USD")) over budget")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(remaining >= .zero ? SpendWiseColors.accentGreen : SpendWiseColors.accentRed)
+                    Spacer()
+                }
+
                 HStack(spacing: SpendWiseSpacing.md) {
                     budgetInsightMetric(
                         title: "Safe Today",
                         value: viewModel.budgetInsights.map {
-                            CurrencyFormatter.format($0.safeToSpendToday, currencyCode: profile?.hostCurrency ?? "USD")
-                        } ?? "—",
+                            CurrencyFormatter.format($0.safeToSpendToday, currencyCode: profile?.currency ?? "USD")
+                        } ?? "No data yet",
                         accent: SpendWiseColors.accentGreen
                     )
                     budgetInsightMetric(
                         title: "Projected",
                         value: viewModel.budgetInsights.map {
-                            CurrencyFormatter.format($0.projectedMonthEndSpend, currencyCode: profile?.hostCurrency ?? "USD")
-                        } ?? "—",
+                            CurrencyFormatter.format($0.projectedMonthEndSpend, currencyCode: profile?.currency ?? "USD")
+                        } ?? "No data yet",
                         accent: viewModel.budgetInsights?.isProjectedToOverspend == true ? SpendWiseColors.accentOrange : SpendWiseColors.accentBlue
                     )
                 }
@@ -237,13 +371,196 @@ public struct NativeDashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
     }
 
+    // MARK: - Month-over-Month Insights
+
+    private var insightsSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            sectionHeader("Insights")
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(spacing: SpendWiseSpacing.md) {
+                    ForEach(viewModel.monthOverMonthInsights) { insight in
+                        insightRow(insight)
+                    }
+                }
+            }
+        }
+    }
+
+    private func insightRow(_ insight: MonthOverMonthInsight) -> some View {
+        let info = CategoryIcon.info(for: insight.category)
+        let isUp = insight.direction == .up
+        let color = isUp ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen
+        let arrow = isUp ? "arrow.up.right" : "arrow.down.right"
+        let currencyCode = profile?.currency ?? "USD"
+
+        let percentText: String
+        if let pct = insight.percentChange {
+            percentText = "\(Int(abs(pct).rounded()))%"
+        } else {
+            percentText = "New"
+        }
+
+        return HStack(spacing: SpendWiseSpacing.md) {
+            CategoryIconView(category: insight.category, size: 30)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(info.label)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                HStack(spacing: 4) {
+                    Image(systemName: arrow)
+                        .font(.system(size: 10, weight: .bold))
+                    Text("\(isUp ? "Up" : "Down") \(percentText) vs last month")
+                        .font(SpendWiseFont.caption)
+                }
+                .foregroundStyle(color)
+            }
+
+            Spacer()
+
+            Text("\(isUp ? "+" : "-")\(CurrencyFormatter.format(insight.absoluteDelta, currencyCode: currencyCode))")
+                .font(SpendWiseFont.amount)
+                .foregroundStyle(color)
+        }
+    }
+
+    // MARK: - Monthly Recap
+
+    private func monthlyRecapSection(_ recap: MonthlyRecap) -> some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            sectionHeader("Monthly Recap")
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                    HStack(spacing: SpendWiseSpacing.md) {
+                        recapMetricCard(
+                            title: "Savings Rate",
+                            value: savingsRateText(recap),
+                            accent: savingsRateColor(recap)
+                        )
+                        recapMetricCard(
+                            title: "Recurring",
+                            value: CurrencyFormatter.format(recap.recurringTotal, currencyCode: profile?.currency ?? "USD"),
+                            accent: SpendWiseColors.accentPurple
+                        )
+                        recapMetricCard(
+                            title: "Budget",
+                            value: budgetResultText(recap),
+                            accent: budgetResultColor(recap)
+                        )
+                    }
+
+                    if let biggest = recap.biggestOneOffExpense {
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            CategoryIconView(category: biggest.category, size: 30)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Biggest one-off")
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                                Text(biggest.cleanedMerchantName)
+                                    .font(SpendWiseFont.callout)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text(CurrencyFormatter.format(biggest.amount, currencyCode: biggest.currency))
+                                .font(SpendWiseFont.amount)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                        }
+                        .padding(.horizontal, SpendWiseSpacing.md)
+                        .padding(.vertical, SpendWiseSpacing.sm)
+                        .background(SpendWiseColors.surfaceHover)
+                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                    }
+
+                    if !recap.topCategories.isEmpty {
+                        VStack(spacing: SpendWiseSpacing.sm) {
+                            ForEach(Array(recap.topCategories.prefix(3).enumerated()), id: \.offset) { _, top in
+                                let topPercent = viewModel.totalSpent > .zero ? Int((NSDecimalNumber(decimal: top.amount / viewModel.totalSpent * 100).doubleValue).rounded()) : 0
+                                HStack(spacing: SpendWiseSpacing.md) {
+                                    Text(CategoryIcon.info(for: top.category).label)
+                                        .font(SpendWiseFont.caption)
+                                        .foregroundStyle(SpendWiseColors.textSecondary)
+                                    Spacer()
+                                    HStack(spacing: 4) {
+                                        Text(CurrencyFormatter.format(top.amount, currencyCode: profile?.currency ?? "USD"))
+                                            .font(SpendWiseFont.caption)
+                                            .foregroundStyle(SpendWiseColors.textPrimary)
+                                        Text("· \(topPercent)%")
+                                            .font(SpendWiseFont.caption)
+                                            .foregroundStyle(SpendWiseColors.textTertiary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func recapMetricCard(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .tracking(0.8)
+            Text(value)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SpendWiseSpacing.sm)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func savingsRateText(_ recap: MonthlyRecap) -> String {
+        guard let savingsRate = recap.savingsRate else { return "No income" }
+        let percent = Int((savingsRate * 100).rounded())
+        return "\(percent)%"
+    }
+
+    private func savingsRateColor(_ recap: MonthlyRecap) -> Color {
+        guard let savingsRate = recap.savingsRate else { return SpendWiseColors.textTertiary }
+        if savingsRate >= 0.2 { return SpendWiseColors.accentGreen }
+        if savingsRate >= 0 { return SpendWiseColors.accentOrange }
+        return SpendWiseColors.accentRed
+    }
+
+    private func budgetResultText(_ recap: MonthlyRecap) -> String {
+        guard let delta = recap.budgetDelta else { return "Not set" }
+        let amount = CurrencyFormatter.format(abs(delta), currencyCode: profile?.currency ?? "USD")
+        if delta == .zero {
+            return "On target"
+        }
+        return delta > .zero ? "\(amount) left" : "\(amount) over"
+    }
+
+    private func budgetResultColor(_ recap: MonthlyRecap) -> Color {
+        switch recap.budgetResultState {
+        case .notSet:
+            return SpendWiseColors.textTertiary
+        case .underBudget:
+            return SpendWiseColors.accentGreen
+        case .onBudget:
+            return SpendWiseColors.accentBlue
+        case .overBudget:
+            return SpendWiseColors.accentRed
+        }
+    }
+
     // MARK: - Monthly Trends
 
     private var monthlyTrendsSection: some View {
         GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
             MonthlyTrendChart(
                 trends: viewModel.monthlyTrends,
-                currencyCode: profile?.hostCurrency ?? "USD"
+                currencyCode: profile?.currency ?? "USD"
             )
         }
     }
@@ -268,19 +585,27 @@ public struct NativeDashboardView: View {
         let maxAmount = viewModel.categoryBreakdown.first?.amount ?? 1
         let progress = maxAmount > 0 ? NSDecimalNumber(decimal: amount).doubleValue / NSDecimalNumber(decimal: maxAmount).doubleValue : 0
         let info = CategoryIcon.info(for: category)
+        let displayName = viewModel.categoryDisplayName(for: category)
+        let totalSpent = viewModel.totalSpent
+        let percent = totalSpent > .zero ? Int((NSDecimalNumber(decimal: amount / totalSpent * 100).doubleValue).rounded()) : 0
 
         return HStack(spacing: SpendWiseSpacing.md) {
             CategoryIconView(category: category, size: 32)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(info.label)
+                    Text(displayName)
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                     Spacer()
-                    Text(CurrencyFormatter.format(amount, currencyCode: profile?.hostCurrency ?? "USD"))
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    HStack(spacing: 6) {
+                        Text(CurrencyFormatter.format(amount, currencyCode: profile?.currency ?? "USD"))
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        Text("\(percent)%")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(info.color)
+                    }
                 }
 
                 GeometryReader { geometry in
@@ -293,6 +618,133 @@ public struct NativeDashboardView: View {
         }
     }
 
+    // MARK: - Savings Goals
+
+    private var goalsSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            HStack {
+                sectionHeader("Savings Goals")
+                Spacer()
+                Button {
+                    HapticFeedback.light()
+                    onGoalsTap?()
+                } label: {
+                    Text(viewModel.activeGoals.isEmpty ? "Add Goal" : "See All")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.accentBlue)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if viewModel.activeGoals.isEmpty {
+                Button {
+                    HapticFeedback.medium()
+                    onGoalsTap?()
+                } label: {
+                    GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            Image(systemName: "target")
+                                .font(.system(size: 28, weight: .medium))
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Set a savings goal")
+                                    .font(SpendWiseFont.callout)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                                Text("Track progress toward vacations, purchases & more")
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                                    .lineLimit(2)
+                            }
+
+                            Spacer(minLength: 0)
+
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 22, weight: .medium))
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    HapticFeedback.light()
+                    onGoalsTap?()
+                } label: {
+                    GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                        VStack(spacing: SpendWiseSpacing.md) {
+                            ForEach(Array(viewModel.activeGoals.prefix(2))) { goal in
+                                goalRow(goal)
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func goalRow(_ goal: SavingsGoal) -> some View {
+        let currencyCode = profile?.currency ?? "USD"
+        let progressColor = goal.progress >= 0.75 ? SpendWiseColors.accentGreen : goal.progress >= 0.4 ? SpendWiseColors.accentBlue : SpendWiseColors.accentOrange
+
+        return VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                Image(systemName: goal.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(progressColor)
+                Text(goal.name)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(Int(goal.progress * 100))%")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(progressColor)
+            }
+
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(progressColor)
+                        .frame(width: geometry.size.width * goal.progress)
+                }
+            }
+            .frame(height: 6)
+
+            HStack {
+                Text("\(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode)) saved")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                Spacer()
+                Text("of \(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode))")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+
+            if let deadline = goal.deadline {
+                let daysLeft = Calendar.current.dateComponents([.day], from: Date(), to: deadline).day ?? 0
+                HStack(spacing: SpendWiseSpacing.sm) {
+                    if daysLeft > 0 {
+                        Text("\(daysLeft) days remaining")
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(daysLeft < 30 ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
+                    }
+                    if let perDay = goal.requiredPerDay {
+                        Text("·")
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                        Text("\(CurrencyFormatter.format(perDay, currencyCode: currencyCode))/day")
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(SpendWiseColors.accentOrange)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Upcoming Bills
 
     private var upcomingBillsSection: some View {
@@ -300,7 +752,7 @@ public struct NativeDashboardView: View {
             HStack {
                 sectionHeader("Upcoming Bills")
                 Spacer()
-                Text(CurrencyFormatter.format(viewModel.upcomingBillsTotal, currencyCode: profile?.hostCurrency ?? "USD"))
+                Text(CurrencyFormatter.format(viewModel.upcomingBillsTotal, currencyCode: profile?.currency ?? "USD"))
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textSecondary)
             }
@@ -350,52 +802,30 @@ public struct NativeDashboardView: View {
             Text(CurrencyFormatter.format(bill.amount, currencyCode: bill.currency))
                 .font(SpendWiseFont.amount)
                 .foregroundStyle(SpendWiseColors.textPrimary)
-        }
-        .padding(.vertical, SpendWiseSpacing.sm)
-    }
 
-    // MARK: - Recent Transactions
-
-    private var recentTransactionsSection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Recent Transactions")
-
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(spacing: 2) {
-                    ForEach(Array(viewModel.recentExpenses.enumerated()), id: \.element.id) { index, expense in
-                        if index > 0 {
-                            Divider()
-                                .background(Color.white.opacity(0.06))
-                        }
-                        recentExpenseRow(expense)
-                    }
+            // Bill action buttons
+            HStack(spacing: 6) {
+                Button {
+                    HapticFeedback.success()
+                    Task { await viewModel.markBillPaid(bill: bill) }
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(SpendWiseColors.accentGreen)
                 }
+                .buttonStyle(.plain)
+
+                Button {
+                    HapticFeedback.light()
+                    Task { await viewModel.skipBill(bill: bill) }
+                } label: {
+                    Image(systemName: "forward.circle.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(SpendWiseColors.accentOrange)
+                }
+                .buttonStyle(.plain)
             }
-        }
-    }
-
-    private func recentExpenseRow(_ expense: Expense) -> some View {
-        HStack(spacing: SpendWiseSpacing.md) {
-            CategoryIconView(category: expense.category, size: 34)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(expense.cleanedMerchantName)
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(1)
-                Text(expenseDateString(expense.date))
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-
-            Spacer()
-
-            AmountText(
-                amount: expense.amount,
-                type: expense.type,
-                currencyCode: expense.currency,
-                font: SpendWiseFont.amount
-            )
+            .opacity(viewModel.isProcessingBillAction ? 0.4 : 1)
         }
         .padding(.vertical, SpendWiseSpacing.sm)
     }
@@ -414,13 +844,5 @@ public struct NativeDashboardView: View {
         return formatter.string(from: date)
     }
 
-    private func expenseDateString(_ date: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return "Today" }
-        if calendar.isDateInYesterday(date) { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        return formatter.string(from: date)
-    }
 }
 #endif

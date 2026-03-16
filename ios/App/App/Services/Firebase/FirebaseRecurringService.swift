@@ -34,6 +34,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                 note: data["note"] as? String ?? "",
                 amount: amount,
                 category: data["category"] as? String ?? "other",
+                categoryId: data["categoryId"] as? String,
                 currency: data["currency"] as? String ?? "USD",
                 frequency: frequency,
                 startDate: startDate,
@@ -94,7 +95,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                     let existing = try tx.getDocument(docRef)
                     if existing.exists { return nil }
 
-                    tx.setData([
+                    var docData: [String: Any] = [
                         "amount": FirestoreHelpers.toFirestoreNumber(bill.amount),
                         "category": bill.category,
                         "note": bill.note,
@@ -106,7 +107,11 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                         "recurringId": bill.recurringRuleId,
                         "recurringOccurrenceKey": occurrenceKey,
                         "createdAt": FieldValue.serverTimestamp(),
-                    ], forDocument: docRef)
+                    ]
+                    if let catId = bill.categoryId {
+                        docData["categoryId"] = catId
+                    }
+                    tx.setData(docData, forDocument: docRef)
 
                     return nil
                 } catch {
@@ -114,6 +119,89 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                     return nil
                 }
             }
+        }
+    }
+
+    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+        let calendar = Calendar.current
+        let month = MonthKeyFormatter.monthKey(for: bill.dueDate, calendar: calendar)
+        let dayKey = DayKeyFormatter.dayKey(for: bill.dueDate, calendar: calendar)
+        let occurrenceKey = "\(bill.recurringRuleId):\(dayKey)"
+        let expensesRef = db.collection("users").document(userId).collection("expenses")
+        let docId = "rec_\(bill.recurringRuleId)_\(dayKey)"
+        let docRef = expensesRef.document(docId)
+
+        _ = try await db.runTransaction { tx, errorPointer in
+            do {
+                let existing = try tx.getDocument(docRef)
+                if existing.exists { return nil }
+
+                var docData: [String: Any] = [
+                    "amount": FirestoreHelpers.toFirestoreNumber(bill.amount),
+                    "category": bill.category,
+                    "note": bill.note,
+                    "date": Timestamp(date: bill.dueDate),
+                    "month": month,
+                    "type": "expense",
+                    "currency": bill.currency,
+                    "isRecurring": true,
+                    "recurringId": bill.recurringRuleId,
+                    "recurringOccurrenceKey": occurrenceKey,
+                    "createdAt": FieldValue.serverTimestamp(),
+                ]
+                if let catId = bill.categoryId {
+                    docData["categoryId"] = catId
+                }
+                tx.setData(docData, forDocument: docRef)
+
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+
+        let skipDocId = "\(bill.recurringRuleId)_\(dayKey)"
+        try await skipsRef(userId).document(skipDocId).setData([
+            "recurringId": bill.recurringRuleId,
+            "recurringOccurrenceKey": occurrenceKey,
+            "month": month,
+            "date": Timestamp(date: bill.dueDate),
+            "reason": "paid",
+            "createdAt": FieldValue.serverTimestamp(),
+        ], merge: true)
+
+        try await FirebaseExpensesService().updateMonthlySummary(userId: userId, month: month)
+    }
+
+    func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws {
+        let calendar = Calendar.current
+        let month = MonthKeyFormatter.monthKey(for: dueDate, calendar: calendar)
+        let dayKey = DayKeyFormatter.dayKey(for: dueDate, calendar: calendar)
+        let occurrenceKey = "\(recurringRuleId):\(dayKey)"
+
+        let skipDocId = "\(recurringRuleId)_\(dayKey)"
+        try await skipsRef(userId).document(skipDocId).setData([
+            "recurringId": recurringRuleId,
+            "recurringOccurrenceKey": occurrenceKey,
+            "month": month,
+            "date": Timestamp(date: dueDate),
+            "createdAt": FieldValue.serverTimestamp(),
+        ], merge: true)
+
+        let expensesRef = db.collection("users").document(userId).collection("expenses")
+        let existing = try await expensesRef
+            .whereField("recurringOccurrenceKey", isEqualTo: occurrenceKey)
+            .getDocuments()
+
+        var deletedAny = false
+        for doc in existing.documents {
+            deletedAny = true
+            try await doc.reference.delete()
+        }
+
+        if deletedAny {
+            try await FirebaseExpensesService().updateMonthlySummary(userId: userId, month: month)
         }
     }
 

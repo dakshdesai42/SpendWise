@@ -48,6 +48,7 @@ public struct UpcomingBillsCalculator {
                         amount: rule.amount,
                         currency: rule.currency,
                         category: rule.category,
+                        categoryId: rule.categoryId,
                         note: rule.note
                     )
                 )

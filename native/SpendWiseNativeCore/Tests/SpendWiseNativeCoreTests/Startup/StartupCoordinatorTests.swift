@@ -12,7 +12,7 @@ struct StartupCoordinatorTests {
             authService: AuthServiceStub(
                 currentUserIdHandler: { nil },
                 loadProfileHandler: { _ in
-                    UserProfile(id: "unused", displayName: "", email: "", homeCurrency: "USD", hostCurrency: "USD")
+                    UserProfile(id: "unused", displayName: "", email: "", currency: "USD")
                 }
             ),
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
@@ -40,7 +40,7 @@ struct StartupCoordinatorTests {
             authService: AuthServiceStub(
                 currentUserIdHandler: { nil },
                 loadProfileHandler: { _ in
-                    UserProfile(id: "unused", displayName: "", email: "", homeCurrency: "USD", hostCurrency: "USD")
+                    UserProfile(id: "unused", displayName: "", email: "", currency: "USD")
                 }
             ),
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),

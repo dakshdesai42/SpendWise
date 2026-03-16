@@ -31,7 +31,7 @@ enum FirestoreHelpers {
     }
 
     static func toEntryType(_ value: Any?) -> EntryType {
-        if let str = value as? String, str == "income" {
+        if let str = value as? String, str.lowercased() == "income" {
             return .income
         }
         return .expense

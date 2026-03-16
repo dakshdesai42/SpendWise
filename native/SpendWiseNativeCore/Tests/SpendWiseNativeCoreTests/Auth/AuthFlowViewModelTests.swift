@@ -9,7 +9,7 @@ struct AuthFlowViewModelTests {
         let authService = AuthServiceStub(
             currentUserIdHandler: { nil },
             loadProfileHandler: { _ in
-                UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", homeCurrency: "USD", hostCurrency: "USD")
+                UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", currency: "USD")
             },
             signInHandler: { email, password in
                 #expect(email == "daksh@example.com")
@@ -35,7 +35,7 @@ struct AuthFlowViewModelTests {
         let authService = AuthServiceStub(
             currentUserIdHandler: { nil },
             loadProfileHandler: { _ in
-                UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", homeCurrency: "USD", hostCurrency: "USD")
+                UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", currency: "USD")
             }
         )
 
@@ -57,7 +57,7 @@ struct AuthFlowViewModelTests {
         let authService = AuthServiceStub(
             currentUserIdHandler: { nil },
             loadProfileHandler: { _ in
-                UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", homeCurrency: "USD", hostCurrency: "USD")
+                UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", currency: "USD")
             }
         )
         let viewModel = AuthFlowViewModel(authService: authService)
