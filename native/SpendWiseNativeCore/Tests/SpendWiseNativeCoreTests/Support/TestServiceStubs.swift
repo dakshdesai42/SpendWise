@@ -12,11 +12,18 @@ enum StubError: Error, LocalizedError {
 struct AuthServiceStub: AuthActionService {
     var currentUserIdHandler: () async throws -> String?
     var loadProfileHandler: (String) async throws -> UserProfile
+    var updateProfileHandler: (String, String, String, String?) async throws -> ProfileUpdateResult = { userId, displayName, email, _ in
+        ProfileUpdateResult(
+            profile: UserProfile(id: userId, displayName: displayName, email: email, currency: "USD")
+        )
+    }
     var signOutHandler: () async throws -> Void = {}
     var signInHandler: (String, String) async throws -> String = { _, _ in "user-1" }
     var signUpHandler: (String, String, String, String) async throws -> String = { _, _, _, _ in "user-1" }
     var sendPasswordResetHandler: (String) async throws -> Void = { _ in }
     var updateCurrencyHandler: (String, String) async throws -> Void = { _, _ in }
+    var updatePasswordHandler: (String, String) async throws -> Void = { _, _ in }
+    var deleteAccountHandler: (String, String) async throws -> Void = { _, _ in }
 
     func currentUserId() async throws -> String? {
         try await currentUserIdHandler()
@@ -26,8 +33,25 @@ struct AuthServiceStub: AuthActionService {
         try await loadProfileHandler(userId)
     }
 
+    func updateProfile(
+        userId: String,
+        displayName: String,
+        email: String,
+        currentPassword: String?
+    ) async throws -> ProfileUpdateResult {
+        try await updateProfileHandler(userId, displayName, email, currentPassword)
+    }
+
     func updateCurrency(userId: String, currency: String) async throws {
         try await updateCurrencyHandler(userId, currency)
+    }
+
+    func updatePassword(currentPassword: String, newPassword: String) async throws {
+        try await updatePasswordHandler(currentPassword, newPassword)
+    }
+
+    func deleteAccount(userId: String, currentPassword: String) async throws {
+        try await deleteAccountHandler(userId, currentPassword)
     }
 
     func signOut() async throws {

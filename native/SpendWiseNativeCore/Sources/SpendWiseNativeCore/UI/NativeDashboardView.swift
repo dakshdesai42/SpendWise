@@ -1,9 +1,21 @@
 #if canImport(SwiftUI)
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct NativeDashboardView: View {
+    // MARK: - Cached Formatters (avoid repeated allocation)
+    private static let monthYearFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "MMMM yyyy"; return f
+    }()
+    private static let billDateFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "MMM d"; return f
+    }()
+
     @Bindable private var viewModel: DashboardViewModel
     private let profile: UserProfile?
+    private let localAvatarData: Data?
     private let userId: String
     private let month: String
     private let onAddExpense: ((EntryType) -> Void)?
@@ -13,9 +25,12 @@ public struct NativeDashboardView: View {
     @State private var showAddMenu = false
     @State private var displayMonth: String
 
+    private let profileAvatarSize: CGFloat = 48
+
     public init(
         viewModel: DashboardViewModel,
         profile: UserProfile? = nil,
+        localAvatarData: Data? = nil,
         userId: String = "",
         month: String = "",
         onAddExpense: ((EntryType) -> Void)? = nil,
@@ -24,6 +39,7 @@ public struct NativeDashboardView: View {
     ) {
         self.viewModel = viewModel
         self.profile = profile
+        self.localAvatarData = localAvatarData
         self.userId = userId
         self.month = month
         self.onAddExpense = onAddExpense
@@ -84,15 +100,15 @@ public struct NativeDashboardView: View {
     private var heroSection: some View {
         VStack(spacing: 0) {
             // Top bar: greeting + profile avatar
-            HStack(alignment: .top, spacing: SpendWiseSpacing.md) {
+            HStack(alignment: .center, spacing: SpendWiseSpacing.md) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(greeting)
                         .font(SpendWiseFont.title)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    monthNavigator
                 }
+                .frame(height: profileAvatarSize, alignment: .center)
                 .layoutPriority(1)
                 Spacer(minLength: 0)
                 Button {
@@ -104,7 +120,11 @@ public struct NativeDashboardView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
-            .padding(.bottom, 40)
+
+            monthNavigator
+                .frame(maxWidth: .infinity)
+                .padding(.top, SpendWiseSpacing.sm)
+                .padding(.bottom, 8)
 
             // Big centered amount — generous breathing room
             VStack(spacing: SpendWiseSpacing.md) {
@@ -207,14 +227,20 @@ public struct NativeDashboardView: View {
 
     private var profileAvatar: some View {
         Group {
-            if let photoURL = profile?.photoURL, let url = URL(string: photoURL) {
+            if let localAvatarImage {
+                localAvatarImage
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: profileAvatarSize, height: profileAvatarSize)
+                    .clipShape(Circle())
+            } else if let photoURL = profile?.photoURL, let url = URL(string: photoURL) {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
                         image
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 40, height: 40)
+                            .frame(width: profileAvatarSize, height: profileAvatarSize)
                             .clipShape(Circle())
                     default:
                         avatarFallback
@@ -226,11 +252,22 @@ public struct NativeDashboardView: View {
         }
     }
 
+    #if canImport(UIKit)
+    private var localAvatarImage: Image? {
+        guard let localAvatarData, let uiImage = UIImage(data: localAvatarData) else {
+            return nil
+        }
+        return Image(uiImage: uiImage)
+    }
+    #else
+    private var localAvatarImage: Image? { nil }
+    #endif
+
     private var avatarFallback: some View {
         Image(systemName: "person.fill")
-            .font(.system(size: 16, weight: .medium))
+            .font(.system(size: 18, weight: .medium))
             .foregroundStyle(SpendWiseColors.textSecondary)
-            .frame(width: 40, height: 40)
+            .frame(width: profileAvatarSize, height: profileAvatarSize)
             .glassEffect(.regular.interactive(), in: .circle)
     }
 
@@ -251,38 +288,43 @@ public struct NativeDashboardView: View {
                 navigateMonth(by: -1)
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(SpendWiseColors.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             Text(displayMonthLabel)
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textSecondary)
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
+                .frame(minWidth: 148)
 
             Button {
                 HapticFeedback.selection()
                 navigateMonth(by: 1)
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(isDisplayingCurrentMonth ? SpendWiseColors.textTertiary.opacity(0.3) : SpendWiseColors.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isDisplayingCurrentMonth)
         }
+        .padding(.horizontal, SpendWiseSpacing.sm)
+        .padding(.vertical, 2)
+        .background(SpendWiseColors.background)
+        .clipShape(Capsule())
     }
 
     private var displayMonthLabel: String {
         guard let date = MonthKeyNavigator.date(from: displayMonth) else {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "MMMM yyyy"
-            return formatter.string(from: Date())
+            return Self.monthYearFormatter.string(from: Date())
         }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMMM yyyy"
-        return formatter.string(from: date)
+        return Self.monthYearFormatter.string(from: date)
     }
 
     private var isDisplayingCurrentMonth: Bool {
@@ -839,9 +881,7 @@ public struct NativeDashboardView: View {
     }
 
     private func billDateString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        return formatter.string(from: date)
+        Self.billDateFormatter.string(from: date)
     }
 
 }

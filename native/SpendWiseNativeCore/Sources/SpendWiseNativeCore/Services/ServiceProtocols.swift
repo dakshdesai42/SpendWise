@@ -1,9 +1,30 @@
 import Foundation
 
+public struct ProfileUpdateResult: Equatable, Codable {
+    public var profile: UserProfile
+    public var pendingEmailVerificationAddress: String?
+
+    public init(
+        profile: UserProfile,
+        pendingEmailVerificationAddress: String? = nil
+    ) {
+        self.profile = profile
+        self.pendingEmailVerificationAddress = pendingEmailVerificationAddress
+    }
+}
+
 public protocol AuthService {
     func currentUserId() async throws -> String?
     func loadProfile(userId: String) async throws -> UserProfile
+    func updateProfile(
+        userId: String,
+        displayName: String,
+        email: String,
+        currentPassword: String?
+    ) async throws -> ProfileUpdateResult
     func updateCurrency(userId: String, currency: String) async throws
+    func updatePassword(currentPassword: String, newPassword: String) async throws
+    func deleteAccount(userId: String, currentPassword: String) async throws
     func signOut() async throws
 }
 

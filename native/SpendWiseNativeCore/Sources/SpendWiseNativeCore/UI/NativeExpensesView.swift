@@ -12,6 +12,8 @@ public struct NativeExpensesView: View {
     @State private var expenseToDelete: Expense?
     @State private var showDeleteConfirm = false
     @State private var showFilterSheet = false
+    @State private var searchText: String = ""
+    @State private var searchDebounceTask: Task<Void, Never>?
 
     public init(
         viewModel: ExpensesFeatureViewModel,
@@ -195,10 +197,7 @@ public struct NativeExpensesView: View {
 
             TextField(
                 "Search merchants, notes, or dates",
-                text: Binding(
-                    get: { viewModel.searchQuery },
-                    set: { viewModel.searchQuery = $0 }
-                )
+                text: $searchText
             )
             .font(SpendWiseFont.callout)
             .foregroundStyle(SpendWiseColors.textPrimary)
@@ -207,10 +206,20 @@ public struct NativeExpensesView: View {
             .autocorrectionDisabled()
             #endif
             .tint(SpendWiseColors.accentBlue)
+            .onChange(of: searchText) { _, newValue in
+                searchDebounceTask?.cancel()
+                searchDebounceTask = Task {
+                    try? await Task.sleep(nanoseconds: 250_000_000) // 250ms
+                    guard !Task.isCancelled else { return }
+                    viewModel.searchQuery = newValue
+                }
+            }
+            .onAppear { searchText = viewModel.searchQuery }
 
-            if !viewModel.searchQuery.isEmpty {
+            if !searchText.isEmpty {
                 Button {
                     HapticFeedback.selection()
+                    searchText = ""
                     viewModel.searchQuery = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -307,13 +316,14 @@ public struct NativeExpensesView: View {
     @ViewBuilder
     private var activeFilterChips: some View {
         let labels = viewModel.advancedFilter.activeLabels
-        let showSearch = !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showSearch = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if !labels.isEmpty || showSearch {
             HStack(spacing: SpendWiseSpacing.sm) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         if showSearch {
-                            chipView(label: "\"\(viewModel.searchQuery)\"", icon: "magnifyingglass") {
+                            chipView(label: "\"\(searchText)\"", icon: "magnifyingglass") {
+                                searchText = ""
                                 viewModel.searchQuery = ""
                             }
                         }
@@ -327,6 +337,7 @@ public struct NativeExpensesView: View {
 
                 Button {
                     HapticFeedback.light()
+                    searchText = ""
                     viewModel.searchQuery = ""
                     viewModel.clearAdvancedFilters()
                 } label: {
@@ -838,8 +849,15 @@ public struct NativeExpensesView: View {
         let expenses: [Expense]
     }
 
+    private static let groupDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEEE, MMM d"
+        return f
+    }()
+
     private var groupedExpenses: [ExpenseGroup] {
         let calendar = Calendar.current
+        let formatter = Self.groupDateFormatter
         var groups: [String: [Expense]] = [:]
         var order: [String] = []
 
@@ -850,8 +868,6 @@ public struct NativeExpensesView: View {
             } else if calendar.isDateInYesterday(expense.date) {
                 key = "Yesterday"
             } else {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "EEEE, MMM d"
                 key = formatter.string(from: expense.date)
             }
             if groups[key] == nil { order.append(key) }
@@ -945,6 +961,7 @@ public struct NativeExpensesView: View {
             if viewModel.hasActiveFilters {
                 Button {
                     HapticFeedback.light()
+                    searchText = ""
                     viewModel.searchQuery = ""
                     viewModel.clearAdvancedFilters()
                 } label: {
@@ -985,15 +1002,17 @@ public struct NativeExpensesView: View {
             onAddExpense?()
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
-                .padding(20)
+                .background(SpendWiseColors.accentBlue)
+                .clipShape(Circle())
+                .shadow(color: SpendWiseColors.accentBlue.opacity(0.4), radius: 12, x: 0, y: 4)
         }
-        .contentShape(Rectangle())
-        .padding(.trailing, SpendWiseSpacing.xl - 20)
-        .padding(.bottom, SpendWiseSpacing.xxl - 20)
+        .buttonStyle(.plain)
+        .contentShape(Circle().inset(by: -20))
+        .padding(.trailing, SpendWiseSpacing.xl)
+        .padding(.bottom, SpendWiseSpacing.xxl)
     }
 }
 #endif

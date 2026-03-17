@@ -37,7 +37,24 @@ public final class DashboardViewModel {
 
     /// User's category entities, set by the host so display layers can resolve
     /// category keys to current names/icons (handles renames of system categories).
-    public var userCategories: [SpendCategory] = []
+    public var userCategories: [SpendCategory] = [] {
+        didSet { rebuildCategoryLookup() }
+    }
+
+    /// Cached lookup: canonical key → display name. Rebuilt when userCategories changes.
+    private var categoryNameCache: [String: String] = [:]
+
+    private func rebuildCategoryLookup() {
+        var cache: [String: String] = [:]
+        for cat in userCategories {
+            cache[cat.id] = cat.name.capitalized
+            let nameKey = cat.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if cache[nameKey] == nil {
+                cache[nameKey] = cat.name.capitalized
+            }
+        }
+        categoryNameCache = cache
+    }
 
     /// Set by the host view so the iOS layer can re-sync notifications after a bill action.
     public var onBillActionCompleted: (() async -> Void)?
@@ -150,24 +167,33 @@ public final class DashboardViewModel {
             partial + item.amount
         }
 
-        // Load trend data for past 6 months (including current)
-        await loadTrends(userId: userId, currentMonth: month, homeCurrency: currencyCode)
-
-        // Compute month-over-month comparison insights
+        // Load trends, month-over-month, and goals in parallel
         let calendar = Calendar.current
-        if let prevMonth = MonthKeyNavigator.previousMonth(from: month, calendar: calendar) {
-            let previousExpenses = (try? await expensesService.expenses(userId: userId, month: prevMonth)) ?? []
+        let prevMonth = MonthKeyNavigator.previousMonth(from: month, calendar: calendar)
+        let capturedExpenses = expenses
+        let capturedGoalsService = goalsService
+
+        async let trendsTask: Void = loadTrends(userId: userId, currentMonth: month, homeCurrency: currencyCode)
+        async let momExpenses = {
+            guard let prevMonth else { return [Expense]() }
+            return (try? await expensesService.expenses(userId: userId, month: prevMonth)) ?? []
+        }()
+        async let goalsResult = {
+            guard let svc = capturedGoalsService else { return [SavingsGoal]() }
+            return (try? await svc.loadGoals(userId: userId))?.filter(\.isActive).sorted { $0.progress > $1.progress } ?? []
+        }()
+
+        _ = await trendsTask
+        let previousExpenses = await momExpenses
+        activeGoals = await goalsResult
+
+        if prevMonth != nil {
             monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
-                currentExpenses: expenses,
+                currentExpenses: capturedExpenses,
                 previousExpenses: previousExpenses
             )
         } else {
             monthOverMonthInsights = []
-        }
-
-        // Load active savings goals
-        if let goalsService {
-            activeGoals = (try? await goalsService.loadGoals(userId: userId))?.filter(\.isActive).sorted { $0.progress > $1.progress } ?? []
         }
 
         // Write snapshot for home screen widget
@@ -191,9 +217,25 @@ public final class DashboardViewModel {
         let shortFormatter = DateFormatter()
         shortFormatter.dateFormat = "MMM"
 
+        // Load all 6 months in parallel instead of sequentially
+        let service = expensesService
+        let loadedData = await withTaskGroup(of: (String, [Expense]).self) { group in
+            for m in months {
+                group.addTask {
+                    let expenses = (try? await service.expenses(userId: userId, month: m)) ?? []
+                    return (m, expenses)
+                }
+            }
+            var results: [String: [Expense]] = [:]
+            for await (month, expenses) in group {
+                results[month] = expenses
+            }
+            return results
+        }
+
         var points: [MonthlyTrendPoint] = []
         for m in months {
-            let expenses = (try? await expensesService.expenses(userId: userId, month: m)) ?? []
+            let expenses = loadedData[m] ?? []
             let spending = expenses.filter { $0.type == .expense }.reduce(Decimal.zero) {
                 $0 + $1.amount
             }
@@ -269,16 +311,13 @@ public final class DashboardViewModel {
     /// user's actual category entities. Falls back to `CategoryIcon.info` for
     /// legacy/string lookups when no entity match is found.
     public func categoryDisplayName(for key: String) -> String {
-        // Try matching by system ID first (e.g. "system_food")
-        if let cat = userCategories.first(where: { $0.id == key }) {
-            return cat.name.capitalized
+        // O(1) lookup from cached dictionary
+        if let cached = categoryNameCache[key] {
+            return cached
         }
-        // Try matching by name
         let normalized = key.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        if let cat = userCategories.first(where: {
-            $0.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalized
-        }) {
-            return cat.name.capitalized
+        if let cached = categoryNameCache[normalized] {
+            return cached
         }
         // Fall back to the static icon mapper
         return CategoryIcon.info(for: key).label

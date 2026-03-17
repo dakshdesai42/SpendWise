@@ -6,6 +6,9 @@ import LocalAuthentication
 import UniformTypeIdentifiers
 import UserNotifications
 import FirebaseCore
+#if canImport(FirebaseMessaging)
+import FirebaseMessaging
+#endif
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
 import SpendWiseNativeCore
@@ -20,6 +23,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         FirebaseApp.configure()
         UNUserNotificationCenter.current().delegate = self
+        #if canImport(FirebaseMessaging)
+        Messaging.messaging().delegate = self
+        Messaging.messaging().token { token, _ in
+            Task {
+                await PushNotificationManager.shared.didReceiveFCMToken(token)
+            }
+        }
+        #endif
         #if canImport(SpendWiseNativeCore)
         Task {
             await BillReminderNotificationScheduler.shared.configureCategories()
@@ -32,6 +43,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         }
         return true
     }
+
+    #if canImport(UIKit)
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        #if canImport(FirebaseMessaging)
+        Messaging.messaging().apnsToken = deviceToken
+        #endif
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        print("Push registration failed: \(error.localizedDescription)")
+    }
+    #endif
 
     func applicationWillResignActive(_ application: UIApplication) {
         // Sent when the application is about to move from active to inactive state. This can occur for certain types of temporary interruptions (such as an incoming phone call or SMS message) or when the user quits the application and it begins the transition to the background state.
@@ -171,11 +194,37 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         case BillReminderNotificationScheduler.snoozeActionIdentifier:
             await BillReminderNotificationScheduler.shared.scheduleSnoozedReminder(for: payload)
         default:
-            break
+            routePushNotification(from: response.notification.request.content.userInfo)
         }
     }
     #endif
 
+    private func routePushNotification(from userInfo: [AnyHashable: Any]) {
+        guard let destination = userInfo["destination"] as? String, !destination.isEmpty else {
+            return
+        }
+
+        NotificationCenter.default.post(
+            name: .spendWisePushNavigationRequested,
+            object: nil,
+            userInfo: ["destination": destination]
+        )
+    }
+
+}
+
+#if canImport(FirebaseMessaging)
+extension AppDelegate: MessagingDelegate {
+    func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
+        Task {
+            await PushNotificationManager.shared.didReceiveFCMToken(fcmToken)
+        }
+    }
+}
+#endif
+
+extension Notification.Name {
+    static let spendWisePushNavigationRequested = Notification.Name("SpendWisePushNavigationRequested")
 }
 
 private enum SpendWiseTabItem: String, CaseIterable {
@@ -993,12 +1042,13 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
         subtitle.font = UIFont.systemFont(ofSize: 15, weight: .medium)
 
         let unlockButton = UIButton(type: .system)
-        unlockButton.setTitle("Unlock", for: .normal)
-        unlockButton.tintColor = .white
-        unlockButton.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.95)
-        unlockButton.layer.cornerRadius = 16
-        unlockButton.layer.cornerCurve = .continuous
-        unlockButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
+        var unlockConfiguration = UIButton.Configuration.filled()
+        unlockConfiguration.title = "Unlock"
+        unlockConfiguration.baseForegroundColor = .white
+        unlockConfiguration.baseBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.95)
+        unlockConfiguration.cornerStyle = .large
+        unlockConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
+        unlockButton.configuration = unlockConfiguration
         unlockButton.addAction(UIAction { [weak self] _ in
             self?.authenticateBiometric(reason: "Unlock SpendWise", requestId: nil)
         }, for: .touchUpInside)
@@ -1594,13 +1644,19 @@ private enum NativePrototypeLaunchOptions {
     }
 }
 
+private enum SpendWiseNativeSecuritySettings {
+    static let appLockEnabledDefaultsKey = "spendwise.biometric.enabled"
+}
+
 @available(iOS 17.0, *)
 private struct SpendWiseNativePrototypeHostView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab = 0
     @State private var activeUserId: String?
     @State private var activeProfile: UserProfile?
+    @State private var activeProfilePhotoData: Data?
     @State private var stateStore: AppStateStore
     @State private var bootstrapper: AppBootstrapper
     @State private var startupCoordinator: StartupCoordinator
@@ -1619,6 +1675,11 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var toastManager = ToastManager()
     @State private var budgetAlertPreferences = BudgetAlertPreferencesStore()
     @State private var billReminderPreferences = BillReminderPreferencesStore()
+    @State private var appLockEnabled = UserDefaults.standard.bool(forKey: SpendWiseNativeSecuritySettings.appLockEnabledDefaultsKey)
+    @State private var isAppLocked = false
+    @State private var shouldRequireUnlockOnActive = false
+    @State private var isAuthenticatingAppLock = false
+    @State private var appLockErrorMessage: String?
 
     private let monthKey: String
     private let authService: any AuthActionService
@@ -1718,6 +1779,9 @@ private struct SpendWiseNativePrototypeHostView: View {
         ZStack {
             content
             ToastOverlay(manager: toastManager)
+            if isAppLocked {
+                appLockOverlay
+            }
         }
         .preferredColorScheme(.dark)
         .tint(Color(red: 10/255, green: 132/255, blue: 255/255))
@@ -1754,17 +1818,29 @@ private struct SpendWiseNativePrototypeHostView: View {
                 await syncBillReminders()
             }
         }
+        .onChange(of: scenePhase) { _, nextPhase in
+            if nextPhase == .background {
+                lockAppIfNeeded()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task {
                 await refreshBudgetAlertAuthorization()
                 await refreshBillReminderAuthorization()
+                await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
+                await handleDidBecomeActive()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spendWisePushNavigationRequested)) { note in
+            guard let destination = note.userInfo?["destination"] as? String else { return }
+            handlePushNavigation(destination)
         }
         .sheet(isPresented: $showAddExpenseSheet) {
             if let userId = activeUserId {
                 AddExpenseSheet(
                     currencyCode: activeProfile?.currency ?? "USD",
-                    categories: categoryViewModel?.activeExpenseCategories
+                    categories: categoryViewModel?.activeExpenseCategories,
+                    existingExpenses: expensesViewModel.expenses
                 ) { draft in
                     let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
                     if success {
@@ -1781,7 +1857,8 @@ private struct SpendWiseNativePrototypeHostView: View {
             if let userId = activeUserId {
                 AddIncomeSheet(
                     currencyCode: activeProfile?.currency ?? "USD",
-                    categories: categoryViewModel?.activeIncomeCategories
+                    categories: categoryViewModel?.activeIncomeCategories,
+                    existingExpenses: expensesViewModel.expenses
                 ) { draft in
                     let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
                     if success {
@@ -1847,6 +1924,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                 NativeDashboardView(
                     viewModel: dashboardViewModel,
                     profile: activeProfile,
+                    localAvatarData: activeProfilePhotoData,
                     userId: activeUserId ?? "",
                     month: monthKey,
                     onAddExpense: { type in
@@ -1918,6 +1996,46 @@ private struct SpendWiseNativePrototypeHostView: View {
                     budgetAlerts: budgetAlertPreferences,
                     billReminders: billReminderPreferences,
                     profile: activeProfile,
+                    localAvatarData: activeProfilePhotoData,
+                    onUpdateProfile: { [authService] displayName, email, currentPassword in
+                        guard let userId = activeUserId else {
+                            throw NSError(
+                                domain: "SpendWiseNativePrototypeHostView",
+                                code: 400,
+                                userInfo: [NSLocalizedDescriptionKey: "No active account is available right now."]
+                            )
+                        }
+                        let result = try await authService.updateProfile(
+                            userId: userId,
+                            displayName: displayName,
+                            email: email,
+                            currentPassword: currentPassword
+                        )
+                        activeProfile = result.profile
+                        await refreshLoadedData()
+                        return result
+                    },
+                    onChangePassword: { [authService] currentPassword, newPassword in
+                        try await authService.updatePassword(
+                            currentPassword: currentPassword,
+                            newPassword: newPassword
+                        )
+                    },
+                    onDeleteAccount: { [authService] currentPassword in
+                        guard let userId = activeUserId else { return }
+                        try await authService.deleteAccount(
+                            userId: userId,
+                            currentPassword: currentPassword
+                        )
+                        try? await authService.signOut()
+                        await handleAuthChange(nil)
+                    },
+                    appLockAvailable: appLockAvailability.available,
+                    appLockEnabled: appLockEnabled,
+                    appLockLabel: appLockAvailability.label,
+                    onAppLockChange: { enabled in
+                        setAppLockEnabled(enabled)
+                    },
                     onSignOut: {
                         Task { _ = await authViewModel.signOut() }
                     },
@@ -1933,16 +2051,25 @@ private struct SpendWiseNativePrototypeHostView: View {
                     },
                     onPhotoSelected: profilePhotoService != nil ? { [profilePhotoService] jpegData in
                         guard let service = profilePhotoService,
-                              let userId = activeUserId else { return nil }
-                        do {
-                            let url = try await service.uploadProfilePhoto(userId: userId, imageData: jpegData)
-                            try await service.updatePhotoURL(userId: userId, url: url)
-                            activeProfile?.photoURL = url
-                            return url
-                        } catch {
-                            return nil
+                              let userId = activeUserId else {
+                            throw NSError(
+                                domain: "SpendWiseNativePrototypeHostView",
+                                code: 400,
+                                userInfo: [NSLocalizedDescriptionKey: "Profile photo uploads are unavailable right now."]
+                            )
                         }
+
+                        let url = try await service.uploadProfilePhoto(userId: userId, imageData: jpegData)
+                        try await service.updatePhotoURL(userId: userId, url: url)
+                        if var updatedProfile = activeProfile {
+                            updatedProfile.photoURL = url
+                            activeProfile = updatedProfile
+                        }
+                        return url
                     } : nil,
+                    onPhotoPreviewChange: { jpegData in
+                        activeProfilePhotoData = jpegData
+                    },
                     onManageCategories: categoryViewModel != nil ? {
                         showCategoriesSheet = true
                     } : nil
@@ -1961,7 +2088,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                             await budgetViewModel.load(userId: userId)
                             try? await dashboardViewModel.load(
                                 userId: userId,
-                                month: dashboardViewModel.lastMonth ?? MonthKeyFormatter.monthKey(for: Date()),
+                                month: dashboardViewModel.lastMonth,
                                 currencyCode: activeProfile?.currency ?? "USD"
                             )
                         }
@@ -2007,6 +2134,177 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         case .error(let message):
             errorView(message)
+        }
+    }
+
+    private var appLockAvailability: (available: Bool, label: String) {
+        let context = LAContext()
+        var error: NSError?
+
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
+            let label: String
+            switch context.biometryType {
+            case .faceID:
+                label = "Face ID"
+            case .touchID:
+                label = "Touch ID"
+            #if compiler(>=5.10)
+            case .opticID:
+                label = "Optic ID"
+            #endif
+            default:
+                label = "Biometrics"
+            }
+            return (true, label)
+        }
+
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
+            return (true, "Device Passcode")
+        }
+
+        return (false, "App Lock")
+    }
+
+    private var appLockOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.88)
+                .ignoresSafeArea()
+
+            VStack(spacing: 18) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 42, weight: .semibold))
+                    .foregroundStyle(Color(red: 10/255, green: 132/255, blue: 255/255))
+
+                Text("SpendWise Locked")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                Text("Unlock with \(appLockAvailability.label) to continue.")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+
+                if let appLockErrorMessage {
+                    Text(appLockErrorMessage)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(red: 255/255, green: 159/255, blue: 10/255))
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await authenticateAppLock() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isAuthenticatingAppLock {
+                            ProgressView()
+                                .tint(.white)
+                                .controlSize(.small)
+                        }
+                        Text(isAuthenticatingAppLock ? "Unlocking…" : "Unlock")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 140)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                    .background(Color(red: 10/255, green: 132/255, blue: 255/255))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(isAuthenticatingAppLock)
+            }
+            .padding(28)
+            .frame(maxWidth: 340)
+            .background(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .padding(.horizontal, 24)
+        }
+        .transition(.opacity)
+    }
+
+    private func setAppLockEnabled(_ enabled: Bool) {
+        let availability = appLockAvailability
+        guard !enabled || availability.available else {
+            appLockEnabled = false
+            UserDefaults.standard.set(false, forKey: SpendWiseNativeSecuritySettings.appLockEnabledDefaultsKey)
+            return
+        }
+
+        appLockEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: SpendWiseNativeSecuritySettings.appLockEnabledDefaultsKey)
+        if !enabled {
+            shouldRequireUnlockOnActive = false
+            isAppLocked = false
+            appLockErrorMessage = nil
+        }
+    }
+
+    private func lockAppIfNeeded() {
+        guard appLockEnabled, activeUserId != nil, stateStore.phase == .ready else { return }
+        shouldRequireUnlockOnActive = true
+        isAppLocked = true
+        appLockErrorMessage = nil
+    }
+
+    private func handleDidBecomeActive() async {
+        guard shouldRequireUnlockOnActive, appLockEnabled, activeUserId != nil, stateStore.phase == .ready else {
+            return
+        }
+        await authenticateAppLock()
+    }
+
+    private func authenticateAppLock() async {
+        guard !isAuthenticatingAppLock else { return }
+        let availability = appLockAvailability
+        guard availability.available else {
+            appLockErrorMessage = "This device can’t unlock SpendWise with \(availability.label)."
+            return
+        }
+
+        isAuthenticatingAppLock = true
+        defer { isAuthenticatingAppLock = false }
+
+        do {
+            try await evaluateDeviceOwnerAuthentication(reason: "Unlock SpendWise")
+            appLockErrorMessage = nil
+            shouldRequireUnlockOnActive = false
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isAppLocked = false
+            }
+        } catch {
+            appLockErrorMessage = error.localizedDescription
+            isAppLocked = true
+        }
+    }
+
+    private func evaluateDeviceOwnerAuthentication(reason: String) async throws {
+        let context = LAContext()
+        context.localizedCancelTitle = "Cancel"
+
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            throw error ?? NSError(
+                domain: "SpendWiseNativePrototypeHostView",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "Authentication is unavailable on this device."]
+            )
+        }
+
+        try await withCheckedThrowingContinuation { continuation in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, evaluationError in
+                if success {
+                    continuation.resume(returning: ())
+                } else {
+                    continuation.resume(throwing: evaluationError ?? NSError(
+                        domain: "SpendWiseNativePrototypeHostView",
+                        code: 401,
+                        userInfo: [NSLocalizedDescriptionKey: "Authentication failed."]
+                    ))
+                }
+            }
         }
     }
 
@@ -2067,8 +2365,13 @@ private struct SpendWiseNativePrototypeHostView: View {
 
     private func handleAuthChange(_ userId: String?) async {
         guard userId != nil else {
+            await PushNotificationManager.shared.bindUser(nil)
             activeUserId = nil
             activeProfile = nil
+            activeProfilePhotoData = nil
+            shouldRequireUnlockOnActive = false
+            isAppLocked = false
+            appLockErrorMessage = nil
             stateStore.setPhase(.authRequired)
             #if canImport(SpendWiseNativeCore)
             await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
@@ -2086,7 +2389,10 @@ private struct SpendWiseNativePrototypeHostView: View {
     private func refreshLoadedData() async {
         guard let snapshot = bootstrapper.snapshot else { return }
         activeUserId = snapshot.userId
-        activeProfile = snapshot.profile
+        activeProfile = (try? await authService.loadProfile(userId: snapshot.userId)) ?? snapshot.profile
+        activeProfilePhotoData = nil
+        await PushNotificationManager.shared.bindUser(snapshot.userId)
+        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: true)
         try? await categoryService?.seedDefaultCategories(userId: snapshot.userId)
         try? await categoryMigration?.migrateIfNeeded(userId: snapshot.userId)
         await categoryViewModel?.load(userId: snapshot.userId)
@@ -2242,6 +2548,30 @@ private struct SpendWiseNativePrototypeHostView: View {
         )
         #endif
     }
+
+    private func handlePushNavigation(_ destination: String) {
+        switch destination {
+        case "home":
+            selectedTab = 0
+        case "ledger":
+            selectedTab = 1
+        case "plan":
+            selectedTab = 2
+        case "budget":
+            planSegment = .budget
+            selectedTab = 2
+        case "goals":
+            planSegment = .goals
+            selectedTab = 2
+        case "settings":
+            selectedTab = 3
+        case "add_expense":
+            selectedTab = 1
+            showAddExpenseSheet = true
+        default:
+            break
+        }
+    }
 }
 
 private actor NativePrototypeDataStore {
@@ -2270,6 +2600,24 @@ private actor NativePrototypeDataStore {
 
     func upsertProfile(_ profile: UserProfile) {
         profilesByUserId[profile.id] = profile
+    }
+
+    func deleteUserData(userId: String) {
+        profilesByUserId.removeValue(forKey: userId)
+        recurringRulesByUser.removeValue(forKey: userId)
+        skippedOccurrenceKeysByUser.removeValue(forKey: userId)
+        activeGoalsCountByUser.removeValue(forKey: userId)
+
+        for key in expensesByUserMonth.keys where key.hasPrefix("\(userId)::") {
+            expensesByUserMonth.removeValue(forKey: key)
+        }
+        for key in budgetsByUserMonth.keys where key.hasPrefix("\(userId)::") {
+            budgetsByUserMonth.removeValue(forKey: key)
+        }
+
+        if currentUserId == userId {
+            currentUserId = nil
+        }
     }
 
     func ensureSeedData(userId: String, displayName: String = "SpendWise User", email: String = "user@spendwise.app", currency: String = "USD") {
@@ -2596,11 +2944,75 @@ private final class NativePrototypeAuthService: AuthActionService {
         ])
     }
 
+    func updateProfile(
+        userId: String,
+        displayName: String,
+        email: String,
+        currentPassword: String?
+    ) async throws -> ProfileUpdateResult {
+        let cleanDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanDisplayName.isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Display name is required."
+            ])
+        }
+
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanEmail.contains("@"), cleanEmail.contains(".") else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Enter a valid email address."
+            ])
+        }
+
+        if var profile = await store.profile(userId: userId) {
+            let existingEmail = profile.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if cleanEmail != existingEmail {
+                let password = currentPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !password.isEmpty else {
+                    throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                        NSLocalizedDescriptionKey: "Enter your current password to change your email."
+                    ])
+                }
+            }
+
+            profile.displayName = cleanDisplayName
+            profile.email = cleanEmail
+            await store.upsertProfile(profile)
+            return ProfileUpdateResult(profile: profile)
+        }
+
+        throw NSError(domain: "NativePrototypeAuthService", code: 404, userInfo: [
+            NSLocalizedDescriptionKey: "Profile not found."
+        ])
+    }
+
     func updateCurrency(userId: String, currency: String) async throws {
         if var profile = await store.profile(userId: userId) {
             profile.currency = currency
             await store.upsertProfile(profile)
         }
+    }
+
+    func updatePassword(currentPassword: String, newPassword: String) async throws {
+        guard !currentPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Current password is required."
+            ])
+        }
+        guard newPassword.count >= 6 else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "New password must be at least 6 characters."
+            ])
+        }
+    }
+
+    func deleteAccount(userId: String, currentPassword: String) async throws {
+        guard !currentPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "NativePrototypeAuthService", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Current password is required."
+            ])
+        }
+        await store.deleteUserData(userId: userId)
     }
 
     func signOut() async throws {

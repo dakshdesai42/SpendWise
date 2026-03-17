@@ -29,6 +29,14 @@ service cloud.firestore {
         allow read, write: if request.auth != null && request.auth.uid == userId;
       }
 
+      match /devices/{deviceId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+
+      match /notificationQueue/{notificationId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+
       // Bank connections: client can read (frontend fetches these), only backend writes
       match /bankConnections/{connectionId} {
         allow read: if request.auth != null && request.auth.uid == userId;

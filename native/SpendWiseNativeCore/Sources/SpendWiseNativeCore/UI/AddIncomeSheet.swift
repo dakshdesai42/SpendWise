@@ -11,9 +11,13 @@ public struct AddIncomeSheet: View {
     @State private var date: Date = Date()
     @State private var isSubmitting = false
     @State private var errorMessage: String?
+    @State private var showDuplicateWarning = false
+    @State private var duplicateMatches: [Expense] = []
+    @State private var pendingDraft: ExpenseDraft?
 
     private let currencyCode: String
     private let userCategories: [SpendCategory]?
+    private let existingExpenses: [Expense]
     private let onSubmit: (ExpenseDraft) async -> Bool
 
     private static let fallbackCategories = [
@@ -24,6 +28,7 @@ public struct AddIncomeSheet: View {
     public init(
         currencyCode: String = "USD",
         categories: [SpendCategory]? = nil,
+        existingExpenses: [Expense] = [],
         onSubmit: @escaping (ExpenseDraft) async -> Bool
     ) {
         if let cats = categories, let first = cats.first {
@@ -32,6 +37,7 @@ public struct AddIncomeSheet: View {
         }
         self.currencyCode = currencyCode
         self.userCategories = categories
+        self.existingExpenses = existingExpenses
         self.onSubmit = onSubmit
     }
 
@@ -65,8 +71,30 @@ public struct AddIncomeSheet: View {
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             #endif
+            .alert("Possible Duplicate", isPresented: $showDuplicateWarning) {
+                Button("Add Anyway", role: .destructive) {
+                    Task { await confirmSubmit() }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingDraft = nil
+                }
+            } message: {
+                if let match = duplicateMatches.first {
+                    let catLabel = CategoryIcon.info(for: CategoryResolver.key(for: match)).label
+                    Text("You already added \(CurrencyFormatter.format(match.amount, currencyCode: match.currency)) for \(catLabel) on \(Self.duplicateDateFormatter.string(from: match.date))\(match.note.isEmpty ? "" : " — \"\(match.note)\"")\n\nAre you sure this isn't a duplicate?")
+                } else {
+                    Text("A similar income entry was found. Are you sure this isn't a duplicate?")
+                }
+            }
         }
     }
+
+    private static let duplicateDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f
+    }()
 
     // MARK: - Amount
 
@@ -314,9 +342,6 @@ public struct AddIncomeSheet: View {
             return
         }
 
-        isSubmitting = true
-        defer { isSubmitting = false }
-
         let draft = ExpenseDraft(
             amount: amount,
             category: selectedCategoryName,
@@ -327,6 +352,28 @@ public struct AddIncomeSheet: View {
             type: .income
         )
 
+        let matches = findDuplicates(for: draft)
+        if !matches.isEmpty {
+            HapticFeedback.warning()
+            duplicateMatches = matches
+            pendingDraft = draft
+            showDuplicateWarning = true
+            return
+        }
+
+        await performSubmit(draft)
+    }
+
+    private func confirmSubmit() async {
+        guard let draft = pendingDraft else { return }
+        pendingDraft = nil
+        await performSubmit(draft)
+    }
+
+    private func performSubmit(_ draft: ExpenseDraft) async {
+        isSubmitting = true
+        defer { isSubmitting = false }
+
         let success = await onSubmit(draft)
         if success {
             HapticFeedback.success()
@@ -334,6 +381,20 @@ public struct AddIncomeSheet: View {
         } else {
             HapticFeedback.error()
             errorMessage = "Failed to save. Please try again."
+        }
+    }
+
+    /// Check for existing expenses with the same amount within ±1 day of the selected date.
+    private func findDuplicates(for draft: ExpenseDraft) -> [Expense] {
+        let calendar = Calendar.current
+        let dayBefore = calendar.date(byAdding: .day, value: -1, to: draft.date) ?? draft.date
+        let dayAfter = calendar.date(byAdding: .day, value: 1, to: draft.date) ?? draft.date
+
+        return existingExpenses.filter { expense in
+            expense.amount == draft.amount
+            && expense.type == draft.type
+            && expense.date >= dayBefore
+            && expense.date <= dayAfter
         }
     }
 }

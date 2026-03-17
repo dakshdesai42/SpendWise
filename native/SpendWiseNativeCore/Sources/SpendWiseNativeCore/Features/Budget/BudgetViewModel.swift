@@ -60,6 +60,9 @@ public final class BudgetViewModel {
     /// Category entities set by the host — used to resolve canonical keys and display names.
     public private(set) var categoryEntities: [SpendCategory] = []
 
+    /// Cached display name lookup (key → name). Rebuilt in setCategories().
+    private var displayNameCache: [String: String] = [:]
+
     public init(
         month: String = MonthKeyFormatter.monthKey(for: Date()),
         budgetService: BudgetDataService,
@@ -81,6 +84,14 @@ public final class BudgetViewModel {
         categoryEntities = categories
         let keys = categories.map { canonicalKey(for: $0) }
         availableCategories = keys.isEmpty ? BudgetViewModel.defaultCategoryKeys : keys
+        // Rebuild O(1) display-name lookup
+        var cache: [String: String] = [:]
+        for cat in categories {
+            cache[cat.id] = cat.name.capitalized
+            let nameKey = cat.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if cache[nameKey] == nil { cache[nameKey] = cat.name.capitalized }
+        }
+        displayNameCache = cache
     }
 
     /// Returns the canonical key for a category entity: system ID for system categories,
@@ -95,15 +106,10 @@ public final class BudgetViewModel {
     /// Resolves a budget key to a display name. Checks category entities first (by ID,
     /// then by name), falls back to `CategoryIcon.info(for:)` for static lookup.
     public func displayName(for key: String) -> String {
-        if let cat = categoryEntities.first(where: { $0.id == key }) {
-            return cat.name.capitalized
-        }
+        // O(1) cached lookup
+        if let cached = displayNameCache[key] { return cached }
         let normalized = key.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        if let cat = categoryEntities.first(where: {
-            $0.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalized
-        }) {
-            return cat.name.capitalized
-        }
+        if let cached = displayNameCache[normalized] { return cached }
         #if canImport(SwiftUI)
         return CategoryIcon.info(for: key).label
         #else
@@ -304,13 +310,17 @@ public final class BudgetViewModel {
         insights?.projectedOverage
     }
 
+    private static let decimalFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 2
+        f.maximumFractionDigits = 2
+        return f
+    }()
+
     private func recalculateOverall() {
         let sum = editCategories.compactMap { Decimal(string: $0.amount) }.reduce(Decimal.zero, +)
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        editOverall = formatter.string(from: NSDecimalNumber(decimal: sum)) ?? "0.00"
+        editOverall = Self.decimalFormatter.string(from: NSDecimalNumber(decimal: sum)) ?? "0.00"
     }
 
     private func recalculateInsights() {
