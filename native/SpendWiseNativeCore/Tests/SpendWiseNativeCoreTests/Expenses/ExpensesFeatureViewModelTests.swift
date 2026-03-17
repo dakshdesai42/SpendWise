@@ -413,6 +413,10 @@ private struct InMemoryRecurringService: RecurringService, RecurringSkipService 
         _ = ruleId
     }
 
+    func createRecurringRule(userId: String, rule: RecurringRule) async throws {}
+    func updateRecurringRule(userId: String, rule: RecurringRule) async throws {}
+    func setRecurringRuleActive(userId: String, ruleId: String, isActive: Bool) async throws {}
+
     func skippedOccurrenceKeys(userId: String, from startDate: Date, daysAhead: Int) async throws -> Set<String> {
         _ = userId
         _ = startDate

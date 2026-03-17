@@ -72,37 +72,236 @@ public struct NativeSettingsView: View {
     }
 
     public var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.xxl) {
-                Text("Settings")
-                    .font(SpendWiseFont.title)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-
-                if let feedback {
+        List {
+            // Feedback banner
+            if let feedback {
+                Section {
                     feedbackBanner(feedback)
                 }
-
-                profileSection
-
-                // Preferences
-                preferencesSection
-
-                // Notifications
-                notificationsSection
-
-                // Security
-                securitySection
-
-                // Account actions
-                accountSection
-
-                appInfoSection
-
-                Spacer(minLength: 80)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             }
-            .padding(.horizontal, SpendWiseSpacing.xl)
-            .padding(.top, SpendWiseSpacing.sm)
+
+            // MARK: Account
+            Section {
+                profileRow
+                if onUpdateProfile != nil {
+                    editProfileButton
+                }
+            } header: {
+                sectionLabel("Account")
+            }
+
+            // MARK: Preferences
+            Section {
+                currencyRow
+                if onManageCategories != nil {
+                    categoriesRow
+                }
+            } header: {
+                sectionLabel("Preferences")
+            }
+
+            // MARK: Budget Alerts
+            Section {
+                alertToggle(
+                    title: "Enable notifications",
+                    subtitle: "Get helpful nudges when you're close to the limit.",
+                    isOn: Binding(
+                        get: { budgetAlerts.isEnabled },
+                        set: { budgetAlerts.isEnabled = $0 }
+                    )
+                )
+
+                alertToggle(
+                    title: "80% + over-budget alerts",
+                    subtitle: "Warn when you're close to or past the monthly budget.",
+                    isOn: Binding(
+                        get: { budgetAlerts.thresholdAlertsEnabled },
+                        set: { budgetAlerts.thresholdAlertsEnabled = $0 }
+                    )
+                )
+                .disabled(!budgetAlerts.isEnabled)
+                .opacity(budgetAlerts.isEnabled ? 1 : 0.5)
+
+                alertToggle(
+                    title: "Projected overspend alerts",
+                    subtitle: "Warn when current pacing is likely to finish above budget.",
+                    isOn: Binding(
+                        get: { budgetAlerts.forecastAlertsEnabled },
+                        set: { budgetAlerts.forecastAlertsEnabled = $0 }
+                    )
+                )
+                .disabled(!budgetAlerts.isEnabled)
+                .opacity(budgetAlerts.isEnabled ? 1 : 0.5)
+
+                notificationStatusRow(
+                    authorized: budgetAlerts.authorizationStatus.isAuthorized,
+                    label: budgetAlerts.authorizationStatus.label,
+                    message: budgetAlerts.statusMessage
+                )
+            } header: {
+                sectionLabel("Budget Alerts")
+            }
+
+            // MARK: Bill Reminders
+            Section {
+                alertToggle(
+                    title: "Enable bill reminders",
+                    subtitle: "Get notified when bills are coming due.",
+                    isOn: Binding(
+                        get: { billReminders.isEnabled },
+                        set: { billReminders.isEnabled = $0 }
+                    )
+                )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Look ahead")
+                            .font(SpendWiseFont.body)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        Spacer()
+                        Text("\(billReminders.daysAhead) day\(billReminders.daysAhead == 1 ? "" : "s")")
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
+                    Stepper(
+                        "Days Ahead",
+                        value: Binding(
+                            get: { billReminders.daysAhead },
+                            set: { billReminders.daysAhead = $0 }
+                        ),
+                        in: 1...21
+                    )
+                    .labelsHidden()
+                    .tint(SpendWiseColors.accentBlue)
+                }
+                .disabled(!billReminders.isEnabled)
+                .opacity(billReminders.isEnabled ? 1 : 0.5)
+
+                notificationStatusRow(
+                    authorized: billReminders.authorizationStatus.isAuthorized,
+                    label: billReminders.authorizationStatus.label,
+                    message: billReminders.statusMessage
+                )
+            } header: {
+                sectionLabel("Bill Reminders")
+            }
+
+            // MARK: Security
+            Section {
+                Toggle(
+                    isOn: Binding(
+                        get: { appLockEnabled },
+                        set: { onAppLockChange?($0) }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use \(appLockLabel) to unlock")
+                            .font(SpendWiseFont.body)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        Text(
+                            appLockAvailable
+                                ? "Require authentication when reopening the app."
+                                : "App lock isn't available on this device."
+                        )
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
+                }
+                .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
+                .disabled(!appLockAvailable)
+                .opacity(appLockAvailable ? 1 : 0.55)
+
+                if onChangePassword != nil {
+                    Button { showChangePasswordSheet = true } label: {
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Change Password")
+                                    .font(SpendWiseFont.body)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                                Text("Update your password from inside the app.")
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                sectionLabel("Security")
+            }
+
+            // MARK: Advanced
+            Section {
+                Button(action: onRefresh) {
+                    settingsRow(
+                        icon: "arrow.clockwise",
+                        iconColor: SpendWiseColors.accentBlue,
+                        title: "Refresh Data",
+                        subtitle: "Sync latest data from the server",
+                        showChevron: false
+                    )
+                }
+                .buttonStyle(.plain)
+
+                if onDeleteAccount != nil {
+                    Button { showDeleteAccountSheet = true } label: {
+                        settingsRow(
+                            icon: "trash.fill",
+                            iconColor: SpendWiseColors.accentRed,
+                            title: "Delete Account",
+                            subtitle: "Permanently remove your data",
+                            titleColor: SpendWiseColors.accentRed,
+                            showChevron: false
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                sectionLabel("Advanced")
+            }
+
+            // MARK: Sign Out
+            Section {
+                Button(action: onSignOut) {
+                    HStack {
+                        Spacer()
+                        Text("Sign Out")
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.accentOrange)
+                        Spacer()
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            // MARK: Footer
+            Section {
+                VStack(spacing: 4) {
+                    Text("SpendWise")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    Text("Version 2")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.2))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, SpendWiseSpacing.md)
+            }
+            .listRowBackground(Color.clear)
         }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .scrollContentBackground(.hidden)
         .background(SpendWiseColors.background.ignoresSafeArea())
         .sheet(isPresented: $showEditProfileSheet) {
             if let profile, let onUpdateProfile {
@@ -141,66 +340,84 @@ public struct NativeSettingsView: View {
                 )
             }
         }
+        .sheet(isPresented: $showCurrencyPicker) {
+            currencyPickerSheet(currentCode: profile?.currency ?? "USD")
+        }
     }
 
-    // MARK: - Profile
+    // MARK: - Account Section Rows
 
-    private var profileSection: some View {
-        GlassCard(cornerRadius: SpendWiseRadius.xl) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
-                HStack(spacing: SpendWiseSpacing.lg) {
-                    avatarView
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(profile?.displayName ?? "SpendWise User")
-                            .font(SpendWiseFont.headline)
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                        Text(profile?.email ?? "user@spendwise.app")
-                            .font(SpendWiseFont.callout)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                    }
-                    Spacer()
-                }
+    private var profileRow: some View {
+        HStack(spacing: SpendWiseSpacing.lg) {
+            avatarView
+            VStack(alignment: .leading, spacing: 4) {
+                Text(profile?.displayName ?? "SpendWise User")
+                    .font(SpendWiseFont.headline)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text(profile?.email ?? "user@spendwise.app")
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+            Spacer()
+        }
+        .padding(.vertical, SpendWiseSpacing.sm)
+    }
 
-                if onUpdateProfile != nil {
-                    Button {
-                        showEditProfileSheet = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "person.crop.circle.badge.pencil")
-                                .font(.system(size: 15, weight: .semibold))
-                            Text("Edit Profile")
-                                .font(SpendWiseFont.callout)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(SpendWiseColors.textTertiary)
-                        }
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                        .padding(.horizontal, SpendWiseSpacing.md)
-                        .padding(.vertical, SpendWiseSpacing.md)
-                        .background(SpendWiseColors.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
+    private var editProfileButton: some View {
+        Button { showEditProfileSheet = true } label: {
+            HStack(spacing: SpendWiseSpacing.md) {
+                Image(systemName: "person.crop.circle.badge.pencil")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                Text("Edit Profile")
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
             }
         }
+        .buttonStyle(.plain)
     }
 
-    private func feedbackBanner(_ feedback: SettingsFeedback) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(feedback.isError ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen)
-            Text(feedback.message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(feedback.isError ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen)
+    // MARK: - Preferences Rows
+
+    private var currencyRow: some View {
+        let currentCode = profile?.currency ?? "USD"
+        let selectedItem = SupportedCurrencies.all.first(where: { $0.code == currentCode })
+
+        return Button { showCurrencyPicker = true } label: {
+            settingsRow(
+                icon: "banknote.fill",
+                iconColor: SpendWiseColors.accentBlue,
+                title: "Currency",
+                subtitle: {
+                    if let item = selectedItem {
+                        return "\(item.flag) \(item.code) – \(item.name)"
+                    }
+                    return currentCode
+                }(),
+                showChevron: true
+            )
         }
-        .padding(SpendWiseSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background((feedback.isError ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen).opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        .buttonStyle(.plain)
     }
+
+    private var categoriesRow: some View {
+        Button { onManageCategories?() } label: {
+            settingsRow(
+                icon: "tag.fill",
+                iconColor: SpendWiseColors.accentPurple,
+                title: "Categories",
+                subtitle: "Add, edit, or archive categories",
+                showChevron: true
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Avatar
 
     @ViewBuilder
     private var avatarView: some View {
@@ -214,7 +431,7 @@ public struct NativeSettingsView: View {
                     guard let newItem else { return }
                     guard let onPhotoSelected else {
                         feedback = SettingsFeedback(
-                            message: "Profile photo uploads aren’t available in this build.",
+                            message: "Profile photo uploads aren't available in this build.",
                             isError: true
                         )
                         selectedPhotoItem = nil
@@ -229,7 +446,7 @@ public struct NativeSettingsView: View {
 
                     guard let data = try? await newItem.loadTransferable(type: Data.self) else {
                         feedback = SettingsFeedback(
-                            message: "Couldn’t read the selected image.",
+                            message: "Couldn't read the selected image.",
                             isError: true
                         )
                         return
@@ -239,7 +456,7 @@ public struct NativeSettingsView: View {
                     guard let uiImage = UIImage(data: data),
                           let jpeg = uiImage.jpegData(compressionQuality: 0.7) else {
                         feedback = SettingsFeedback(
-                            message: "Couldn’t prepare the selected image.",
+                            message: "Couldn't prepare the selected image.",
                             isError: true
                         )
                         return
@@ -321,28 +538,6 @@ public struct NativeSettingsView: View {
     private var localAvatarImage: Image? { nil }
     #endif
 
-    private func photoUploadErrorMessage(_ error: Error) -> String {
-        if let localized = error as? LocalizedError,
-           let description = localized.errorDescription,
-           !description.isEmpty {
-            return description
-        }
-
-        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !fallback.isEmpty {
-            return fallback
-        }
-
-        return "Couldn’t update profile photo."
-    }
-
-    private func profileUpdateMessage(for result: ProfileUpdateResult) -> String {
-        if let pendingEmail = result.pendingEmailVerificationAddress {
-            return "Profile updated. Check \(pendingEmail) to finish changing your email."
-        }
-        return "Account details updated."
-    }
-
     private var initialsFallback: some View {
         let initials = (profile?.displayName ?? "U")
             .components(separatedBy: " ")
@@ -366,62 +561,7 @@ public struct NativeSettingsView: View {
         }
     }
 
-    // MARK: - Preferences (Currency + Categories)
-
-    private var preferencesSection: some View {
-        let currentCode = profile?.currency ?? "USD"
-        let selectedItem = SupportedCurrencies.all.first(where: { $0.code == currentCode })
-
-        return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Preferences", icon: "slider.horizontal.3")
-
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(spacing: 0) {
-                    // Currency row
-                    Button {
-                        showCurrencyPicker = true
-                    } label: {
-                        settingsRow(
-                            icon: "banknote.fill",
-                            iconColor: SpendWiseColors.accentBlue,
-                            title: "Currency",
-                            subtitle: {
-                                if let item = selectedItem {
-                                    return "\(item.flag) \(item.code) – \(item.name)"
-                                }
-                                return currentCode
-                            }(),
-                            showChevron: true
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    if onManageCategories != nil {
-                        Divider()
-                            .background(Color.white.opacity(0.06))
-                            .padding(.leading, 52)
-
-                        // Categories row
-                        Button {
-                            onManageCategories?()
-                        } label: {
-                            settingsRow(
-                                icon: "tag.fill",
-                                iconColor: SpendWiseColors.accentPurple,
-                                title: "Categories",
-                                subtitle: "Add, edit, or archive categories",
-                                showChevron: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .sheet(isPresented: $showCurrencyPicker) {
-                currencyPickerSheet(currentCode: currentCode)
-            }
-        }
-    }
+    // MARK: - Currency Picker Sheet
 
     private func currencyPickerSheet(currentCode: String) -> some View {
         NavigationStack {
@@ -476,139 +616,48 @@ public struct NativeSettingsView: View {
         }
     }
 
-    // MARK: - Notifications (Budget Alerts + Bill Reminders combined header)
+    // MARK: - Feedback
 
-    private var notificationsSection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Notifications", icon: "bell.fill")
-
-            budgetAlertsCard
-            billRemindersCard
+    private func feedbackBanner(_ feedback: SettingsFeedback) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: feedback.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(feedback.isError ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen)
+            Text(feedback.message)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(feedback.isError ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen)
         }
+        .padding(SpendWiseSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background((feedback.isError ? SpendWiseColors.accentRed : SpendWiseColors.accentGreen).opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
     }
 
-    // MARK: - Security
-
-    private var securitySection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Security", icon: "lock.shield.fill")
-
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                    Toggle(
-                        isOn: Binding(
-                            get: { appLockEnabled },
-                            set: { onAppLockChange?($0) }
-                        )
-                    ) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Use \(appLockLabel) to unlock")
-                                .font(SpendWiseFont.body)
-                                .foregroundStyle(SpendWiseColors.textPrimary)
-                            Text(
-                                appLockAvailable
-                                    ? "Require authentication when reopening the app."
-                                    : "App lock isn’t available on this device."
-                            )
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                        }
-                    }
-                    .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
-                    .disabled(!appLockAvailable)
-                    .opacity(appLockAvailable ? 1 : 0.55)
-
-                    if onChangePassword != nil {
-                        Divider().background(Color.white.opacity(0.06))
-
-                        Button {
-                            showChangePasswordSheet = true
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "key.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(SpendWiseColors.accentBlue)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Change Password")
-                                        .font(SpendWiseFont.body)
-                                        .foregroundStyle(SpendWiseColors.textPrimary)
-                                    Text("Update your password from inside the app.")
-                                        .font(SpendWiseFont.caption)
-                                        .foregroundStyle(SpendWiseColors.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(SpendWiseColors.textTertiary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
+    private func profileUpdateMessage(for result: ProfileUpdateResult) -> String {
+        if let pendingEmail = result.pendingEmailVerificationAddress {
+            return "Profile updated. Check \(pendingEmail) to finish changing your email."
         }
+        return "Account details updated."
     }
 
-    // MARK: - Actions
-
-    private var budgetAlertsCard: some View {
-        GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                HStack(spacing: 8) {
-                    Image(systemName: "chart.bar.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.accentBlue)
-                    Text("Budget Alerts")
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                }
-
-                Divider().background(Color.white.opacity(0.06))
-
-                alertToggle(
-                    title: "Enable budget notifications",
-                    subtitle: "Get helpful nudges when you're close to the limit.",
-                    isOn: Binding(
-                        get: { budgetAlerts.isEnabled },
-                        set: { budgetAlerts.isEnabled = $0 }
-                    )
-                )
-
-                Divider().background(Color.white.opacity(0.06))
-
-                alertToggle(
-                    title: "80% + over-budget alerts",
-                    subtitle: "Warn when you're close to or past the monthly budget.",
-                    isOn: Binding(
-                        get: { budgetAlerts.thresholdAlertsEnabled },
-                        set: { budgetAlerts.thresholdAlertsEnabled = $0 }
-                    )
-                )
-                .disabled(!budgetAlerts.isEnabled)
-                .opacity(budgetAlerts.isEnabled ? 1 : 0.5)
-
-                Divider().background(Color.white.opacity(0.06))
-
-                alertToggle(
-                    title: "Projected overspend alerts",
-                    subtitle: "Warn when current pacing is likely to finish above budget.",
-                    isOn: Binding(
-                        get: { budgetAlerts.forecastAlertsEnabled },
-                        set: { budgetAlerts.forecastAlertsEnabled = $0 }
-                    )
-                )
-                .disabled(!budgetAlerts.isEnabled)
-                .opacity(budgetAlerts.isEnabled ? 1 : 0.5)
-
-                Divider().background(Color.white.opacity(0.06))
-
-                notificationStatusRow(
-                    authorized: budgetAlerts.authorizationStatus.isAuthorized,
-                    label: budgetAlerts.authorizationStatus.label,
-                    message: budgetAlerts.statusMessage
-                )
-            }
+    private func photoUploadErrorMessage(_ error: Error) -> String {
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription,
+           !description.isEmpty {
+            return description
         }
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fallback.isEmpty { return fallback }
+        return "Couldn't update profile photo."
+    }
+
+    // MARK: - Reusable Components
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(SpendWiseFont.label)
+            .foregroundStyle(SpendWiseColors.textSecondary)
+            .tracking(1)
     }
 
     private func alertToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
@@ -623,155 +672,6 @@ public struct NativeSettingsView: View {
             }
         }
         .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
-    }
-
-    // MARK: - Account
-
-    private var accountSection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Account", icon: "person.crop.circle")
-
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(spacing: 0) {
-                    // Refresh Data
-                    Button(action: onRefresh) {
-                        settingsRow(
-                            icon: "arrow.clockwise",
-                            iconColor: SpendWiseColors.accentBlue,
-                            title: "Refresh Data",
-                            subtitle: "Sync latest data from the server",
-                            showChevron: false
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Divider()
-                        .background(Color.white.opacity(0.06))
-                        .padding(.leading, 52)
-
-                    // Sign Out
-                    Button(action: onSignOut) {
-                        settingsRow(
-                            icon: "rectangle.portrait.and.arrow.right",
-                            iconColor: SpendWiseColors.accentOrange,
-                            title: "Sign Out",
-                            subtitle: nil,
-                            showChevron: false
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    if onDeleteAccount != nil {
-                        Divider()
-                            .background(Color.white.opacity(0.06))
-                            .padding(.leading, 52)
-
-                        // Delete Account
-                        Button {
-                            showDeleteAccountSheet = true
-                        } label: {
-                            settingsRow(
-                                icon: "trash.fill",
-                                iconColor: SpendWiseColors.accentRed,
-                                title: "Delete Account",
-                                subtitle: "Permanently remove your data",
-                                titleColor: SpendWiseColors.accentRed,
-                                showChevron: false
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    private var billRemindersCard: some View {
-        GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                HStack(spacing: 8) {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.accentPurple)
-                    Text("Bill Reminders")
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                }
-
-                Divider().background(Color.white.opacity(0.06))
-
-                alertToggle(
-                    title: "Enable recurring bill reminders",
-                    subtitle: "Get notified when bills are coming due.",
-                    isOn: Binding(
-                        get: { billReminders.isEnabled },
-                        set: { billReminders.isEnabled = $0 }
-                    )
-                )
-
-                Divider().background(Color.white.opacity(0.06))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Look ahead")
-                            .font(SpendWiseFont.body)
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                        Spacer()
-                        Text("\(billReminders.daysAhead) day\(billReminders.daysAhead == 1 ? "" : "s")")
-                            .font(SpendWiseFont.callout)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                    }
-                    Stepper(
-                        "Days Ahead",
-                        value: Binding(
-                            get: { billReminders.daysAhead },
-                            set: { billReminders.daysAhead = $0 }
-                        ),
-                        in: 1...21
-                    )
-                    .labelsHidden()
-                    .tint(SpendWiseColors.accentBlue)
-                }
-                .disabled(!billReminders.isEnabled)
-                .opacity(billReminders.isEnabled ? 1 : 0.5)
-
-                Divider().background(Color.white.opacity(0.06))
-
-                notificationStatusRow(
-                    authorized: billReminders.authorizationStatus.isAuthorized,
-                    label: billReminders.authorizationStatus.label,
-                    message: billReminders.statusMessage
-                )
-            }
-        }
-    }
-
-    // MARK: - App Info
-
-    private var appInfoSection: some View {
-        VStack(spacing: 4) {
-            Text("SpendWise")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-            Text("Version 2")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.2))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, SpendWiseSpacing.xl)
-    }
-
-    // MARK: - Reusable Components
-
-    private func sectionHeader(_ title: String, icon: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(SpendWiseColors.textTertiary)
-            Text(title)
-                .font(SpendWiseFont.subheadline)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-        }
     }
 
     private func settingsRow(

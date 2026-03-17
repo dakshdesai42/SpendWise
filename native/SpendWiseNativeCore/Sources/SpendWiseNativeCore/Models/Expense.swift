@@ -9,6 +9,7 @@ public struct Expense: Equatable, Codable, Identifiable, Sendable {
     public let id: String
     public var userId: String
     public var note: String
+    public var merchant: String?
     public var category: String
     public var categoryId: String?
     public var amount: Decimal
@@ -26,6 +27,7 @@ public struct Expense: Equatable, Codable, Identifiable, Sendable {
         id: String,
         userId: String,
         note: String,
+        merchant: String? = nil,
         category: String,
         categoryId: String? = nil,
         amount: Decimal,
@@ -42,6 +44,7 @@ public struct Expense: Equatable, Codable, Identifiable, Sendable {
         self.id = id
         self.userId = userId
         self.note = note
+        self.merchant = merchant
         self.category = category
         self.categoryId = categoryId
         self.amount = amount

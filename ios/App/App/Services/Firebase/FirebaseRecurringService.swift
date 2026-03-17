@@ -205,6 +205,46 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
         }
     }
 
+    func createRecurringRule(userId: String, rule: RecurringRule) async throws {
+        let docId = rule.id.isEmpty ? UUID().uuidString : rule.id
+        var data: [String: Any] = [
+            "note": rule.note,
+            "amount": FirestoreHelpers.toFirestoreNumber(rule.amount),
+            "category": rule.category,
+            "currency": rule.currency,
+            "frequency": rule.frequency.rawValue,
+            "startDate": Timestamp(date: rule.startDate),
+            "isActive": rule.isActive,
+            "createdAt": FieldValue.serverTimestamp()
+        ]
+        if let catId = rule.categoryId {
+            data["categoryId"] = catId
+        }
+        try await recurringRef(userId).document(docId).setData(data)
+    }
+
+    func updateRecurringRule(userId: String, rule: RecurringRule) async throws {
+        var data: [String: Any] = [
+            "note": rule.note,
+            "amount": FirestoreHelpers.toFirestoreNumber(rule.amount),
+            "category": rule.category,
+            "currency": rule.currency,
+            "frequency": rule.frequency.rawValue,
+            "startDate": Timestamp(date: rule.startDate),
+            "isActive": rule.isActive
+        ]
+        if let catId = rule.categoryId {
+            data["categoryId"] = catId
+        }
+        try await recurringRef(userId).document(rule.id).updateData(data)
+    }
+
+    func setRecurringRuleActive(userId: String, ruleId: String, isActive: Bool) async throws {
+        try await recurringRef(userId).document(ruleId).updateData([
+            "isActive": isActive
+        ])
+    }
+
     func deleteRecurringRule(userId: String, ruleId: String) async throws {
         let now = Date()
         let expensesRef = db.collection("users").document(userId).collection("expenses")

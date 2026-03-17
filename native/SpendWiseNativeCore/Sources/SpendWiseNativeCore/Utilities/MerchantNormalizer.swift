@@ -140,6 +140,7 @@ public enum MerchantNormalizer {
 
         let parts = [
             merchant,
+            expense.merchant ?? "",
             expense.note,
             categoryLabel,
             expense.category,
@@ -177,7 +178,7 @@ public enum MerchantNormalizer {
             .filter { !$0.isEmpty }
     }
 
-    private static func titleCase(_ value: String) -> String {
+    static func titleCase(_ value: String) -> String {
         value
             .split(separator: " ")
             .map { token in
@@ -202,7 +203,10 @@ public enum MerchantNormalizer {
 
 public extension Expense {
     var cleanedMerchantName: String {
-        MerchantNormalizer.normalizedDisplayName(from: note, category: category, type: type)
+        if let m = merchant, !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return MerchantNormalizer.titleCase(m.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return MerchantNormalizer.normalizedDisplayName(from: note, category: category, type: type)
     }
 }
 

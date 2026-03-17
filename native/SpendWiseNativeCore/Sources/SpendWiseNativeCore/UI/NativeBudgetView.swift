@@ -9,6 +9,7 @@ public struct NativeBudgetView: View {
     private let onBudgetChanged: (() -> Void)?
 
     @State private var showDeleteConfirm = false
+    @State private var showEditSheet = false
 
     public init(
         viewModel: BudgetViewModel,
@@ -27,11 +28,30 @@ public struct NativeBudgetView: View {
     public var body: some View {
         ZStack(alignment: .bottomTrailing) {
             mainContent
-            if !viewModel.isEditing, viewModel.budget != nil {
+            if viewModel.budget != nil {
                 fabButton
             }
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
+        .sheet(isPresented: $showEditSheet) {
+            BudgetEditSheet(
+                existingCategories: budgetEditRows,
+                currencyCode: currencyCode,
+                availableCategories: viewModel.availableCategories,
+                displayName: { viewModel.displayName(for: $0) },
+                onSave: { rows in
+                    viewModel.editCategories = rows
+                    let success = await viewModel.save(userId: userId)
+                    if success {
+                        toastManager?.show("Budget saved", style: .success)
+                        onBudgetChanged?()
+                    }
+                    return success
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
         .confirmationDialog(
             "Delete Budget",
             isPresented: $showDeleteConfirm,
@@ -66,8 +86,6 @@ public struct NativeBudgetView: View {
 
                 if viewModel.isLoading {
                     loadingState
-                } else if viewModel.isEditing {
-                    editModeContent
                 } else if let budget = viewModel.budget, budget.overall > 0 {
                     viewModeContent(budget)
                 } else {
@@ -101,8 +119,6 @@ public struct NativeBudgetView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
             }
             .buttonStyle(.plain)
-            .disabled(viewModel.isEditing)
-
             Spacer()
 
             Text(formattedMonth)
@@ -125,7 +141,7 @@ public struct NativeBudgetView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
             }
             .buttonStyle(.plain)
-            .disabled(isCurrentMonth || viewModel.isEditing)
+            .disabled(isCurrentMonth)
         }
     }
 
@@ -159,7 +175,7 @@ public struct NativeBudgetView: View {
 
             Button {
                 HapticFeedback.medium()
-                viewModel.startEditing()
+                showEditSheet = true
             } label: {
                 Text("Set Budget")
                     .font(SpendWiseFont.callout)
@@ -375,7 +391,7 @@ public struct NativeBudgetView: View {
     private var editBudgetButton: some View {
         Button {
             HapticFeedback.medium()
-            viewModel.startEditing()
+            showEditSheet = true
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "pencil")
@@ -410,179 +426,13 @@ public struct NativeBudgetView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Edit Mode
+    // MARK: - Budget Edit Rows (for sheet initialization)
 
-    private var editModeContent: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
-            overallDisplay
-
-            if let error = viewModel.errorMessage {
-                errorBanner(error)
-            }
-
-            categoryEditor
-
-            addCategoryButton
-
-            HStack(spacing: SpendWiseSpacing.md) {
-                cancelButton
-                saveButton
-            }
-        }
-    }
-
-    private var overallDisplay: some View {
-        GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("TOTAL BUDGET")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .tracking(1)
-                Text(viewModel.editOverall)
-                    .font(SpendWiseFont.largeTitle(34))
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .contentTransition(.numericText())
-                Text("Auto-calculated from categories")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-        }
-    }
-
-    private var categoryEditor: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            Text("CATEGORIES")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
-
-            ForEach(viewModel.editCategories) { row in
-                editCategoryRow(row)
-            }
-        }
-    }
-
-    private func editCategoryRow(_ row: BudgetCategoryRow) -> some View {
-        let displayLabel = viewModel.displayName(for: row.name)
-
-        return HStack(spacing: SpendWiseSpacing.md) {
-            CategoryIconView(category: row.name, size: 36)
-
-            Menu {
-                ForEach(viewModel.availableCategories, id: \.self) { category in
-                    Button {
-                        viewModel.setCategoryName(id: row.id, name: category)
-                    } label: {
-                        let catInfo = CategoryIcon.info(for: category)
-                        Label(viewModel.displayName(for: category), systemImage: catInfo.symbol)
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(displayLabel)
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            TextField("0.00", text: Binding(
-                get: { row.amount },
-                set: { viewModel.setCategoryAmount(id: row.id, amount: $0) }
-            ))
-            .font(SpendWiseFont.amount)
-            .foregroundStyle(SpendWiseColors.textPrimary)
-            .multilineTextAlignment(.trailing)
-            #if os(iOS)
-            .keyboardType(.decimalPad)
-            #endif
-            .tint(SpendWiseColors.accentBlue)
-            .frame(width: 100)
-
-            Button {
-                HapticFeedback.light()
-                viewModel.removeCategory(id: row.id)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.vertical, SpendWiseSpacing.md)
-        .padding(.horizontal, SpendWiseSpacing.lg)
-        .glassEffect(.regular, in: .rect(cornerRadius: SpendWiseRadius.md))
-    }
-
-    private var addCategoryButton: some View {
-        Button {
-            HapticFeedback.light()
-            viewModel.addCategory()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                Text("Add Category")
-                    .font(SpendWiseFont.callout)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .glassEffect(.regular.tint(.blue).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
-        }
-        .buttonStyle(.plain)
-        .disabled(viewModel.editCategories.count >= viewModel.availableCategories.count)
-    }
-
-    private var cancelButton: some View {
-        Button {
-            HapticFeedback.light()
-            viewModel.cancelEditing()
-        } label: {
-            Text("Cancel")
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var saveButton: some View {
-        Button {
-            HapticFeedback.medium()
-            Task {
-                let success = await viewModel.save(userId: userId)
-                if success {
-                    HapticFeedback.success()
-                    toastManager?.show("Budget saved", style: .success)
-                    onBudgetChanged?()
-                } else {
-                    HapticFeedback.error()
-                }
-            }
-        } label: {
-            HStack(spacing: 8) {
-                if viewModel.isSaving {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                }
-                Text("Save Budget")
-                    .font(SpendWiseFont.subheadline)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .glassEffect(.regular.tint(.blue).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
-        }
-        .buttonStyle(.plain)
-        .disabled(viewModel.isSaving)
+    private var budgetEditRows: [BudgetCategoryRow] {
+        guard let budget = viewModel.budget, !budget.categories.isEmpty else { return [] }
+        return budget.categories.map { key, value in
+            BudgetCategoryRow(name: key, amount: "\(value)")
+        }.sorted { $0.name < $1.name }
     }
 
     // MARK: - Error Banner
@@ -607,7 +457,7 @@ public struct NativeBudgetView: View {
     private var fabButton: some View {
         Button {
             HapticFeedback.medium()
-            viewModel.startEditing()
+            showEditSheet = true
         } label: {
             Image(systemName: "pencil")
                 .font(.system(size: 20, weight: .bold))

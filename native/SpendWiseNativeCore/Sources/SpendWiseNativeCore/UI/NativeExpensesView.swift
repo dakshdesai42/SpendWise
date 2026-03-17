@@ -878,11 +878,17 @@ public struct NativeExpensesView: View {
     }
 
     private func dateHeader(_ title: String) -> some View {
-        HStack {
+        let dayTotal = groupDayTotal(for: title)
+        return HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(SpendWiseColors.textSecondary)
             Spacer()
+            if let total = dayTotal {
+                Text(CurrencyFormatter.format(total, currencyCode: currencyCode))
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
         }
         .textCase(nil)
         .padding(.vertical, SpendWiseSpacing.sm)
@@ -890,54 +896,89 @@ public struct NativeExpensesView: View {
         .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl + 2, bottom: 0, trailing: SpendWiseSpacing.xl + 2))
     }
 
+    private func groupDayTotal(for key: String) -> Decimal? {
+        guard let group = groupedExpenses.first(where: { $0.key == key }) else { return nil }
+        let total = group.expenses.reduce(Decimal.zero) { sum, e in
+            e.type == .income ? sum - e.amount : sum + e.amount
+        }
+        return total
+    }
+
     private func expenseRow(_ expense: Expense) -> some View {
         let catKey = CategoryResolver.key(for: expense)
+        let isIncome = expense.type == .income
+        let info = CategoryIcon.info(for: catKey)
 
         return HStack(spacing: SpendWiseSpacing.md) {
-            CategoryIconView(category: catKey, size: 40)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(expense.cleanedMerchantName)
-                        .font(SpendWiseFont.body)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                        .lineLimit(1)
-
-                    if expense.isRecurring {
-                        Image(systemName: "repeat")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(SpendWiseColors.accentPurple)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(SpendWiseColors.accentPurple.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    }
+            // Leading type indicator + category icon
+            ZStack(alignment: .bottomTrailing) {
+                CategoryIconView(category: catKey, size: 42)
+                if isIncome {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(SpendWiseColors.accentGreen)
+                        .background(Circle().fill(SpendWiseColors.background).frame(width: 16, height: 16))
+                        .offset(x: 3, y: 3)
                 }
-
-                Text(CategoryIcon.info(for: catKey).label)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
             }
 
-            Spacer()
+            VStack(alignment: .leading, spacing: 3) {
+                // Merchant name — primary emphasis
+                Text(expense.cleanedMerchantName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .lineLimit(1)
 
-            AmountText(
-                amount: expense.amount,
-                type: expense.type,
-                currencyCode: expense.currency,
-                font: SpendWiseFont.amount,
-                showSign: expense.type == .income
-            )
+                // Metadata line: category + badges
+                HStack(spacing: 6) {
+                    Text(info.label)
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+
+                    if expense.isRecurring {
+                        HStack(spacing: 2) {
+                            Image(systemName: "repeat")
+                                .font(.system(size: 8, weight: .bold))
+                            Text("Recurring")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundStyle(SpendWiseColors.accentPurple)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(SpendWiseColors.accentPurple.opacity(0.1))
+                        .clipShape(Capsule())
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            // Amount — secondary emphasis, right-aligned
+            VStack(alignment: .trailing, spacing: 2) {
+                AmountText(
+                    amount: expense.amount,
+                    type: expense.type,
+                    currencyCode: expense.currency,
+                    font: .system(size: 16, weight: .bold, design: .rounded),
+                    showSign: isIncome
+                )
+                if expense.currency != currencyCode, let rate = expense.exchangeRate, rate != 1 {
+                    Text(expense.currency)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+            }
         }
         .padding(.vertical, SpendWiseSpacing.md)
         .padding(.horizontal, SpendWiseSpacing.lg)
-        .background(expense.type == .income ? SpendWiseColors.accentGreen.opacity(0.06) : SpendWiseColors.surface)
+        .background(isIncome ? SpendWiseColors.accentGreen.opacity(0.05) : SpendWiseColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         .overlay(
-            expense.type == .income
-                ? RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                    .strokeBorder(SpendWiseColors.accentGreen.opacity(0.15), lineWidth: 1)
-                : nil
+            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                .strokeBorder(
+                    isIncome ? SpendWiseColors.accentGreen.opacity(0.15) : SpendWiseColors.surfaceBorder.opacity(0.3),
+                    lineWidth: isIncome ? 1 : 0.5
+                )
         )
         .padding(.vertical, 2)
     }
@@ -1002,15 +1043,12 @@ public struct NativeExpensesView: View {
             onAddExpense?()
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 24, weight: .semibold))
+                .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .background(SpendWiseColors.accentBlue)
-                .clipShape(Circle())
-                .shadow(color: SpendWiseColors.accentBlue.opacity(0.4), radius: 12, x: 0, y: 4)
+                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
         }
         .buttonStyle(.plain)
-        .contentShape(Circle().inset(by: -20))
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)
     }

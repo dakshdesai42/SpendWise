@@ -7,6 +7,7 @@ public struct ExpenseDraft: Equatable, Sendable {
     public var category: String
     public var categoryId: String?
     public var note: String
+    public var merchant: String
     public var date: Date
     public var currency: String
     public var type: EntryType
@@ -22,6 +23,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         category: String,
         categoryId: String? = nil,
         note: String,
+        merchant: String = "",
         date: Date,
         currency: String,
         type: EntryType = .expense,
@@ -36,6 +38,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         self.category = category
         self.categoryId = categoryId
         self.note = note
+        self.merchant = merchant
         self.date = date
         self.currency = currency
         self.type = type
@@ -53,6 +56,7 @@ public struct ExpensePatch: Equatable, Sendable {
     public var category: String?
     public var categoryId: String?
     public var note: String?
+    public var merchant: String?
     public var date: Date?
     public var currency: String?
     public var type: EntryType?
@@ -67,6 +71,7 @@ public struct ExpensePatch: Equatable, Sendable {
         category: String? = nil,
         categoryId: String? = nil,
         note: String? = nil,
+        merchant: String? = nil,
         date: Date? = nil,
         currency: String? = nil,
         type: EntryType? = nil,
@@ -80,6 +85,7 @@ public struct ExpensePatch: Equatable, Sendable {
         self.category = category
         self.categoryId = categoryId
         self.note = note
+        self.merchant = merchant
         self.date = date
         self.currency = currency
         self.type = type

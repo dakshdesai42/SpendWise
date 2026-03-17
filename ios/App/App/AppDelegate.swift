@@ -522,17 +522,7 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
     }
 
     private func setupNativeTabSwipeGestures() {
-        guard let webView = bridge?.webView else { return }
-        let leftSwipe = UISwipeGestureRecognizer(target: self, action: #selector(handleNativeTabSwipe(_:)))
-        leftSwipe.direction = .left
-        leftSwipe.cancelsTouchesInView = false
-
-        let rightSwipe = UISwipeGestureRecognizer(target: self, action: #selector(handleNativeTabSwipe(_:)))
-        rightSwipe.direction = .right
-        rightSwipe.cancelsTouchesInView = false
-
-        webView.addGestureRecognizer(leftSwipe)
-        webView.addGestureRecognizer(rightSwipe)
+        // Tab swipe gestures removed — standard iOS tab app behavior only.
     }
 
     private func makeTabButton(for item: SpendWiseTabItem) -> UIButton {
@@ -597,24 +587,7 @@ class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHan
     }
 
     @objc private func handleNativeTabSwipe(_ gesture: UISwipeGestureRecognizer) {
-        guard !isTabBarHiddenForModal else { return }
-        let tabOrder: [SpendWiseTabItem] = [.dashboard, .expenses, .budgets, .settings]
-        guard let index = tabOrder.firstIndex(of: selectedTab) else { return }
-
-        let nextIndex: Int
-        switch gesture.direction {
-        case .left:
-            nextIndex = index + 1
-        case .right:
-            nextIndex = index - 1
-        default:
-            return
-        }
-
-        guard nextIndex >= 0 && nextIndex < tabOrder.count else { return }
-        let nextTab = tabOrder[nextIndex]
-        updateSelectedTab(nextTab)
-        sendNavigationEventToWeb(path: nextTab.rawValue)
+        // No-op — tab swipe removed for standard iOS tab app behavior.
     }
 
     private func handleRouteMessage(_ body: Any) {
@@ -1665,12 +1638,12 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var expensesViewModel: ExpensesFeatureViewModel
     @State private var budgetViewModel: BudgetViewModel
     @State private var goalsViewModel: SavingsGoalViewModel
+    @State private var recurringCenterViewModel: RecurringCenterViewModel
     @State private var categoryViewModel: CategoryViewModel?
-    @State private var showAddExpenseSheet = false
-    @State private var showAddIncomeSheet = false
+    @State private var showEntryComposer = false
+    @State private var composerEntryType: EntryType = .expense
     @State private var editingExpense: Expense?
-    @State private var showEditExpenseSheet = false
-    @State private var planSegment: NativePlanView.Segment = .budget
+    @State private var planSegment: NativePlanView.Segment = .bills
     @State private var showCategoriesSheet = false
     @State private var toastManager = ToastManager()
     @State private var budgetAlertPreferences = BudgetAlertPreferencesStore()
@@ -1764,6 +1737,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             expensesService: expensesService
         ))
         _goalsViewModel = State(initialValue: SavingsGoalViewModel(goalsService: goalsService))
+        _recurringCenterViewModel = State(initialValue: RecurringCenterViewModel(recurringService: recurringService))
         if let catService = categoryService {
             _categoryViewModel = State(initialValue: CategoryViewModel(categoryService: catService))
         }
@@ -1835,74 +1809,71 @@ private struct SpendWiseNativePrototypeHostView: View {
             guard let destination = note.userInfo?["destination"] as? String else { return }
             handlePushNavigation(destination)
         }
-        .sheet(isPresented: $showAddExpenseSheet) {
+        .sheet(isPresented: $showEntryComposer) {
             if let userId = activeUserId {
-                AddExpenseSheet(
-                    currencyCode: activeProfile?.currency ?? "USD",
-                    categories: categoryViewModel?.activeExpenseCategories,
-                    existingExpenses: expensesViewModel.expenses
-                ) { draft in
-                    let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
-                    if success {
-                        toastManager.show("Expense added", style: .success)
-                        await refreshLoadedData()
+                let isEditing = editingExpense != nil
+                let type = editingExpense?.type ?? composerEntryType
+                let cats = type == .income
+                    ? categoryViewModel?.activeIncomeCategories
+                    : categoryViewModel?.activeExpenseCategories
+
+                EntryComposerSheet(
+                    entryType: type,
+                    mode: isEditing ? .full : .quick,
+                    currencyCode: editingExpense?.currency ?? activeProfile?.currency ?? "USD",
+                    editingExpense: editingExpense,
+                    categories: cats,
+                    existingExpenses: expensesViewModel.expenses,
+                    categoryViewModel: categoryViewModel,
+                    userId: userId,
+                    onSubmit: { draft in
+                        if let expense = editingExpense {
+                            let success = await expensesViewModel.updateExpense(
+                                userId: userId,
+                                expenseId: expense.id,
+                                patch: ExpensePatch(
+                                    amount: draft.amount,
+                                    amountHome: draft.amountHome,
+                                    exchangeRate: draft.exchangeRate,
+                                    category: draft.category,
+                                    categoryId: draft.categoryId,
+                                    note: draft.note,
+                                    merchant: draft.merchant.isEmpty ? nil : draft.merchant,
+                                    date: draft.date,
+                                    currency: draft.currency,
+                                    type: draft.type
+                                )
+                            )
+                            if success {
+                                toastManager.show("Entry updated", style: .success)
+                                await refreshLoadedData()
+                            }
+                            return success
+                        } else {
+                            let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                            if success {
+                                let label = type == .income ? "Income" : "Expense"
+                                toastManager.show("\(label) added", style: .success)
+                                await refreshLoadedData()
+                            }
+                            return success
+                        }
+                    },
+                    onSaveAndAddAnother: isEditing ? nil : { draft in
+                        let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                        if success {
+                            let label = type == .income ? "Income" : "Expense"
+                            toastManager.show("\(label) added", style: .success)
+                            await refreshLoadedData()
+                        }
+                        return success
                     }
-                    return success
-                }
+                )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-            }
-        }
-        .sheet(isPresented: $showAddIncomeSheet) {
-            if let userId = activeUserId {
-                AddIncomeSheet(
-                    currencyCode: activeProfile?.currency ?? "USD",
-                    categories: categoryViewModel?.activeIncomeCategories,
-                    existingExpenses: expensesViewModel.expenses
-                ) { draft in
-                    let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
-                    if success {
-                        toastManager.show("Income added", style: .success)
-                        await refreshLoadedData()
-                    }
-                    return success
+                .onDisappear {
+                    editingExpense = nil
                 }
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-            }
-        }
-        .sheet(isPresented: $showEditExpenseSheet) {
-            if let userId = activeUserId, let expense = editingExpense {
-                AddExpenseSheet(
-                    currencyCode: expense.currency,
-                    editingExpense: expense,
-                    categories: expense.type == .income
-                        ? categoryViewModel?.activeIncomeCategories
-                        : categoryViewModel?.activeExpenseCategories
-                ) { draft in
-                    let success = await expensesViewModel.updateExpense(
-                        userId: userId,
-                        expenseId: expense.id,
-                        patch: ExpensePatch(
-                            amount: draft.amount,
-                            amountHome: draft.amountHome,
-                            exchangeRate: draft.exchangeRate,
-                            category: draft.category,
-                            categoryId: draft.categoryId,
-                            note: draft.note,
-                            date: draft.date,
-                            currency: draft.currency,
-                            type: draft.type
-                        )
-                    )
-                    if success {
-                        toastManager.show("Entry updated", style: .success)
-                        await refreshLoadedData()
-                    }
-                    return success
-                }
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
             }
         }
     }
@@ -1928,11 +1899,9 @@ private struct SpendWiseNativePrototypeHostView: View {
                     userId: activeUserId ?? "",
                     month: monthKey,
                     onAddExpense: { type in
-                        if type == .income {
-                            showAddIncomeSheet = true
-                        } else {
-                            showAddExpenseSheet = true
-                        }
+                        editingExpense = nil
+                        composerEntryType = type
+                        showEntryComposer = true
                     },
                     onProfileTap: {
                         withAnimation { selectedTab = 3 }
@@ -1940,10 +1909,17 @@ private struct SpendWiseNativePrototypeHostView: View {
                     onGoalsTap: {
                         planSegment = .goals
                         withAnimation { selectedTab = 2 }
+                    },
+                    onBillsTap: {
+                        planSegment = .bills
+                        withAnimation { selectedTab = 2 }
                     }
                 )
                 .onAppear {
                     dashboardViewModel.onBillActionCompleted = {
+                        await syncBillReminders()
+                    }
+                    recurringCenterViewModel.onBillActionCompleted = {
                         await syncBillReminders()
                     }
                 }
@@ -1957,16 +1933,18 @@ private struct SpendWiseNativePrototypeHostView: View {
                     userId: activeUserId ?? "",
                     currencyCode: activeProfile?.currency ?? "USD",
                     onAddExpense: {
-                        showAddExpenseSheet = true
+                        editingExpense = nil
+                        composerEntryType = .expense
+                        showEntryComposer = true
                     },
                     onEditExpense: { expense in
                         editingExpense = expense
-                        showEditExpenseSheet = true
+                        showEntryComposer = true
                     },
                     toastManager: toastManager
                 )
                 .tabItem {
-                    Label("Ledger", systemImage: "book.fill")
+                    Label("Activity", systemImage: "list.bullet.rectangle.fill")
                 }
                 .tag(1)
 
@@ -1985,6 +1963,13 @@ private struct SpendWiseNativePrototypeHostView: View {
                         viewModel: goalsViewModel,
                         userId: activeUserId ?? "",
                         currencyCode: activeProfile?.currency ?? "USD"
+                    )
+                } bills: {
+                    NativeBillsView(
+                        viewModel: recurringCenterViewModel,
+                        userId: activeUserId ?? "",
+                        currencyCode: activeProfile?.currency ?? "USD",
+                        categories: categoryViewModel?.categories ?? []
                     )
                 }
                 .tabItem {
@@ -2118,19 +2103,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                 UITabBar.appearance().standardAppearance = appearance
                 UITabBar.appearance().scrollEdgeAppearance = appearance
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 50)
-                    .onEnded { value in
-                        let horizontal = value.translation.width
-                        let vertical = value.translation.height
-                        guard abs(horizontal) > abs(vertical) else { return }
-                        if horizontal < 0, selectedTab < 3 {
-                            withAnimation(.easeInOut(duration: 0.25)) { selectedTab += 1 }
-                        } else if horizontal > 0, selectedTab > 0 {
-                            withAnimation(.easeInOut(duration: 0.25)) { selectedTab -= 1 }
-                        }
-                    }
-            )
+            // Tab swipe gesture removed — standard iOS tab app behavior
 
         case .error(let message):
             errorView(message)
@@ -2553,7 +2526,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         switch destination {
         case "home":
             selectedTab = 0
-        case "ledger":
+        case "ledger", "activity":
             selectedTab = 1
         case "plan":
             selectedTab = 2
@@ -2563,11 +2536,16 @@ private struct SpendWiseNativePrototypeHostView: View {
         case "goals":
             planSegment = .goals
             selectedTab = 2
+        case "bills":
+            planSegment = .bills
+            selectedTab = 2
         case "settings":
             selectedTab = 3
         case "add_expense":
             selectedTab = 1
-            showAddExpenseSheet = true
+            editingExpense = nil
+            composerEntryType = .expense
+            showEntryComposer = true
         default:
             break
         }
@@ -2859,6 +2837,42 @@ private actor NativePrototypeDataStore {
 
     func recurringRules(userId: String) -> [RecurringRule] {
         recurringRulesByUser[userId, default: []]
+    }
+
+    func addRecurringRule(userId: String, rule: RecurringRule) {
+        var rules = recurringRulesByUser[userId, default: []]
+        rules.insert(rule, at: 0)
+        recurringRulesByUser[userId] = rules
+    }
+
+    func updateRecurringRule(userId: String, rule: RecurringRule) {
+        var rules = recurringRulesByUser[userId, default: []]
+        if let idx = rules.firstIndex(where: { $0.id == rule.id }) {
+            rules[idx] = rule
+        }
+        recurringRulesByUser[userId] = rules
+    }
+
+    func setRecurringRuleActive(userId: String, ruleId: String, isActive: Bool) {
+        var rules = recurringRulesByUser[userId, default: []]
+        if let idx = rules.firstIndex(where: { $0.id == ruleId }) {
+            var rule = rules[idx]
+            rule = RecurringRule(
+                id: rule.id,
+                userId: rule.userId,
+                note: rule.note,
+                amount: rule.amount,
+                category: rule.category,
+                categoryId: rule.categoryId,
+                currency: rule.currency,
+                frequency: rule.frequency,
+                startDate: rule.startDate,
+                isActive: isActive,
+                createdAt: rule.createdAt
+            )
+            rules[idx] = rule
+        }
+        recurringRulesByUser[userId] = rules
     }
 
     func deleteRecurringRule(userId: String, ruleId: String) {
@@ -3215,6 +3229,18 @@ private final class NativePrototypeRecurringService: RecurringService, Recurring
             month: month,
             occurrenceKey: occurrenceKey
         )
+    }
+
+    func createRecurringRule(userId: String, rule: RecurringRule) async throws {
+        await store.addRecurringRule(userId: userId, rule: rule)
+    }
+
+    func updateRecurringRule(userId: String, rule: RecurringRule) async throws {
+        await store.updateRecurringRule(userId: userId, rule: rule)
+    }
+
+    func setRecurringRuleActive(userId: String, ruleId: String, isActive: Bool) async throws {
+        await store.setRecurringRuleActive(userId: userId, ruleId: ruleId, isActive: isActive)
     }
 
     func deleteRecurringRule(userId: String, ruleId: String) async throws {

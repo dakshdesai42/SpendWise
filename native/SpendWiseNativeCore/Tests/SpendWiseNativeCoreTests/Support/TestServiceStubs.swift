@@ -105,6 +105,9 @@ struct RecurringServiceStub: RecurringService {
     var markOccurrencePaidHandler: (String, UpcomingBill) async throws -> Void = { _, _ in }
     var skipOccurrenceHandler: (String, String, Date) async throws -> Void = { _, _, _ in }
     var deleteRecurringRuleHandler: (String, String) async throws -> Void = { _, _ in }
+    var createRecurringRuleHandler: (String, RecurringRule) async throws -> Void = { _, _ in }
+    var updateRecurringRuleHandler: (String, RecurringRule) async throws -> Void = { _, _ in }
+    var setRecurringRuleActiveHandler: (String, String, Bool) async throws -> Void = { _, _, _ in }
 
     func recurringRules(userId: String) async throws -> [RecurringRule] {
         try await recurringRulesHandler(userId)
@@ -125,6 +128,18 @@ struct RecurringServiceStub: RecurringService {
     func deleteRecurringRule(userId: String, ruleId: String) async throws {
         try await deleteRecurringRuleHandler(userId, ruleId)
     }
+
+    func createRecurringRule(userId: String, rule: RecurringRule) async throws {
+        try await createRecurringRuleHandler(userId, rule)
+    }
+
+    func updateRecurringRule(userId: String, rule: RecurringRule) async throws {
+        try await updateRecurringRuleHandler(userId, rule)
+    }
+
+    func setRecurringRuleActive(userId: String, ruleId: String, isActive: Bool) async throws {
+        try await setRecurringRuleActiveHandler(userId, ruleId, isActive)
+    }
 }
 
 struct RecurringServiceWithSkipsStub: RecurringService, RecurringSkipService {
@@ -133,6 +148,9 @@ struct RecurringServiceWithSkipsStub: RecurringService, RecurringSkipService {
     var markOccurrencePaidHandler: (String, UpcomingBill) async throws -> Void = { _, _ in }
     var skipOccurrenceHandler: (String, String, Date) async throws -> Void = { _, _, _ in }
     var deleteRecurringRuleHandler: (String, String) async throws -> Void = { _, _ in }
+    var createRecurringRuleHandler: (String, RecurringRule) async throws -> Void = { _, _ in }
+    var updateRecurringRuleHandler: (String, RecurringRule) async throws -> Void = { _, _ in }
+    var setRecurringRuleActiveHandler: (String, String, Bool) async throws -> Void = { _, _, _ in }
     var skippedKeysHandler: (String, Date, Int) async throws -> Set<String> = { _, _, _ in [] }
 
     func recurringRules(userId: String) async throws -> [RecurringRule] {
@@ -153,6 +171,18 @@ struct RecurringServiceWithSkipsStub: RecurringService, RecurringSkipService {
 
     func deleteRecurringRule(userId: String, ruleId: String) async throws {
         try await deleteRecurringRuleHandler(userId, ruleId)
+    }
+
+    func createRecurringRule(userId: String, rule: RecurringRule) async throws {
+        try await createRecurringRuleHandler(userId, rule)
+    }
+
+    func updateRecurringRule(userId: String, rule: RecurringRule) async throws {
+        try await updateRecurringRuleHandler(userId, rule)
+    }
+
+    func setRecurringRuleActive(userId: String, ruleId: String, isActive: Bool) async throws {
+        try await setRecurringRuleActiveHandler(userId, ruleId, isActive)
     }
 
     func skippedOccurrenceKeys(userId: String, from startDate: Date, daysAhead: Int) async throws -> Set<String> {

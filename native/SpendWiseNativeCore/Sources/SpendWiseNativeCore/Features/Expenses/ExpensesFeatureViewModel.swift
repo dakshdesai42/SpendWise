@@ -218,10 +218,12 @@ public final class ExpensesFeatureViewModel {
 
         let id = UUID().uuidString
         let normalizedDate = calendar.startOfDay(for: draft.date)
+        let trimmedMerchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         let expense = Expense(
             id: id,
             userId: userId,
             note: draft.note.trimmingCharacters(in: .whitespacesAndNewlines),
+            merchant: trimmedMerchant.isEmpty ? nil : trimmedMerchant,
             category: draft.category.trimmingCharacters(in: .whitespacesAndNewlines),
             categoryId: draft.categoryId,
             amount: draft.amount,
@@ -281,6 +283,7 @@ public final class ExpensesFeatureViewModel {
             id: existing.id,
             userId: existing.userId,
             note: patch.note ?? existing.note,
+            merchant: patch.merchant ?? existing.merchant,
             category: patch.category ?? existing.category,
             categoryId: patch.categoryId ?? existing.categoryId,
             amount: patch.amount ?? existing.amount,
@@ -430,6 +433,7 @@ public final class ExpensesFeatureViewModel {
             id: expense.id,
             userId: expense.userId,
             note: expense.note,
+            merchant: expense.merchant,
             category: expense.category,
             categoryId: expense.categoryId,
             amount: expense.amount,

@@ -6,8 +6,7 @@ public struct NativeGoalsView: View {
     private let userId: String
     private let currencyCode: String
     @State private var showAddSheet = false
-    @State private var addSavingsGoalId: String?
-    @State private var addSavingsAmount = ""
+    @State private var contributionGoal: SavingsGoal?
     @State private var deleteConfirmGoalId: String?
     @State private var editingGoal: SavingsGoal?
 
@@ -58,29 +57,16 @@ public struct NativeGoalsView: View {
                 await viewModel.updateGoal(goalId: goal.id, name: name, targetAmount: amount, deadline: deadline, icon: icon)
             }
         }
-        .alert("Add Savings", isPresented: .init(
-            get: { addSavingsGoalId != nil },
-            set: { if !$0 { addSavingsGoalId = nil; addSavingsAmount = "" } }
-        )) {
-            TextField("Amount", text: $addSavingsAmount)
-            Button("Add") {
-                if let goalId = addSavingsGoalId,
-                   let amount = Decimal(string: addSavingsAmount.replacingOccurrences(of: ",", with: "")),
-                   amount > 0 {
-                    Task { _ = await viewModel.addSavings(userId: userId, goalId: goalId, amount: amount) }
+        .sheet(item: $contributionGoal) { goal in
+            GoalContributionSheet(
+                goal: goal,
+                currencyCode: currencyCode,
+                onAdd: { amount in
+                    await viewModel.addSavings(userId: userId, goalId: goal.id, amount: amount)
                 }
-                addSavingsGoalId = nil
-                addSavingsAmount = ""
-            }
-            Button("Cancel", role: .cancel) {
-                addSavingsGoalId = nil
-                addSavingsAmount = ""
-            }
-        } message: {
-            if let goalId = addSavingsGoalId,
-               let goal = viewModel.goals.first(where: { $0.id == goalId }) {
-                Text("How much did you save toward \(goal.name)?")
-            }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.hidden)
         }
         .confirmationDialog("Delete Goal?", isPresented: .init(
             get: { deleteConfirmGoalId != nil },
@@ -195,7 +181,7 @@ public struct NativeGoalsView: View {
                     if !goal.isCompleted {
                         Button {
                             HapticFeedback.medium()
-                            addSavingsGoalId = goal.id
+                            contributionGoal = goal
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus.circle.fill")
@@ -278,7 +264,7 @@ public struct NativeGoalsView: View {
         }
         .buttonStyle(.plain)
         .padding(.trailing, SpendWiseSpacing.xl)
-        .padding(.bottom, SpendWiseSpacing.xxxl)
+        .padding(.bottom, SpendWiseSpacing.xxl)
     }
 }
 #endif

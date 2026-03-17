@@ -21,6 +21,7 @@ public struct NativeDashboardView: View {
     private let onAddExpense: ((EntryType) -> Void)?
     private let onProfileTap: (() -> Void)?
     private let onGoalsTap: (() -> Void)?
+    private let onBillsTap: (() -> Void)?
 
     @State private var showAddMenu = false
     @State private var displayMonth: String
@@ -35,7 +36,8 @@ public struct NativeDashboardView: View {
         month: String = "",
         onAddExpense: ((EntryType) -> Void)? = nil,
         onProfileTap: (() -> Void)? = nil,
-        onGoalsTap: (() -> Void)? = nil
+        onGoalsTap: (() -> Void)? = nil,
+        onBillsTap: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.profile = profile
@@ -45,6 +47,7 @@ public struct NativeDashboardView: View {
         self.onAddExpense = onAddExpense
         self.onProfileTap = onProfileTap
         self.onGoalsTap = onGoalsTap
+        self.onBillsTap = onBillsTap
         self._displayMonth = State(initialValue: month.isEmpty ? MonthKeyFormatter.monthKey(for: Date()) : month)
     }
 
@@ -56,24 +59,22 @@ public struct NativeDashboardView: View {
                         .padding(.bottom, SpendWiseSpacing.xxxl)
 
                     VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
+                        priorityCard
                         if let budget = viewModel.monthlyBudget {
                             budgetProgressCard(budget: budget)
                         }
+                        if !viewModel.upcomingBills.isEmpty {
+                            upcomingBillsSection
+                        }
+                        goalsSection
                         if let recap = viewModel.monthlyRecap {
                             monthlyRecapSection(recap)
                         }
-                        if !viewModel.monthlyTrends.isEmpty {
-                            monthlyTrendsSection
-                        }
-                        if !viewModel.categoryBreakdown.isEmpty {
-                            categoryBreakdownSection
+                        if !viewModel.monthlyTrends.isEmpty || !viewModel.categoryBreakdown.isEmpty {
+                            analysisSection
                         }
                         if !viewModel.monthOverMonthInsights.isEmpty {
                             insightsSection
-                        }
-                        goalsSection
-                        if !viewModel.upcomingBills.isEmpty {
-                            upcomingBillsSection
                         }
                         Spacer(minLength: 100)
                     }
@@ -90,7 +91,7 @@ public struct NativeDashboardView: View {
             // Floating Add Button
             addFAB
                 .padding(.trailing, SpendWiseSpacing.xl)
-                .padding(.bottom, SpendWiseSpacing.lg)
+                .padding(.bottom, SpendWiseSpacing.xxl)
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
     }
@@ -198,12 +199,10 @@ public struct NativeDashboardView: View {
             showAddMenu = true
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 24, weight: .semibold))
+                .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .background(SpendWiseColors.accentBlue)
-                .clipShape(Circle())
-                .shadow(color: SpendWiseColors.accentBlue.opacity(0.4), radius: 12, x: 0, y: 4)
+                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
         }
         .buttonStyle(.plain)
         .confirmationDialog("Add new entry", isPresented: $showAddMenu, titleVisibility: .hidden) {
@@ -348,6 +347,70 @@ public struct NativeDashboardView: View {
         Task {
             try? await viewModel.load(userId: userId, month: newMonth, currencyCode: profile?.currency ?? "USD")
         }
+    }
+
+    // MARK: - Priority Card
+
+    @ViewBuilder
+    private var priorityCard: some View {
+        let currencyCode = profile?.currency ?? "USD"
+
+        if let budget = viewModel.monthlyBudget, viewModel.budgetProgress >= 1.0 {
+            // Over budget — urgent
+            let over = viewModel.budgetSpent - budget
+            priorityBanner(
+                icon: "exclamationmark.triangle.fill",
+                tint: SpendWiseColors.accentRed,
+                headline: "Over budget by \(CurrencyFormatter.format(over, currencyCode: currencyCode))",
+                subline: "Review your spending to get back on track."
+            )
+        } else if let budget = viewModel.monthlyBudget, viewModel.budgetProgress >= 0.85 {
+            // Approaching budget limit
+            let remaining = budget - viewModel.budgetSpent
+            priorityBanner(
+                icon: "gauge.open.with.lines.needle.67percent.and.arrowtriangle",
+                tint: SpendWiseColors.accentOrange,
+                headline: "\(CurrencyFormatter.format(remaining, currencyCode: currencyCode)) left in budget",
+                subline: "\(Int(viewModel.budgetProgress * 100))% used — tread carefully."
+            )
+        } else if let nextBill = viewModel.upcomingBills.first,
+                  (Calendar.current.dateComponents([.day], from: Date(), to: nextBill.dueDate).day ?? 99) <= 2 {
+            // Bill due very soon
+            priorityBanner(
+                icon: "clock.badge.exclamationmark.fill",
+                tint: SpendWiseColors.accentOrange,
+                headline: "\(nextBill.cleanedMerchantName) due \(nextBill.dueDate < Date() ? "today" : "tomorrow")",
+                subline: "\(CurrencyFormatter.format(nextBill.amount, currencyCode: nextBill.currency)) — mark paid or skip."
+            )
+        }
+        // else: nothing urgent → card doesn't appear
+    }
+
+    private func priorityBanner(icon: String, tint: Color, headline: String, subline: String) -> some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(tint)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .lineLimit(2)
+                Text(subline)
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(SpendWiseSpacing.lg)
+        .background(tint.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous)
+                .strokeBorder(tint.opacity(0.2), lineWidth: 1)
+        )
     }
 
     // MARK: - Budget Progress
@@ -660,6 +723,21 @@ public struct NativeDashboardView: View {
         }
     }
 
+    // MARK: - Analysis (Trends + Category Breakdown)
+
+    private var analysisSection: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            sectionHeader("Analysis")
+
+            if !viewModel.monthlyTrends.isEmpty {
+                monthlyTrendsSection
+            }
+            if !viewModel.categoryBreakdown.isEmpty {
+                categoryBreakdownSection
+            }
+        }
+    }
+
     // MARK: - Savings Goals
 
     private var goalsSection: some View {
@@ -797,6 +875,17 @@ public struct NativeDashboardView: View {
                 Text(CurrencyFormatter.format(viewModel.upcomingBillsTotal, currencyCode: profile?.currency ?? "USD"))
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textSecondary)
+                if onBillsTap != nil {
+                    Button {
+                        HapticFeedback.light()
+                        onBillsTap?()
+                    } label: {
+                        Text("See All")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.accentBlue)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
