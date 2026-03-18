@@ -142,6 +142,123 @@ struct ExpensesFeatureViewModelTests {
     }
 
     @Test
+    func optimisticExpenseMutationsApplyBeforeBackendCompletes() async {
+        let expensesService = BlockingExpensesService(monthData: ["2026-03": []])
+        let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
+
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: expensesService,
+            recurringService: recurringService,
+            upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
+            calendar: calendar
+        )
+
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
+
+        let addTask = Task {
+            await viewModel.addExpense(
+                userId: "u1",
+                draft: ExpenseDraft(
+                    amount: Decimal(string: "12.50")!,
+                    category: "food",
+                    note: "Lunch",
+                    date: makeDate(2026, 3, 11),
+                    currency: "USD",
+                    type: .expense
+                )
+            )
+        }
+
+        await expensesService.waitForAdd()
+        #expect(viewModel.filteredExpenses.count == 1)
+        #expect(viewModel.summary.totalSpent == Decimal(string: "12.50")!)
+
+        #expect(await addTask.value)
+
+        guard let addedExpense = viewModel.filteredExpenses.first else {
+            Issue.record("Expected the optimistic add to remain after backend success.")
+            return
+        }
+
+        let updateTask = Task {
+            await viewModel.updateExpense(
+                userId: "u1",
+                expenseId: addedExpense.id,
+                patch: ExpensePatch(
+                    amount: Decimal(string: "15.00")!,
+                    note: "Lunch + tip"
+                )
+            )
+        }
+
+        await expensesService.waitForUpdate()
+        #expect(viewModel.filteredExpenses.first?.note == "Lunch + tip")
+        #expect(viewModel.summary.totalSpent == Decimal(string: "15.00")!)
+
+        #expect(await updateTask.value)
+
+        let deleteTask = Task {
+            await viewModel.deleteExpense(userId: "u1", expenseId: addedExpense.id)
+        }
+
+        await expensesService.waitForDelete()
+        #expect(viewModel.filteredExpenses.isEmpty)
+        #expect(viewModel.summary.transactionCount == 0)
+
+        #expect(await deleteTask.value)
+    }
+
+    @Test
+    func nonOfflineFailureRollsBackOptimisticMutation() async {
+        let error = TestFailureError()
+        let expensesService = ThrowingExpensesService(
+            monthData: [
+                "2026-03": [
+                    Expense(
+                        id: "e1",
+                        userId: "u1",
+                        note: "Rent",
+                        category: "housing",
+                        amount: Decimal(string: "950")!,
+                        currency: "USD",
+                        date: makeDate(2026, 3, 2),
+                        month: "2026-03",
+                        type: .expense
+                    )
+                ]
+            ],
+            error: error
+        )
+        let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
+
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: expensesService,
+            recurringService: recurringService,
+            upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
+            calendar: calendar
+        )
+
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
+        #expect(viewModel.filteredExpenses.count == 1)
+
+        let failedUpdate = await viewModel.updateExpense(
+            userId: "u1",
+            expenseId: "e1",
+            patch: ExpensePatch(
+                amount: Decimal(string: "975")!,
+                note: "Updated rent"
+            )
+        )
+
+        #expect(!failedUpdate)
+        #expect(viewModel.filteredExpenses.count == 1)
+        #expect(viewModel.filteredExpenses.first?.note == "Rent")
+        #expect(viewModel.summary.totalSpent == Decimal(string: "950")!)
+    }
+
+    @Test
     func searchAndAmountFiltersUseMerchantCleanup() async {
         let expensesService = InMemoryExpensesService(
             monthData: [
@@ -365,6 +482,128 @@ private final class FlakyExpensesService: ExpensesService {
             throw URLError(.notConnectedToInternet)
         }
         await store.delete(id: expenseId, month: month)
+    }
+}
+
+private final class BlockingExpensesService: ExpensesService {
+    private let store: ExpensesStore
+    private let blocker = OperationBlocker()
+
+    init(monthData: [String: [Expense]]) {
+        self.store = ExpensesStore(monthData: monthData)
+    }
+
+    func waitForAdd() async {
+        await blocker.waitForStart(.add)
+    }
+
+    func waitForUpdate() async {
+        await blocker.waitForStart(.update)
+    }
+
+    func waitForDelete() async {
+        await blocker.waitForStart(.delete)
+    }
+
+    func expenses(userId: String, month: String) async throws -> [Expense] {
+        await store.load(month: month).filter { $0.userId == userId }
+    }
+
+    func addExpense(_ expense: Expense) async throws {
+        await blocker.block(.add)
+        await store.add(expense)
+    }
+
+    func updateExpense(_ expense: Expense) async throws {
+        await blocker.block(.update)
+        await store.update(expense)
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) async throws {
+        _ = userId
+        await blocker.block(.delete)
+        await store.delete(id: expenseId, month: month)
+    }
+}
+
+private final class ThrowingExpensesService: ExpensesService {
+    private let store: ExpensesStore
+    private let error: Error
+
+    init(monthData: [String: [Expense]], error: Error) {
+        self.store = ExpensesStore(monthData: monthData)
+        self.error = error
+    }
+
+    func expenses(userId: String, month: String) async throws -> [Expense] {
+        await store.load(month: month).filter { $0.userId == userId }
+    }
+
+    func addExpense(_ expense: Expense) async throws {
+        _ = expense
+        throw error
+    }
+
+    func updateExpense(_ expense: Expense) async throws {
+        _ = expense
+        throw error
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) async throws {
+        _ = userId
+        _ = expenseId
+        _ = month
+        throw error
+    }
+}
+
+private struct TestFailureError: Error, LocalizedError {
+    var errorDescription: String? { "Expected test failure" }
+}
+
+private actor OperationBlocker {
+    enum Operation {
+        case add
+        case update
+        case delete
+    }
+
+    private var started: Set<Operation> = []
+    private var releaseRequested: Set<Operation> = []
+    private var startWaiters: [Operation: [CheckedContinuation<Void, Never>]] = [:]
+    private var releaseWaiters: [Operation: [CheckedContinuation<Void, Never>]] = [:]
+
+    func block(_ operation: Operation) async {
+        started.insert(operation)
+        let startedContinuations = startWaiters.removeValue(forKey: operation) ?? []
+        for continuation in startedContinuations {
+            continuation.resume()
+        }
+
+        if releaseRequested.contains(operation) {
+            releaseRequested.remove(operation)
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            releaseWaiters[operation, default: []].append(continuation)
+        }
+    }
+
+    func waitForStart(_ operation: Operation) async {
+        if !started.contains(operation) {
+            await withCheckedContinuation { continuation in
+                startWaiters[operation, default: []].append(continuation)
+            }
+        }
+
+        if var continuations = releaseWaiters[operation], !continuations.isEmpty {
+            let continuation = continuations.removeFirst()
+            releaseWaiters[operation] = continuations
+            continuation.resume()
+        } else {
+            releaseRequested.insert(operation)
+        }
     }
 }
 

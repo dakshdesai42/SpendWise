@@ -114,4 +114,47 @@ struct AppBootstrapperTests {
 
         #expect(bootstrapper.snapshot == nil)
     }
+
+    @Test
+    func nonCoreStartupFailuresStillReachReady() async {
+        let state = AppStateStore()
+        let profile = UserProfile(
+            id: "u1",
+            displayName: "Daksh",
+            email: "daksh@example.com",
+            currency: "USD"
+        )
+
+        let bootstrapper = AppBootstrapper(
+            stateStore: state,
+            authService: AuthServiceStub(
+                currentUserIdHandler: { "u1" },
+                loadProfileHandler: { _ in profile }
+            ),
+            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
+            recurringService: RecurringServiceStub(
+                recurringRulesHandler: { _ in
+                    throw StubError.forced
+                },
+                autoPostHandler: { _, _ in
+                    throw StubError.forced
+                }
+            ),
+            budgetService: BudgetServiceStub(budgetHandler: { _, _ in
+                throw StubError.forced
+            }),
+            goalsService: GoalsServiceStub(goalsHandler: { _ in
+                throw StubError.forced
+            })
+        )
+
+        await bootstrapper.bootstrap(month: "2026-03")
+
+        #expect(state.phase == .ready)
+        #expect(bootstrapper.snapshot?.userId == "u1")
+        #expect(bootstrapper.snapshot?.expensesCount == 0)
+        #expect(bootstrapper.snapshot?.recurringCount == 0)
+        #expect(bootstrapper.snapshot?.activeGoalsCount == 0)
+        #expect(bootstrapper.snapshot?.monthlyBudget == nil)
+    }
 }

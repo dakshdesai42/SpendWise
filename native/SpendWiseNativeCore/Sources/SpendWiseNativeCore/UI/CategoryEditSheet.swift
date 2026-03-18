@@ -23,9 +23,8 @@ public struct CategoryEditSheet: View {
     ]
 
     private static let colorOptions = [
-        "#0A84FF", "#32D74B", "#FF9F0A", "#FF453A",
-        "#BF5AF2", "#64D2FF", "#FF375F", "#8E8E93",
-        "#FFD60A", "#30B0C7", "#AC8E68", "#5E5CE6"
+        "#0A84FF", "#64D2FF", "#32D74B", "#FF9F0A",
+        "#FF375F", "#FF453A", "#FFD60A", "#8E8E93"
     ]
 
     public init(

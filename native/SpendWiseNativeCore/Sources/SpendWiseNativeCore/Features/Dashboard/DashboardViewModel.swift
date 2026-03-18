@@ -34,6 +34,14 @@ public final class DashboardViewModel {
     public private(set) var monthOverMonthInsights: [MonthOverMonthInsight] = []
     public private(set) var activeGoals: [SavingsGoal] = []
     public private(set) var isProcessingBillAction = false
+    public private(set) var isLoading = false
+    public private(set) var errorMessage: String?
+
+    @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
+    @ObservationIgnored private var currentMonthExpenses: [Expense] = []
+    @ObservationIgnored private var previousMonthExpenses: [Expense] = []
+    @ObservationIgnored private var loadRequestID = 0
+    @ObservationIgnored private var lastSuccessfulMonth: String?
 
     /// User's category entities, set by the host so display layers can resolve
     /// category keys to current names/icons (handles renames of system categories).
@@ -98,6 +106,22 @@ public final class DashboardViewModel {
         self.goalsService = goalsService
         self.upcomingBillsCalculator = upcomingBillsCalculator
         self.referenceDateProvider = referenceDateProvider
+        expenseMutationObserver = NotificationCenter.default.addObserver(
+            forName: ExpenseMutationCenter.notificationName,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let event = ExpenseMutationCenter.event(from: notification) else { return }
+            Task { @MainActor [weak self] in
+                self?.handleExpenseMutation(event)
+            }
+        }
+    }
+
+    deinit {
+        if let expenseMutationObserver {
+            NotificationCenter.default.removeObserver(expenseMutationObserver)
+        }
     }
 
     public func load(
@@ -106,105 +130,143 @@ public final class DashboardViewModel {
         referenceDate: Date = Date(),
         currencyCode: String = "USD"
     ) async throws {
+        loadRequestID += 1
+        let requestID = loadRequestID
+        isLoading = true
+        errorMessage = nil
+        defer {
+            if requestID == loadRequestID {
+                isLoading = false
+            }
+        }
+
+        let didChangeMonth = lastSuccessfulMonth != nil && lastSuccessfulMonth != month
+        let previousTrends = monthlyTrends
+        let previousInsights = monthOverMonthInsights
+        let previousGoals = activeGoals
+        let previousPreviousMonthExpenses = previousMonthExpenses
+
         lastUserId = userId
         lastMonth = month
         lastCurrencyCode = currencyCode
 
-        try await recurringService.autoPost(userId: userId, month: month)
-        async let loadedExpenses = expensesService.expenses(userId: userId, month: month)
-        async let loadedRules = recurringService.recurringRules(userId: userId)
-        async let loadedSkippedKeys = loadSkippedOccurrenceKeys(
-            userId: userId,
-            from: referenceDate,
-            daysAhead: 30
-        )
-        async let loadedBudget = loadBudget(userId: userId, month: month)
-
-        let expenses = try await loadedExpenses
-        let recurringRules = try await loadedRules
-        let skippedKeys = try await loadedSkippedKeys
-        monthlyBudget = try await loadedBudget
-
-        let summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: currencyCode)
-        let budgetSummary = BudgetSpendingCalculator.summarize(expenses)
-        totalSpent = summary.totalSpent
-        budgetSpent = budgetSummary.totalSpent
-        totalIncome = summary.totalIncome
-        transactionCount = summary.transactionCount
-        budgetInsights = BudgetInsightsCalculator.calculate(
-            month: month,
-            budget: monthlyBudget,
-            spent: budgetSummary.totalSpent,
-            referenceDate: referenceDateProvider(),
-            calendar: Calendar.current
-        )
-        monthlyRecap = MonthlyRecapCalculator.calculate(
-            month: month,
-            expenses: expenses,
-            monthlyBudget: monthlyBudget,
-            budgetSpent: budgetSummary.totalSpent,
-            homeCurrency: currencyCode
-        )
-
-        categoryBreakdown = summary.categoryTotals
-            .map { (category: $0.key, amount: $0.value) }
-            .sorted { $0.amount > $1.amount }
-
-        recentExpenses = Array(
-            expenses
-                .filter { $0.type == .expense }
-                .sorted { $0.date > $1.date }
-                .prefix(5)
-        )
-
-        upcomingBills = upcomingBillsCalculator.calculate(
-            rules: recurringRules,
-            from: referenceDate,
-            daysAhead: 30,
-            skippedOccurrenceKeys: skippedKeys
-        )
-        upcomingBillsTotal = upcomingBills.reduce(Decimal.zero) { partial, item in
-            partial + item.amount
-        }
-
-        // Load trends, month-over-month, and goals in parallel
-        let calendar = Calendar.current
-        let prevMonth = MonthKeyNavigator.previousMonth(from: month, calendar: calendar)
-        let capturedExpenses = expenses
-        let capturedGoalsService = goalsService
-
-        async let trendsTask: Void = loadTrends(userId: userId, currentMonth: month, homeCurrency: currencyCode)
-        async let momExpenses = {
-            guard let prevMonth else { return [Expense]() }
-            return (try? await expensesService.expenses(userId: userId, month: prevMonth)) ?? []
-        }()
-        async let goalsResult = {
-            guard let svc = capturedGoalsService else { return [SavingsGoal]() }
-            return (try? await svc.loadGoals(userId: userId))?.filter(\.isActive).sorted { $0.progress > $1.progress } ?? []
-        }()
-
-        _ = await trendsTask
-        let previousExpenses = await momExpenses
-        activeGoals = await goalsResult
-
-        if prevMonth != nil {
-            monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
-                currentExpenses: capturedExpenses,
-                previousExpenses: previousExpenses
+        do {
+            var didHaveSupplementaryFailure = false
+            do {
+                try await recurringService.autoPost(userId: userId, month: month)
+            } catch {
+                didHaveSupplementaryFailure = true
+            }
+            async let loadedExpenses = expensesService.expenses(userId: userId, month: month)
+            async let loadedRules = recurringService.recurringRules(userId: userId)
+            async let loadedSkippedKeys = loadSkippedOccurrenceKeys(
+                userId: userId,
+                from: referenceDate,
+                daysAhead: 30
             )
-        } else {
-            monthOverMonthInsights = []
-        }
+            async let loadedBudget = loadBudget(userId: userId, month: month)
 
-        // Write snapshot for home screen widget
-        WidgetDataWriter.writeSnapshot(
-            expenses: expenses,
-            monthlyBudget: monthlyBudget,
-            currencyCode: currencyCode
-        )
+            let expenses = try await loadedExpenses
+            let recurringRules = try await loadedRules
+            let skippedKeys = try await loadedSkippedKeys
+            let loadedMonthlyBudget = try await loadedBudget
+            guard requestID == loadRequestID else { return }
+            monthlyBudget = loadedMonthlyBudget
+            currentMonthExpenses = expenses
+
+            refreshCurrentMonthDerivedState(referenceDate: referenceDate, currencyCode: currencyCode)
+
+            upcomingBills = upcomingBillsCalculator.calculate(
+                rules: recurringRules,
+                from: referenceDate,
+                daysAhead: 30,
+                skippedOccurrenceKeys: skippedKeys
+            )
+            upcomingBillsTotal = upcomingBills.reduce(Decimal.zero) { partial, item in
+                partial + item.amount
+            }
+
+            // Load trends, month-over-month, and goals in parallel
+            let calendar = Calendar.current
+            let prevMonth = MonthKeyNavigator.previousMonth(from: month, calendar: calendar)
+            let capturedExpenses = expenses
+            let capturedGoalsService = goalsService
+
+            async let trendsResult = loadTrends(userId: userId, currentMonth: month, homeCurrency: currencyCode)
+            async let previousExpensesResult: Result<[Expense], Error> = {
+                guard let prevMonth else { return .success([]) }
+                do {
+                    return .success(try await expensesService.expenses(userId: userId, month: prevMonth))
+                } catch {
+                    return .failure(error)
+                }
+            }()
+            async let goalsResult: Result<[SavingsGoal], Error> = {
+                guard let svc = capturedGoalsService else { return .success([]) }
+                do {
+                    let goals = try await svc.loadGoals(userId: userId)
+                    return .success(goals.filter(\.isActive).sorted { $0.progress > $1.progress })
+                } catch {
+                    return .failure(error)
+                }
+            }()
+
+            let (trendPoints, trendsFailed) = await trendsResult
+            let previousMonthLoad = await previousExpensesResult
+            let loadedGoalsResult = await goalsResult
+            guard requestID == loadRequestID else { return }
+
+            monthlyTrends = trendsFailed ? (didChangeMonth ? [] : previousTrends) : trendPoints
+            didHaveSupplementaryFailure = didHaveSupplementaryFailure || trendsFailed
+
+            switch previousMonthLoad {
+            case .success(let previousExpenses):
+                if prevMonth != nil {
+                    previousMonthExpenses = previousExpenses
+                    monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
+                        currentExpenses: capturedExpenses,
+                        previousExpenses: previousExpenses
+                    )
+                } else {
+                    previousMonthExpenses = []
+                    monthOverMonthInsights = []
+                }
+            case .failure:
+                previousMonthExpenses = didChangeMonth ? [] : previousPreviousMonthExpenses
+                monthOverMonthInsights = didChangeMonth ? [] : previousInsights
+                didHaveSupplementaryFailure = true
+            }
+
+            switch loadedGoalsResult {
+            case .success(let goals):
+                activeGoals = goals
+            case .failure:
+                activeGoals = previousGoals
+                didHaveSupplementaryFailure = true
+            }
+
+            if didHaveSupplementaryFailure {
+                errorMessage = "Some dashboard sections couldn't refresh. Pull to retry."
+            }
+            lastSuccessfulMonth = month
+
+            // Write snapshot for home screen widget
+            WidgetDataWriter.writeSnapshot(
+                expenses: currentMonthExpenses,
+                monthlyBudget: monthlyBudget,
+                currencyCode: currencyCode
+            )
+        } catch {
+            guard requestID == loadRequestID else { return }
+            if didChangeMonth {
+                clearMonthScopedState()
+            }
+            errorMessage = Self.userFacingMessage(from: error)
+            throw error
+        }
     }
 
-    private func loadTrends(userId: String, currentMonth: String, homeCurrency: String) async {
+    private func loadTrends(userId: String, currentMonth: String, homeCurrency: String) async -> ([MonthlyTrendPoint], Bool) {
         let calendar = Calendar.current
         var months: [String] = []
         var cursor = currentMonth
@@ -217,25 +279,40 @@ public final class DashboardViewModel {
         let shortFormatter = DateFormatter()
         shortFormatter.dateFormat = "MMM"
 
-        // Load all 6 months in parallel instead of sequentially
+        // Load all 6 months in parallel and surface failure instead of quietly zeroing them out.
         let service = expensesService
-        let loadedData = await withTaskGroup(of: (String, [Expense]).self) { group in
+        let loadedData = await withTaskGroup(of: (String, Result<[Expense], Error>).self) { group in
             for m in months {
                 group.addTask {
-                    let expenses = (try? await service.expenses(userId: userId, month: m)) ?? []
-                    return (m, expenses)
+                    do {
+                        let expenses = try await service.expenses(userId: userId, month: m)
+                        return (m, .success(expenses))
+                    } catch {
+                        return (m, .failure(error))
+                    }
                 }
             }
             var results: [String: [Expense]] = [:]
-            for await (month, expenses) in group {
-                results[month] = expenses
+            var hadFailure = false
+            for await (month, result) in group {
+                switch result {
+                case .success(let expenses):
+                    results[month] = expenses
+                case .failure:
+                    hadFailure = true
+                }
             }
-            return results
+            return (results, hadFailure)
+        }
+
+        let (expensesByMonth, hadFailure) = loadedData
+        guard !hadFailure else {
+            return ([], true)
         }
 
         var points: [MonthlyTrendPoint] = []
         for m in months {
-            let expenses = loadedData[m] ?? []
+            let expenses = expensesByMonth[m] ?? []
             let spending = expenses.filter { $0.type == .expense }.reduce(Decimal.zero) {
                 $0 + $1.amount
             }
@@ -250,7 +327,7 @@ public final class DashboardViewModel {
             }
             points.append(MonthlyTrendPoint(month: m, label: label, spending: spending, income: income))
         }
-        monthlyTrends = points
+        return (points, false)
     }
 
     private func loadSkippedOccurrenceKeys(
@@ -277,13 +354,18 @@ public final class DashboardViewModel {
         guard !isProcessingBillAction, !lastUserId.isEmpty else { return }
         isProcessingBillAction = true
         defer { isProcessingBillAction = false }
+        errorMessage = nil
 
         do {
             try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill)
-            try? await load(userId: lastUserId, month: lastMonth, currencyCode: lastCurrencyCode)
+            do {
+                try await load(userId: lastUserId, month: lastMonth, currencyCode: lastCurrencyCode)
+            } catch {
+                // `load` already updates `errorMessage`.
+            }
             await onBillActionCompleted?()
         } catch {
-            // Silently handle — the bill will remain in the list
+            errorMessage = Self.userFacingMessage(from: error)
         }
     }
 
@@ -291,6 +373,7 @@ public final class DashboardViewModel {
         guard !isProcessingBillAction, !lastUserId.isEmpty else { return }
         isProcessingBillAction = true
         defer { isProcessingBillAction = false }
+        errorMessage = nil
 
         do {
             try await recurringService.skipOccurrence(
@@ -298,10 +381,14 @@ public final class DashboardViewModel {
                 recurringRuleId: bill.recurringRuleId,
                 dueDate: bill.dueDate
             )
-            try? await load(userId: lastUserId, month: lastMonth, currencyCode: lastCurrencyCode)
+            do {
+                try await load(userId: lastUserId, month: lastMonth, currencyCode: lastCurrencyCode)
+            } catch {
+                // `load` already updates `errorMessage`.
+            }
             await onBillActionCompleted?()
         } catch {
-            // Silently handle — the bill will remain in the list
+            errorMessage = Self.userFacingMessage(from: error)
         }
     }
 
@@ -321,5 +408,166 @@ public final class DashboardViewModel {
         }
         // Fall back to the static icon mapper
         return CategoryIcon.info(for: key).label
+    }
+
+    private func handleExpenseMutation(_ event: ExpenseMutationEvent) {
+        guard !lastUserId.isEmpty else { return }
+
+        let primaryExpense = event.primaryExpense
+        guard primaryExpense.userId == lastUserId else { return }
+
+        var needsCurrentRefresh = false
+
+        switch event {
+        case .added(let expense):
+            needsCurrentRefresh = merge(expense, into: &currentMonthExpenses, forMonth: lastMonth) || needsCurrentRefresh
+            needsCurrentRefresh = merge(expense, into: &previousMonthExpenses, forMonth: previousMonthKey) || needsCurrentRefresh
+            adjustTrendPoint(for: expense, isRemoval: false)
+        case .updated(let previous, let current):
+            needsCurrentRefresh = applyUpdate(previous: previous, current: current, into: &currentMonthExpenses, forMonth: lastMonth) || needsCurrentRefresh
+            needsCurrentRefresh = applyUpdate(previous: previous, current: current, into: &previousMonthExpenses, forMonth: previousMonthKey) || needsCurrentRefresh
+            adjustTrendPoint(for: previous, isRemoval: true)
+            adjustTrendPoint(for: current, isRemoval: false)
+        case .deleted(let expense):
+            needsCurrentRefresh = remove(expense, from: &currentMonthExpenses, forMonth: lastMonth) || needsCurrentRefresh
+            needsCurrentRefresh = remove(expense, from: &previousMonthExpenses, forMonth: previousMonthKey) || needsCurrentRefresh
+            adjustTrendPoint(for: expense, isRemoval: true)
+        }
+
+        guard needsCurrentRefresh else { return }
+        refreshCurrentMonthDerivedState(referenceDate: referenceDateProvider(), currencyCode: lastCurrencyCode)
+    }
+
+    private var previousMonthKey: String? {
+        MonthKeyNavigator.previousMonth(from: lastMonth, calendar: Calendar.current)
+    }
+
+    private func refreshCurrentMonthDerivedState(referenceDate: Date, currencyCode: String) {
+        let summary = ExpenseSummaryCalculator.summarize(currentMonthExpenses, homeCurrency: currencyCode)
+        let budgetSummary = BudgetSpendingCalculator.summarize(currentMonthExpenses)
+        totalSpent = summary.totalSpent
+        budgetSpent = budgetSummary.totalSpent
+        totalIncome = summary.totalIncome
+        transactionCount = summary.transactionCount
+        budgetInsights = BudgetInsightsCalculator.calculate(
+            month: lastMonth,
+            budget: monthlyBudget,
+            spent: budgetSummary.totalSpent,
+            referenceDate: referenceDate,
+            calendar: Calendar.current
+        )
+        monthlyRecap = MonthlyRecapCalculator.calculate(
+            month: lastMonth,
+            expenses: currentMonthExpenses,
+            monthlyBudget: monthlyBudget,
+            budgetSpent: budgetSummary.totalSpent,
+            homeCurrency: currencyCode
+        )
+        categoryBreakdown = summary.categoryTotals
+            .map { (category: $0.key, amount: $0.value) }
+            .sorted { $0.amount > $1.amount }
+        recentExpenses = Array(
+            currentMonthExpenses
+                .filter { $0.type == .expense }
+                .sorted { $0.date > $1.date }
+                .prefix(5)
+        )
+
+        if previousMonthKey != nil {
+            monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
+                currentExpenses: currentMonthExpenses,
+                previousExpenses: previousMonthExpenses
+            )
+        } else {
+            monthOverMonthInsights = []
+        }
+
+        WidgetDataWriter.writeSnapshot(
+            expenses: currentMonthExpenses,
+            monthlyBudget: monthlyBudget,
+            currencyCode: currencyCode
+        )
+    }
+
+    private func clearMonthScopedState() {
+        totalSpent = 0
+        budgetSpent = 0
+        totalIncome = 0
+        transactionCount = 0
+        monthlyBudget = nil
+        budgetInsights = nil
+        monthlyRecap = nil
+        categoryBreakdown = []
+        recentExpenses = []
+        monthlyTrends = []
+        monthOverMonthInsights = []
+        currentMonthExpenses = []
+        previousMonthExpenses = []
+    }
+
+    private func adjustTrendPoint(for expense: Expense, isRemoval: Bool) {
+        let expenseMonth = expense.month ?? MonthKeyFormatter.monthKey(for: expense.date, calendar: .current)
+        guard let index = monthlyTrends.firstIndex(where: { $0.month == expenseMonth }) else {
+            return
+        }
+
+        let signedAmount = isRemoval ? -expense.amount : expense.amount
+        let existing = monthlyTrends[index]
+        let updated = MonthlyTrendPoint(
+            month: existing.month,
+            label: existing.label,
+            spending: expense.type == .expense ? existing.spending + signedAmount : existing.spending,
+            income: expense.type == .income ? existing.income + signedAmount : existing.income
+        )
+        monthlyTrends[index] = updated
+    }
+
+    private static func userFacingMessage(from error: Error) -> String {
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fallback.isEmpty {
+            return fallback
+        }
+        return "Something went wrong."
+    }
+
+    private func merge(_ expense: Expense, into expenses: inout [Expense], forMonth targetMonth: String?) -> Bool {
+        guard let targetMonth else { return false }
+        let expenseMonth = expense.month ?? MonthKeyFormatter.monthKey(for: expense.date, calendar: .current)
+        guard expenseMonth == targetMonth else { return false }
+
+        if let index = expenses.firstIndex(where: { $0.id == expense.id }) {
+            expenses[index] = expense
+        } else {
+            expenses.append(expense)
+        }
+        expenses.sort { lhs, rhs in
+            if lhs.date == rhs.date {
+                return lhs.id > rhs.id
+            }
+            return lhs.date > rhs.date
+        }
+        return true
+    }
+
+    private func remove(_ expense: Expense, from expenses: inout [Expense], forMonth targetMonth: String?) -> Bool {
+        guard let targetMonth else { return false }
+        let expenseMonth = expense.month ?? MonthKeyFormatter.monthKey(for: expense.date, calendar: .current)
+        guard expenseMonth == targetMonth else { return false }
+
+        let originalCount = expenses.count
+        expenses.removeAll { $0.id == expense.id }
+        return expenses.count != originalCount
+    }
+
+    private func applyUpdate(previous: Expense, current: Expense, into expenses: inout [Expense], forMonth targetMonth: String?) -> Bool {
+        let removed = remove(previous, from: &expenses, forMonth: targetMonth)
+        let added = merge(current, into: &expenses, forMonth: targetMonth)
+        return removed || added
     }
 }

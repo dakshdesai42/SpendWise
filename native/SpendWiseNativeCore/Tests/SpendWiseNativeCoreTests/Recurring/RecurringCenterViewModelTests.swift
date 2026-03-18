@@ -241,6 +241,28 @@ struct RecurringCenterViewModelTests {
         #expect(skipCalled)
     }
 
+    @Test("load preserves skipped bills when skipped-state refresh fails")
+    func testLoadPreservesSkippedBillsOnSkippedStateFailure() async {
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date())!
+        let rule = Self.makeRule(startDate: tomorrow)
+        let skippedKey = "\(rule.id):\(DayKeyFormatter.dayKey(for: tomorrow))"
+        var skippedKeysResult: Result<Set<String>, Error> = .success([skippedKey])
+        var stub = Self.makeStub(rules: [rule])
+        stub.skippedKeysHandler = { _, _, _ in
+            try skippedKeysResult.get()
+        }
+        let vm = RecurringCenterViewModel(recurringService: stub)
+
+        await vm.load(userId: "u1", referenceDate: Date(), daysAhead: 30)
+        #expect(vm.upcomingBills.isEmpty)
+
+        skippedKeysResult = .failure(StubError.forced)
+        await vm.load(userId: "u1", referenceDate: Date(), daysAhead: 30)
+
+        #expect(vm.upcomingBills.isEmpty)
+        #expect(vm.errorMessage != nil)
+    }
+
     // MARK: - Active bills count
 
     @Test("activeBillsCount reflects active rules")

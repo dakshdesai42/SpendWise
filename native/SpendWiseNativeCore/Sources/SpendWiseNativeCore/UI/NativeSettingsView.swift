@@ -6,10 +6,13 @@ import UIKit
 #endif
 
 public struct NativeSettingsView: View {
+    @Environment(\.openURL) private var openURL
     @Bindable private var budgetAlerts: BudgetAlertPreferencesStore
     @Bindable private var billReminders: BillReminderPreferencesStore
     private let profile: UserProfile?
     private let localAvatarData: Data?
+    private let privacyPolicyURL: URL?
+    private let supportURL: URL?
     private let onUpdateProfile: ((String, String, String?) async throws -> ProfileUpdateResult)?
     private let onChangePassword: ((String, String) async throws -> Void)?
     private let onDeleteAccount: ((String) async throws -> Void)?
@@ -38,6 +41,8 @@ public struct NativeSettingsView: View {
         billReminders: BillReminderPreferencesStore,
         profile: UserProfile?,
         localAvatarData: Data? = nil,
+        privacyPolicyURL: URL? = nil,
+        supportURL: URL? = nil,
         onUpdateProfile: ((String, String, String?) async throws -> ProfileUpdateResult)? = nil,
         onChangePassword: ((String, String) async throws -> Void)? = nil,
         onDeleteAccount: ((String) async throws -> Void)? = nil,
@@ -56,6 +61,8 @@ public struct NativeSettingsView: View {
         self.billReminders = billReminders
         self.profile = profile
         self.localAvatarData = localAvatarData
+        self.privacyPolicyURL = privacyPolicyURL
+        self.supportURL = supportURL
         self.onUpdateProfile = onUpdateProfile
         self.onChangePassword = onChangePassword
         self.onDeleteAccount = onDeleteAccount
@@ -239,6 +246,38 @@ public struct NativeSettingsView: View {
                 sectionLabel("Security")
             }
 
+            if privacyPolicyURL != nil || supportURL != nil {
+                Section {
+                    if let privacyPolicyURL {
+                        Button { openURL(privacyPolicyURL) } label: {
+                            settingsRow(
+                                icon: "hand.raised.fill",
+                                iconColor: SpendWiseColors.accentBlue,
+                                title: "Privacy Policy",
+                                subtitle: "See how SpendWise stores and protects your data",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let supportURL {
+                        Button { openURL(supportURL) } label: {
+                            settingsRow(
+                                icon: "questionmark.bubble.fill",
+                                iconColor: SpendWiseColors.accentGreen,
+                                title: "Support",
+                                subtitle: "Get help, troubleshooting tips, and contact support",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    sectionLabel("Legal & Support")
+                }
+            }
+
             // MARK: Advanced
             Section {
                 Button(action: onRefresh) {
@@ -408,7 +447,7 @@ public struct NativeSettingsView: View {
         Button { onManageCategories?() } label: {
             settingsRow(
                 icon: "tag.fill",
-                iconColor: SpendWiseColors.accentPurple,
+                iconColor: SpendWiseColors.accentCyan,
                 title: "Categories",
                 subtitle: "Add, edit, or archive categories",
                 showChevron: true
@@ -550,7 +589,7 @@ public struct NativeSettingsView: View {
             Circle()
                 .fill(
                     LinearGradient(
-                        colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentPurple],
+                        colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentCyan],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )

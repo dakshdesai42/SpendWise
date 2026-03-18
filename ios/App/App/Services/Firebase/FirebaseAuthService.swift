@@ -1,6 +1,7 @@
 import Foundation
 import FirebaseAuth
 import FirebaseFirestore
+import FirebaseStorage
 import SpendWiseNativeCore
 
 final class FirebaseAuthService: AuthActionService {
@@ -285,6 +286,8 @@ final class FirebaseAuthService: AuthActionService {
 
     private func deleteUserData(userId: String) async throws {
         let userRef = db.collection("users").document(userId)
+        try await deleteProfilePhotoIfPresent(userId: userId)
+        try await deletePlaidArtifactsIfPresent(userRef: userRef)
         for collection in [
             "expenses",
             "recurringExpenses",
@@ -293,10 +296,45 @@ final class FirebaseAuthService: AuthActionService {
             "goals",
             "categories",
             "monthlySummaries",
+            "devices",
+            "notificationQueue",
+            "bankConnections",
         ] {
             try await deleteCollection(userRef.collection(collection))
         }
         try await userRef.delete()
+    }
+
+    private func deleteProfilePhotoIfPresent(userId: String) async throws {
+        let ref = Storage.storage().reference(withPath: "profilePhotos/\(userId).jpg")
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                ref.delete { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume(returning: ())
+                    }
+                }
+            }
+        } catch {
+            let nsError = error as NSError
+            let errorCode = StorageErrorCode(rawValue: nsError.code)
+            if errorCode != .objectNotFound {
+                throw error
+            }
+        }
+    }
+
+    private func deletePlaidArtifactsIfPresent(userRef: DocumentReference) async throws {
+        let connections = try await userRef.collection("bankConnections").getDocuments()
+        guard !connections.documents.isEmpty else { return }
+
+        let batch = db.batch()
+        for document in connections.documents {
+            batch.deleteDocument(userRef.collection("plaidTokens").document(document.documentID))
+        }
+        try await batch.commit()
     }
 
     private func deleteCollection(_ collection: CollectionReference, batchSize: Int = 200) async throws {

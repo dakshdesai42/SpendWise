@@ -30,6 +30,12 @@ public final class BudgetViewModel {
     public var editOverall: String = "0.00"
     public var editCategories: [BudgetCategoryRow] = []
 
+    @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
+    @ObservationIgnored private var currentMonthExpenses: [Expense] = []
+    @ObservationIgnored private var lastUserId: String = ""
+    @ObservationIgnored private var loadRequestID = 0
+    @ObservationIgnored private var lastSuccessfulMonth: String?
+
     public var hasUnsavedChanges: Bool {
         guard isEditing else { return false }
         guard let budget else { return !editCategories.isEmpty }
@@ -75,6 +81,22 @@ public final class BudgetViewModel {
         self.expensesService = expensesService
         self.calendar = calendar
         self.referenceDateProvider = referenceDateProvider
+        expenseMutationObserver = NotificationCenter.default.addObserver(
+            forName: ExpenseMutationCenter.notificationName,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let event = ExpenseMutationCenter.event(from: notification) else { return }
+            Task { @MainActor [weak self] in
+                self?.handleExpenseMutation(event)
+            }
+        }
+    }
+
+    deinit {
+        if let expenseMutationObserver {
+            NotificationCenter.default.removeObserver(expenseMutationObserver)
+        }
     }
 
     /// Update available categories from the user's custom category list.
@@ -118,12 +140,21 @@ public final class BudgetViewModel {
     }
 
     public func load(userId: String) async {
+        loadRequestID += 1
+        let requestID = loadRequestID
+        let didChangeMonth = lastSuccessfulMonth != nil && lastSuccessfulMonth != month
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if requestID == loadRequestID {
+                isLoading = false
+            }
+        }
         errorMessage = nil
+        lastUserId = userId
 
         do {
             let loaded = try await budgetService.loadBudget(userId: userId, month: month)
+            guard requestID == loadRequestID else { return }
             // Migrate legacy name-keyed budget rows to canonical keys so they
             // align with `CategoryResolver.key(for:)` used by the spending calculator.
             if var data = loaded {
@@ -135,12 +166,20 @@ public final class BudgetViewModel {
 
             if let expensesService {
                 let expenses = try await expensesService.expenses(userId: userId, month: month)
-                let summary = BudgetSpendingCalculator.summarize(expenses)
-                spentByCategory = summary.categoryTotals
-                totalSpent = summary.totalSpent
+                guard requestID == loadRequestID else { return }
+                currentMonthExpenses = expenses
+                refreshSpendingDerivedState()
+            } else {
+                currentMonthExpenses = []
+                refreshSpendingDerivedState()
             }
             recalculateInsights()
+            lastSuccessfulMonth = month
         } catch {
+            guard requestID == loadRequestID else { return }
+            if didChangeMonth {
+                clearMonthScopedState()
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -164,6 +203,14 @@ public final class BudgetViewModel {
             }
         }
         return BudgetData(overall: data.overall, categories: migrated, currency: data.currency)
+    }
+
+    private func clearMonthScopedState() {
+        budget = nil
+        currentMonthExpenses = []
+        spentByCategory = [:]
+        totalSpent = 0
+        insights = nil
     }
 
     public func startEditing() {
@@ -331,5 +378,53 @@ public final class BudgetViewModel {
             referenceDate: referenceDateProvider(),
             calendar: calendar
         )
+    }
+
+    private func handleExpenseMutation(_ event: ExpenseMutationEvent) {
+        guard !lastUserId.isEmpty else { return }
+
+        let primaryExpense = event.primaryExpense
+        guard primaryExpense.userId == lastUserId else { return }
+
+        let didChange: Bool
+        switch event {
+        case .added(let expense):
+            didChange = merge(expense)
+        case .updated(let previous, let current):
+            let removed = remove(previous)
+            let added = merge(current)
+            didChange = removed || added
+        case .deleted(let expense):
+            didChange = remove(expense)
+        }
+
+        guard didChange else { return }
+        refreshSpendingDerivedState()
+    }
+
+    private func refreshSpendingDerivedState() {
+        let summary = BudgetSpendingCalculator.summarize(currentMonthExpenses)
+        spentByCategory = summary.categoryTotals
+        totalSpent = summary.totalSpent
+        recalculateInsights()
+    }
+
+    private func merge(_ expense: Expense) -> Bool {
+        let expenseMonth = expense.month ?? MonthKeyFormatter.monthKey(for: expense.date, calendar: calendar)
+        guard expenseMonth == month else { return false }
+        if let index = currentMonthExpenses.firstIndex(where: { $0.id == expense.id }) {
+            currentMonthExpenses[index] = expense
+        } else {
+            currentMonthExpenses.append(expense)
+        }
+        return true
+    }
+
+    private func remove(_ expense: Expense) -> Bool {
+        let expenseMonth = expense.month ?? MonthKeyFormatter.monthKey(for: expense.date, calendar: calendar)
+        guard expenseMonth == month else { return false }
+        let originalCount = currentMonthExpenses.count
+        currentMonthExpenses.removeAll { $0.id == expense.id }
+        return currentMonthExpenses.count != originalCount
     }
 }

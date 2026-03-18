@@ -9,9 +9,21 @@ public enum SpendWiseColors {
     public static let accentGreen = Color(red: 50/255, green: 215/255, blue: 75/255)
     public static let accentOrange = Color(red: 255/255, green: 159/255, blue: 10/255)
     public static let accentRed = Color(red: 255/255, green: 69/255, blue: 58/255)
-    public static let accentPurple = Color(red: 191/255, green: 90/255, blue: 242/255)
     public static let accentCyan = Color(red: 100/255, green: 210/255, blue: 255/255)
     public static let accentPink = Color(red: 255/255, green: 55/255, blue: 95/255)
+    public static let accentYellow = Color(red: 255/255, green: 214/255, blue: 10/255)
+
+    // Category palette aligned with the app's brighter system accents.
+    public static let categorySky = accentBlue                                                  // #0A84FF
+    public static let categoryTeal = accentCyan                                                 // #64D2FF
+    public static let categoryGreen = accentGreen                                               // #32D74B
+    public static let categoryAmber = accentOrange                                              // #FF9F0A
+    public static let categoryCyan = accentCyan                                                 // #64D2FF
+    public static let categoryRose = accentPink                                                 // #FF375F
+    public static let categoryCoral = accentRed                                                 // #FF453A
+    public static let categorySunflower = accentYellow                                          // #FFD60A
+    public static let categoryLime = accentGreen                                                // #32D74B
+    public static let categoryGray = Color(red: 142/255, green: 142/255, blue: 147/255)       // #8E8E93
 
     // Surfaces
     public static let surface = Color.white.opacity(0.06)

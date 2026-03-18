@@ -39,19 +39,35 @@ public struct NativeBillsView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.xxl) {
-                summaryRow
-                upcomingSection
-                activeRulesSection
-                if !viewModel.pausedRules.isEmpty {
-                    pausedRulesSection
+                if viewModel.isLoading && !hasBillContent {
+                    loadingState
+                } else if let error = viewModel.errorMessage, !hasBillContent {
+                    errorState(error)
+                } else {
+                    if let error = viewModel.errorMessage {
+                        errorBanner(error)
+                    }
+                    summaryRow
+                    upcomingSection
+                    activeRulesSection
+                    if !viewModel.pausedRules.isEmpty {
+                        pausedRulesSection
+                    }
+                }
+                if (viewModel.isLoading || viewModel.isMutating) && hasBillContent {
+                    loadingFooter
                 }
                 Spacer(minLength: 100)
             }
             .padding(SpendWiseSpacing.xl)
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
-        .task {
+        .refreshable {
+            HapticFeedback.light()
             await viewModel.load(userId: userId)
+        }
+        .task {
+            await viewModel.ensureLoaded(userId: userId)
         }
         .sheet(isPresented: $showAddSheet) {
             BillEditSheet(
@@ -90,6 +106,10 @@ public struct NativeBillsView: View {
 
     private var expenseCategories: [SpendCategory] {
         categories.filter { $0.type == .expense && !$0.isArchived }
+    }
+
+    private var hasBillContent: Bool {
+        !viewModel.recurringRules.isEmpty || !viewModel.upcomingBills.isEmpty
     }
 
     // MARK: - Summary Row
@@ -198,7 +218,7 @@ public struct NativeBillsView: View {
 
             HStack(spacing: 6) {
                 Button {
-                    HapticFeedback.success()
+                    HapticFeedback.light()
                     Task { await viewModel.markBillPaid(bill: bill) }
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
@@ -207,6 +227,7 @@ public struct NativeBillsView: View {
                         .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.plain)
+                .disabled(viewModel.isMutating)
 
                 Button {
                     HapticFeedback.light()
@@ -218,6 +239,7 @@ public struct NativeBillsView: View {
                         .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.plain)
+                .disabled(viewModel.isMutating)
             }
             .opacity(viewModel.isMutating ? 0.4 : 1)
         }
@@ -335,6 +357,7 @@ public struct NativeBillsView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(viewModel.isMutating)
     }
 
     // MARK: - Add Bill Button (replaces FAB)
@@ -355,6 +378,74 @@ public struct NativeBillsView: View {
     }
 
     // MARK: - Helpers
+
+    private var loadingState: some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            ForEach(0..<3, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .fill(SpendWiseColors.surface)
+                    .frame(height: 72)
+            }
+        }
+    }
+
+    private var loadingFooter: some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(SpendWiseColors.accentBlue)
+            Text(viewModel.isMutating ? "Updating bills…" : "Refreshing bills…")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+        }
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text(message)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.accentOrange)
+        }
+        .padding(SpendWiseSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SpendWiseColors.accentOrange.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text("Couldn't load bills")
+                .font(SpendWiseFont.headline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+            Text(message)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .multilineTextAlignment(.center)
+            Button("Try Again") {
+                HapticFeedback.light()
+                Task { await viewModel.load(userId: userId) }
+            }
+            .font(SpendWiseFont.callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .background(SpendWiseColors.accentBlue)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.xxxl)
+    }
 
     private func sectionHeaderRow(
         title: String,

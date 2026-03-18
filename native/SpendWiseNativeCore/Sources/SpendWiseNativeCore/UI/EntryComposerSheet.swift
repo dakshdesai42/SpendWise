@@ -15,12 +15,15 @@ public struct EntryComposerSheet: View {
     @State private var selectedCategoryName: String = ""
     @State private var note: String = ""
     @State private var date: Date = Date()
+    @State private var isRecurring = false
+    @State private var recurringFrequency: RecurringFrequency?
     @State private var showMoreDetails: Bool
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var showDuplicateWarning = false
     @State private var duplicateMatches: [Expense] = []
     @State private var pendingDraft: ExpenseDraft?
+    @State private var pendingDuplicateMode: DuplicateMode?
     @State private var showNewCategorySheet = false
 
     @FocusState private var focusedField: Field?
@@ -31,6 +34,7 @@ public struct EntryComposerSheet: View {
     private let currencyCode: String
     private let editingExpense: Expense?
     private let userCategories: [SpendCategory]?
+    private let recurringRules: [RecurringRule]
     private let existingExpenses: [Expense]
     private let categoryViewModel: CategoryViewModel?
     private let userId: String?
@@ -38,6 +42,7 @@ public struct EntryComposerSheet: View {
     private let onSaveAndAddAnother: ((ExpenseDraft) async -> Bool)?
 
     private enum Field: Hashable { case amount, merchant, note }
+    private enum DuplicateMode { case submit, addAnother }
 
     // MARK: Category Usage
     @State private var topCategories: [SpendCategory] = []
@@ -57,6 +62,7 @@ public struct EntryComposerSheet: View {
         "salary", "freelance", "investment",
         "gift", "refund", "rental", "other"
     ]
+    private static let recurringFrequencies: [RecurringFrequency] = [.weekly, .monthly, .yearly]
 
     private var accentColor: Color {
         entryType == .income ? SpendWiseColors.accentGreen : SpendWiseColors.accentBlue
@@ -70,6 +76,13 @@ public struct EntryComposerSheet: View {
         entryType == .income ? .income : .expense
     }
 
+    private var recurringToggleSubtitle: String {
+        if editingExpense?.recurringId != nil {
+            return "Changes here will also update the linked recurring bill in Plan."
+        }
+        return "Turn this on to create a recurring bill in Plan."
+    }
+
     // MARK: - Init
 
     public init(
@@ -78,6 +91,7 @@ public struct EntryComposerSheet: View {
         currencyCode: String = "USD",
         editingExpense: Expense? = nil,
         categories: [SpendCategory]? = nil,
+        recurringRules: [RecurringRule] = [],
         existingExpenses: [Expense] = [],
         categoryViewModel: CategoryViewModel? = nil,
         userId: String? = nil,
@@ -89,11 +103,22 @@ public struct EntryComposerSheet: View {
         self.currencyCode = currencyCode
         self.editingExpense = editingExpense
         self.userCategories = categories
+        self.recurringRules = recurringRules
         self.existingExpenses = existingExpenses
         self.categoryViewModel = categoryViewModel
         self.userId = userId
         self.onSubmit = onSubmit
         self.onSaveAndAddAnother = onSaveAndAddAnother
+
+        let existingRecurringRule = editingExpense.flatMap { expense in
+            recurringRules.first { $0.id == expense.recurringId }
+        }
+        let initialRecurringFrequency: RecurringFrequency?
+        if let expense = editingExpense, expense.recurringId != nil {
+            initialRecurringFrequency = existingRecurringRule?.frequency
+        } else {
+            initialRecurringFrequency = .monthly
+        }
 
         // Pre-populate for edits
         if let expense = editingExpense {
@@ -103,8 +128,12 @@ public struct EntryComposerSheet: View {
             _selectedCategoryName = State(initialValue: expense.category)
             _note = State(initialValue: expense.note)
             _date = State(initialValue: expense.date)
+            _isRecurring = State(initialValue: expense.isRecurring || existingRecurringRule != nil)
+            _recurringFrequency = State(initialValue: initialRecurringFrequency)
             _showMoreDetails = State(initialValue: true)
         } else {
+            _isRecurring = State(initialValue: false)
+            _recurringFrequency = State(initialValue: .monthly)
             _showMoreDetails = State(initialValue: false)
         }
     }
@@ -118,6 +147,7 @@ public struct EntryComposerSheet: View {
                     amountSection
                     merchantSection
                     categorySection
+                    recurringSection
                     detailsSection
                     if let error = errorMessage {
                         errorView(error)
@@ -128,6 +158,7 @@ public struct EntryComposerSheet: View {
             }
             .background(SpendWiseColors.background.ignoresSafeArea())
             .navigationTitle(navigationTitle)
+            .interactiveDismissDisabled(isSubmitting)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -154,10 +185,12 @@ public struct EntryComposerSheet: View {
             #endif
             .alert("Possible Duplicate", isPresented: $showDuplicateWarning) {
                 Button("Add Anyway", role: .destructive) {
+                    guard beginSubmission() else { return }
                     Task { await confirmSubmit() }
                 }
                 Button("Cancel", role: .cancel) {
                     pendingDraft = nil
+                    pendingDuplicateMode = nil
                 }
             } message: {
                 duplicateAlertMessage
@@ -205,7 +238,7 @@ public struct EntryComposerSheet: View {
             TextField("0.00", text: $amountText)
                 .focused($focusedField, equals: .amount)
                 .font(.system(size: 52, weight: .bold, design: .rounded))
-                .foregroundStyle(accentColor)
+                .foregroundStyle(SpendWiseColors.textPrimary)
                 .multilineTextAlignment(.center)
                 #if os(iOS)
                 .keyboardType(.decimalPad)
@@ -442,6 +475,95 @@ public struct EntryComposerSheet: View {
 
     // MARK: - More Details
 
+    @ViewBuilder
+    private var recurringSection: some View {
+        if entryType == .expense {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                Text("RECURRING")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .tracking(1)
+
+                Toggle(isOn: recurringToggleBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Track in Bills automatically")
+                            .font(SpendWiseFont.body)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        Text(recurringToggleSubtitle)
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
+                }
+                .toggleStyle(SwitchToggleStyle(tint: accentColor))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(SpendWiseColors.surface)
+                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                        .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
+                )
+
+                if isRecurring {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if recurringFrequency == nil {
+                            Text("Current frequency isn't loaded yet. Save to keep the existing bill cadence, or choose a new one.")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textSecondary)
+                        }
+
+                        Text("FREQUENCY")
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                            .tracking(1)
+
+                        HStack(spacing: SpendWiseSpacing.sm) {
+                            ForEach(Self.recurringFrequencies, id: \.self) { frequency in
+                                recurringFrequencyButton(frequency)
+                            }
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: isRecurring)
+        }
+    }
+
+    private var recurringToggleBinding: Binding<Bool> {
+        Binding(
+            get: { isRecurring },
+            set: { newValue in
+                isRecurring = newValue
+                if newValue, recurringFrequency == nil {
+                    recurringFrequency = .monthly
+                }
+            }
+        )
+    }
+
+    private func recurringFrequencyButton(_ frequency: RecurringFrequency) -> some View {
+        let isSelected = recurringFrequency == frequency
+
+        return Button {
+            HapticFeedback.selection()
+            recurringFrequency = frequency
+        } label: {
+            Text(frequency.entryComposerLabel)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isSelected ? .white : SpendWiseColors.textSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(isSelected ? accentColor.opacity(0.9) : SpendWiseColors.surface)
+                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                        .strokeBorder(isSelected ? accentColor.opacity(0.35) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.2 : 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
     private var detailsSection: some View {
         VStack(spacing: SpendWiseSpacing.lg) {
             if mode == .quick && editingExpense == nil {
@@ -529,6 +651,7 @@ public struct EntryComposerSheet: View {
         VStack(spacing: SpendWiseSpacing.md) {
             // Primary submit
             Button {
+                guard beginSubmission() else { return }
                 Task { await submit() }
             } label: {
                 HStack(spacing: 8) {
@@ -552,6 +675,7 @@ public struct EntryComposerSheet: View {
             // "Save & Add Another" — only in quick mode for new entries
             if editingExpense == nil, let saveAndAdd = onSaveAndAddAnother {
                 Button {
+                    guard beginSubmission() else { return }
                     Task { await submitAndAddAnother(saveAndAdd) }
                 } label: {
                     Text("Save & Add Another")
@@ -675,7 +799,15 @@ public struct EntryComposerSheet: View {
 
     // MARK: - Submit
 
+    private func beginSubmission() -> Bool {
+        guard !isSubmitting else { return false }
+        isSubmitting = true
+        return true
+    }
+
     private func submit() async {
+        defer { isSubmitting = false }
+
         guard let draft = buildDraft() else { return }
 
         // Only check duplicates for new entries
@@ -685,6 +817,7 @@ public struct EntryComposerSheet: View {
                 HapticFeedback.warning()
                 duplicateMatches = matches
                 pendingDraft = draft
+                pendingDuplicateMode = .submit
                 showDuplicateWarning = true
                 return
             }
@@ -694,6 +827,8 @@ public struct EntryComposerSheet: View {
     }
 
     private func submitAndAddAnother(_ handler: @escaping (ExpenseDraft) async -> Bool) async {
+        defer { isSubmitting = false }
+
         guard let draft = buildDraft() else { return }
 
         // Check duplicates
@@ -702,12 +837,10 @@ public struct EntryComposerSheet: View {
             HapticFeedback.warning()
             duplicateMatches = matches
             pendingDraft = draft
+            pendingDuplicateMode = .addAnother
             showDuplicateWarning = true
             return
         }
-
-        isSubmitting = true
-        defer { isSubmitting = false }
 
         let success = await handler(draft)
         if success {
@@ -721,15 +854,34 @@ public struct EntryComposerSheet: View {
     }
 
     private func confirmSubmit() async {
+        defer { isSubmitting = false }
+
         guard let draft = pendingDraft else { return }
         pendingDraft = nil
-        await performSubmit(draft)
+        let mode = pendingDuplicateMode ?? .submit
+        pendingDuplicateMode = nil
+
+        switch mode {
+        case .submit:
+            await performSubmit(draft)
+        case .addAnother:
+            guard let handler = onSaveAndAddAnother else {
+                await performSubmit(draft)
+                return
+            }
+            let success = await handler(draft)
+            if success {
+                HapticFeedback.success()
+                persistLastUsedCategory()
+                resetForNextEntry()
+            } else {
+                HapticFeedback.error()
+                errorMessage = "Failed to save. Please try again."
+            }
+        }
     }
 
     private func performSubmit(_ draft: ExpenseDraft) async {
-        isSubmitting = true
-        defer { isSubmitting = false }
-
         let success = await onSubmit(draft)
         if success {
             HapticFeedback.success()
@@ -757,7 +909,10 @@ public struct EntryComposerSheet: View {
             merchant: merchant,
             date: date,
             currency: currencyCode,
-            type: entryType
+            type: entryType,
+            isRecurring: entryType == .expense ? isRecurring : false,
+            recurringFrequency: entryType == .expense && isRecurring ? recurringFrequency : nil,
+            recurringId: editingExpense?.recurringId
         )
     }
 
@@ -777,6 +932,8 @@ public struct EntryComposerSheet: View {
         merchant = ""
         note = ""
         date = Date()
+        isRecurring = false
+        recurringFrequency = .monthly
         errorMessage = nil
         showMoreDetails = false
         focusedField = .amount
@@ -788,12 +945,75 @@ public struct EntryComposerSheet: View {
         let calendar = Calendar.current
         let dayBefore = calendar.date(byAdding: .day, value: -1, to: draft.date) ?? draft.date
         let dayAfter = calendar.date(byAdding: .day, value: 1, to: draft.date) ?? draft.date
+        let draftMerchantKey = duplicateMerchantKey(for: draft)
+        let draftNoteKey = normalizedDuplicateKey(draft.note)
+        let draftCategoryKey = duplicateCategoryKey(for: draft)
 
         return existingExpenses.filter { expense in
-            expense.amount == draft.amount
-            && expense.type == draft.type
-            && expense.date >= dayBefore
-            && expense.date <= dayAfter
+            guard expense.amount == draft.amount,
+                  expense.type == draft.type,
+                  expense.date >= dayBefore,
+                  expense.date <= dayAfter else {
+                return false
+            }
+
+            let expenseMerchantKey = duplicateMerchantKey(for: expense)
+            if !draftMerchantKey.isEmpty || !expenseMerchantKey.isEmpty {
+                return !draftMerchantKey.isEmpty && draftMerchantKey == expenseMerchantKey
+            }
+
+            if !draftNoteKey.isEmpty {
+                return draftCategoryKey == CategoryResolver.key(for: expense)
+                    && draftNoteKey == normalizedDuplicateKey(expense.note)
+            }
+
+            return draftCategoryKey == CategoryResolver.key(for: expense)
+        }
+    }
+
+    private func duplicateMerchantKey(for draft: ExpenseDraft) -> String {
+        let trimmedMerchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMerchant.isEmpty else { return "" }
+        let displayName = MerchantNormalizer.normalizedDisplayName(
+            from: trimmedMerchant,
+            category: draft.category,
+            type: draft.type
+        )
+        return normalizedDuplicateKey(displayName)
+    }
+
+    private func duplicateMerchantKey(for expense: Expense) -> String {
+        let trimmedMerchant = (expense.merchant ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMerchant.isEmpty else { return "" }
+        return normalizedDuplicateKey(expense.cleanedMerchantName)
+    }
+
+    private func duplicateCategoryKey(for draft: ExpenseDraft) -> String {
+        if let categoryId = draft.categoryId,
+           !categoryId.isEmpty,
+           categoryId.hasPrefix("system_") {
+            return categoryId.lowercased()
+        }
+        return draft.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func normalizedDuplicateKey(_ value: String) -> String {
+        value
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .lowercased()
+            .replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private extension RecurringFrequency {
+    var entryComposerLabel: String {
+        switch self {
+        case .weekly: return "Weekly"
+        case .monthly: return "Monthly"
+        case .yearly: return "Yearly"
+        case .daily: return "Daily"
         }
     }
 }

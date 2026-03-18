@@ -8,16 +8,22 @@ public final class SavingsGoalViewModel {
     public private(set) var isLoading = false
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
+    public private(set) var hasLoadedOnce = false
 
     private let goalsService: any GoalsDataService
+    private var lastUserId: String = ""
 
     public init(goalsService: any GoalsDataService) {
         self.goalsService = goalsService
     }
 
     public func load(userId: String) async {
+        lastUserId = userId
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            hasLoadedOnce = true
+        }
         errorMessage = nil
 
         do {
@@ -26,6 +32,12 @@ public final class SavingsGoalViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    public func ensureLoaded(userId: String) async {
+        guard !(isLoading && lastUserId == userId) else { return }
+        guard !hasLoadedOnce || lastUserId != userId else { return }
+        await load(userId: userId)
     }
 
     public func addGoal(userId: String, name: String, targetAmount: Decimal, deadline: Date?, icon: String) async -> Bool {

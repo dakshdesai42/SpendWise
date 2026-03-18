@@ -69,42 +69,42 @@ public enum CategoryIcon {
         switch key {
         // Expense categories — legacy names and system IDs
         case "food", "dining", "restaurant", "groceries", "system_food":
-            return Info(symbol: "fork.knife", color: SpendWiseColors.accentBlue, label: "Food")
+            return Info(symbol: "fork.knife", color: SpendWiseColors.categorySky, label: "Food")
         case "transport", "transportation", "travel", "uber", "lyft", "system_transport":
-            return Info(symbol: "car.fill", color: SpendWiseColors.accentPurple, label: "Transport")
+            return Info(symbol: "car.fill", color: SpendWiseColors.categoryTeal, label: "Transport")
         case "rent", "housing", "mortgage", "system_rent":
-            return Info(symbol: "house.fill", color: SpendWiseColors.accentGreen, label: "Rent")
+            return Info(symbol: "house.fill", color: SpendWiseColors.categoryGreen, label: "Rent")
         case "entertainment", "fun", "movies", "games", "system_entertainment":
-            return Info(symbol: "film.fill", color: SpendWiseColors.accentOrange, label: "Entertainment")
+            return Info(symbol: "film.fill", color: SpendWiseColors.categoryAmber, label: "Entertainment")
         case "education", "school", "books", "courses", "system_education":
-            return Info(symbol: "book.fill", color: SpendWiseColors.accentCyan, label: "Education")
+            return Info(symbol: "book.fill", color: SpendWiseColors.categoryCyan, label: "Education")
         case "shopping", "clothes", "clothing", "retail", "system_shopping":
-            return Info(symbol: "bag.fill", color: SpendWiseColors.accentPink, label: "Shopping")
+            return Info(symbol: "bag.fill", color: SpendWiseColors.categoryRose, label: "Shopping")
         case "health", "medical", "pharmacy", "gym", "fitness", "system_health":
-            return Info(symbol: "heart.fill", color: SpendWiseColors.accentRed, label: "Health")
+            return Info(symbol: "heart.fill", color: SpendWiseColors.categoryCoral, label: "Health")
         case "subscription", "subscriptions", "system_subscription":
-            return Info(symbol: "repeat", color: SpendWiseColors.accentPurple, label: "Subscription")
+            return Info(symbol: "repeat", color: SpendWiseColors.categorySunflower, label: "Subscription")
         case "utilities", "bills", "system_utilities":
-            return Info(symbol: "bolt.fill", color: SpendWiseColors.accentOrange, label: "Utilities")
+            return Info(symbol: "bolt.fill", color: SpendWiseColors.categoryLime, label: "Utilities")
         case "system_other_expense":
-            return Info(symbol: "ellipsis.circle.fill", color: Color(white: 0.55), label: "Other")
+            return Info(symbol: "ellipsis.circle.fill", color: SpendWiseColors.categoryGray, label: "Other")
         // Income categories — legacy names and system IDs
         case "salary", "income", "paycheck", "wages", "system_salary":
-            return Info(symbol: "banknote.fill", color: SpendWiseColors.accentGreen, label: "Salary")
+            return Info(symbol: "banknote.fill", color: SpendWiseColors.categoryGreen, label: "Salary")
         case "freelance", "contract", "side hustle", "system_freelance":
-            return Info(symbol: "laptopcomputer", color: SpendWiseColors.accentCyan, label: "Freelance")
+            return Info(symbol: "laptopcomputer", color: SpendWiseColors.categoryTeal, label: "Freelance")
         case "investment", "investments", "dividends", "stocks", "system_investment":
-            return Info(symbol: "chart.line.uptrend.xyaxis", color: SpendWiseColors.accentBlue, label: "Investment")
+            return Info(symbol: "chart.line.uptrend.xyaxis", color: SpendWiseColors.categorySky, label: "Investment")
         case "gift", "gifts", "bonus", "system_gift":
-            return Info(symbol: "gift.fill", color: SpendWiseColors.accentPink, label: "Gift")
+            return Info(symbol: "gift.fill", color: SpendWiseColors.categoryRose, label: "Gift")
         case "refund", "reimbursement", "cashback", "system_refund":
-            return Info(symbol: "arrow.uturn.backward.circle.fill", color: SpendWiseColors.accentOrange, label: "Refund")
+            return Info(symbol: "arrow.uturn.backward.circle.fill", color: SpendWiseColors.categoryAmber, label: "Refund")
         case "rental", "rental income", "property", "system_rental":
-            return Info(symbol: "building.2.fill", color: SpendWiseColors.accentPurple, label: "Rental")
+            return Info(symbol: "building.2.fill", color: SpendWiseColors.categoryCyan, label: "Rental")
         case "system_other_income":
-            return Info(symbol: "ellipsis.circle.fill", color: Color(white: 0.55), label: "Other")
+            return Info(symbol: "ellipsis.circle.fill", color: SpendWiseColors.categoryGray, label: "Other")
         default:
-            return Info(symbol: "ellipsis.circle.fill", color: Color(white: 0.55), label: category.capitalized)
+            return Info(symbol: "ellipsis.circle.fill", color: SpendWiseColors.categoryGray, label: category.capitalized)
         }
     }
 }

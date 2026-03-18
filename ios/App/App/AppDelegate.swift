@@ -227,6 +227,32 @@ extension Notification.Name {
     static let spendWisePushNavigationRequested = Notification.Name("SpendWisePushNavigationRequested")
 }
 
+private enum SpendWisePublicLinks {
+    static var baseURL: URL? {
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "SpendWisePublicBaseURL") as? String {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let url = URL(string: trimmed) {
+                return url
+            }
+        }
+
+        return URL(string: "https://spendwise-5f4ed.web.app")
+    }
+
+    static var privacyPolicyURL: URL? {
+        baseURL?.appendingPathComponent("privacy")
+    }
+
+    static var supportURL: URL? {
+        baseURL?.appendingPathComponent("support")
+    }
+}
+
+private struct PendingEntryToast {
+    let message: String
+    let style: ToastStyle
+}
+
 private enum SpendWiseTabItem: String, CaseIterable {
     case dashboard = "/dashboard"
     case expenses = "/expenses"
@@ -1653,9 +1679,12 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var shouldRequireUnlockOnActive = false
     @State private var isAuthenticatingAppLock = false
     @State private var appLockErrorMessage: String?
+    @State private var pendingEntryToast: PendingEntryToast?
+    @State private var isPreparingInitialExperience = false
 
     private let monthKey: String
     private let authService: any AuthActionService
+    private let recurringService: any RecurringService & RecurringSkipService
     private let goalsService: any GoalsDataService
     private let categoryService: (any CategoryService)?
     private let categoryMigration: CategoryMigrationService?
@@ -1744,6 +1773,7 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         monthKey = initialMonth
         self.authService = authService
+        self.recurringService = recurringService
         self.goalsService = goalsService
         self.categoryService = categoryService
         self.profilePhotoService = profilePhotoService
@@ -1809,6 +1839,11 @@ private struct SpendWiseNativePrototypeHostView: View {
             guard let destination = note.userInfo?["destination"] as? String else { return }
             handlePushNavigation(destination)
         }
+        .onReceive(NotificationCenter.default.publisher(for: ExpenseMutationCenter.notificationName)) { _ in
+            Task {
+                await syncBudgetAlerts()
+            }
+        }
         .sheet(isPresented: $showEntryComposer) {
             if let userId = activeUserId {
                 let isEditing = editingExpense != nil
@@ -1823,48 +1858,49 @@ private struct SpendWiseNativePrototypeHostView: View {
                     currencyCode: editingExpense?.currency ?? activeProfile?.currency ?? "USD",
                     editingExpense: editingExpense,
                     categories: cats,
+                    recurringRules: expensesViewModel.recurringRules,
                     existingExpenses: expensesViewModel.expenses,
                     categoryViewModel: categoryViewModel,
                     userId: userId,
                     onSubmit: { draft in
                         if let expense = editingExpense {
-                            let success = await expensesViewModel.updateExpense(
+                            let success = await submitEditedEntry(
                                 userId: userId,
-                                expenseId: expense.id,
-                                patch: ExpensePatch(
-                                    amount: draft.amount,
-                                    amountHome: draft.amountHome,
-                                    exchangeRate: draft.exchangeRate,
-                                    category: draft.category,
-                                    categoryId: draft.categoryId,
-                                    note: draft.note,
-                                    merchant: draft.merchant.isEmpty ? nil : draft.merchant,
-                                    date: draft.date,
-                                    currency: draft.currency,
-                                    type: draft.type
-                                )
+                                existingExpense: expense,
+                                draft: draft
                             )
                             if success {
                                 toastManager.show("Entry updated", style: .success)
-                                await refreshLoadedData()
                             }
                             return success
                         } else {
-                            let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                            let success = await submitNewEntry(
+                                userId: userId,
+                                draft: draft,
+                                entryType: type
+                            )
                             if success {
-                                let label = type == .income ? "Income" : "Expense"
-                                toastManager.show("\(label) added", style: .success)
-                                await refreshLoadedData()
+                                let toast = consumePendingEntryToast(
+                                    fallbackMessage: defaultEntryToastMessage(for: draft, entryType: type),
+                                    fallbackStyle: .success
+                                )
+                                toastManager.show(toast.message, style: toast.style)
                             }
                             return success
                         }
                     },
                     onSaveAndAddAnother: isEditing ? nil : { draft in
-                        let success = await expensesViewModel.addExpense(userId: userId, draft: draft)
+                        let success = await submitNewEntry(
+                            userId: userId,
+                            draft: draft,
+                            entryType: type
+                        )
                         if success {
-                            let label = type == .income ? "Income" : "Expense"
-                            toastManager.show("\(label) added", style: .success)
-                            await refreshLoadedData()
+                            let toast = consumePendingEntryToast(
+                                fallbackMessage: defaultEntryToastMessage(for: draft, entryType: type),
+                                fallbackStyle: .success
+                            )
+                            toastManager.show(toast.message, style: toast.style)
                         }
                         return success
                     }
@@ -1891,219 +1927,225 @@ private struct SpendWiseNativePrototypeHostView: View {
             NativeAuthView(viewModel: authViewModel)
 
         case .ready:
-            TabView(selection: $selectedTab) {
-                NativeDashboardView(
-                    viewModel: dashboardViewModel,
-                    profile: activeProfile,
-                    localAvatarData: activeProfilePhotoData,
-                    userId: activeUserId ?? "",
-                    month: monthKey,
-                    onAddExpense: { type in
-                        editingExpense = nil
-                        composerEntryType = type
-                        showEntryComposer = true
-                    },
-                    onProfileTap: {
-                        withAnimation { selectedTab = 3 }
-                    },
-                    onGoalsTap: {
-                        planSegment = .goals
-                        withAnimation { selectedTab = 2 }
-                    },
-                    onBillsTap: {
-                        planSegment = .bills
-                        withAnimation { selectedTab = 2 }
+            if isPreparingInitialExperience {
+                loadingView("Preparing your dashboard…")
+            } else {
+                TabView(selection: $selectedTab) {
+                    NativeDashboardView(
+                        viewModel: dashboardViewModel,
+                        profile: activeProfile,
+                        localAvatarData: activeProfilePhotoData,
+                        userId: activeUserId ?? "",
+                        month: monthKey,
+                        onAddExpense: { type in
+                            editingExpense = nil
+                            composerEntryType = type
+                            showEntryComposer = true
+                        },
+                        onProfileTap: {
+                            withAnimation { selectedTab = 3 }
+                        },
+                        onGoalsTap: {
+                            planSegment = .goals
+                            withAnimation { selectedTab = 2 }
+                        },
+                        onBillsTap: {
+                            planSegment = .bills
+                            withAnimation { selectedTab = 2 }
+                        }
+                    )
+                    .onAppear {
+                        dashboardViewModel.onBillActionCompleted = {
+                            await syncBillReminders()
+                        }
+                        recurringCenterViewModel.onBillActionCompleted = {
+                            await syncBillReminders()
+                        }
                     }
-                )
-                .onAppear {
-                    dashboardViewModel.onBillActionCompleted = {
-                        await syncBillReminders()
+                    .tabItem {
+                        Label("Home", systemImage: "house.fill")
                     }
-                    recurringCenterViewModel.onBillActionCompleted = {
-                        await syncBillReminders()
-                    }
-                }
-                .tabItem {
-                    Label("Home", systemImage: "house.fill")
-                }
-                .tag(0)
+                    .tag(0)
 
-                NativeExpensesView(
-                    viewModel: expensesViewModel,
-                    userId: activeUserId ?? "",
-                    currencyCode: activeProfile?.currency ?? "USD",
-                    onAddExpense: {
-                        editingExpense = nil
-                        composerEntryType = .expense
-                        showEntryComposer = true
-                    },
-                    onEditExpense: { expense in
-                        editingExpense = expense
-                        showEntryComposer = true
-                    },
-                    toastManager: toastManager
-                )
-                .tabItem {
-                    Label("Activity", systemImage: "list.bullet.rectangle.fill")
-                }
-                .tag(1)
-
-                NativePlanView(selectedSegment: $planSegment) {
-                    NativeBudgetView(
-                        viewModel: budgetViewModel,
+                    NativeExpensesView(
+                        viewModel: expensesViewModel,
                         userId: activeUserId ?? "",
                         currencyCode: activeProfile?.currency ?? "USD",
-                        toastManager: toastManager,
-                        onBudgetChanged: {
-                            Task { await refreshLoadedData() }
-                        }
+                        onAddExpense: {
+                            editingExpense = nil
+                            composerEntryType = .expense
+                            showEntryComposer = true
+                        },
+                        onEditExpense: { expense in
+                            editingExpense = expense
+                            showEntryComposer = true
+                        },
+                        toastManager: toastManager
                     )
-                } goals: {
-                    NativeGoalsView(
-                        viewModel: goalsViewModel,
-                        userId: activeUserId ?? "",
-                        currencyCode: activeProfile?.currency ?? "USD"
-                    )
-                } bills: {
-                    NativeBillsView(
-                        viewModel: recurringCenterViewModel,
-                        userId: activeUserId ?? "",
-                        currencyCode: activeProfile?.currency ?? "USD",
-                        categories: categoryViewModel?.categories ?? []
-                    )
-                }
-                .tabItem {
-                    Label("Plan", systemImage: "target")
-                }
-                .tag(2)
+                    .tabItem {
+                        Label("Activity", systemImage: "list.bullet.rectangle.fill")
+                    }
+                    .tag(1)
 
-                NativeSettingsView(
-                    budgetAlerts: budgetAlertPreferences,
-                    billReminders: billReminderPreferences,
-                    profile: activeProfile,
-                    localAvatarData: activeProfilePhotoData,
-                    onUpdateProfile: { [authService] displayName, email, currentPassword in
-                        guard let userId = activeUserId else {
-                            throw NSError(
-                                domain: "SpendWiseNativePrototypeHostView",
-                                code: 400,
-                                userInfo: [NSLocalizedDescriptionKey: "No active account is available right now."]
-                            )
-                        }
-                        let result = try await authService.updateProfile(
-                            userId: userId,
-                            displayName: displayName,
-                            email: email,
-                            currentPassword: currentPassword
+                    NativePlanView(selectedSegment: $planSegment) {
+                        NativeBudgetView(
+                            viewModel: budgetViewModel,
+                            userId: activeUserId ?? "",
+                            currencyCode: activeProfile?.currency ?? "USD",
+                            toastManager: toastManager,
+                            onBudgetChanged: {
+                                Task { await refreshLoadedData() }
+                            }
                         )
-                        activeProfile = result.profile
-                        await refreshLoadedData()
-                        return result
-                    },
-                    onChangePassword: { [authService] currentPassword, newPassword in
-                        try await authService.updatePassword(
-                            currentPassword: currentPassword,
-                            newPassword: newPassword
+                    } goals: {
+                        NativeGoalsView(
+                            viewModel: goalsViewModel,
+                            userId: activeUserId ?? "",
+                            currencyCode: activeProfile?.currency ?? "USD"
                         )
-                    },
-                    onDeleteAccount: { [authService] currentPassword in
-                        guard let userId = activeUserId else { return }
-                        try await authService.deleteAccount(
-                            userId: userId,
-                            currentPassword: currentPassword
+                    } bills: {
+                        NativeBillsView(
+                            viewModel: recurringCenterViewModel,
+                            userId: activeUserId ?? "",
+                            currencyCode: activeProfile?.currency ?? "USD",
+                            categories: categoryViewModel?.categories ?? []
                         )
-                        try? await authService.signOut()
-                        await handleAuthChange(nil)
-                    },
-                    appLockAvailable: appLockAvailability.available,
-                    appLockEnabled: appLockEnabled,
-                    appLockLabel: appLockAvailability.label,
-                    onAppLockChange: { enabled in
-                        setAppLockEnabled(enabled)
-                    },
-                    onSignOut: {
-                        Task { _ = await authViewModel.signOut() }
-                    },
-                    onRefresh: {
-                        Task { await refreshLoadedData() }
-                    },
-                    onCurrencyChange: { [authService] newCurrency in
-                        Task {
-                            guard let userId = activeUserId else { return }
-                            try? await authService.updateCurrency(userId: userId, currency: newCurrency)
-                            await refreshLoadedData()
-                        }
-                    },
-                    onPhotoSelected: profilePhotoService != nil ? { [profilePhotoService] jpegData in
-                        guard let service = profilePhotoService,
-                              let userId = activeUserId else {
-                            throw NSError(
-                                domain: "SpendWiseNativePrototypeHostView",
-                                code: 400,
-                                userInfo: [NSLocalizedDescriptionKey: "Profile photo uploads are unavailable right now."]
-                            )
-                        }
+                    }
+                    .tabItem {
+                        Label("Plan", systemImage: "target")
+                    }
+                    .tag(2)
 
-                        let url = try await service.uploadProfilePhoto(userId: userId, imageData: jpegData)
-                        try await service.updatePhotoURL(userId: userId, url: url)
-                        if var updatedProfile = activeProfile {
-                            updatedProfile.photoURL = url
-                            activeProfile = updatedProfile
-                        }
-                        return url
-                    } : nil,
-                    onPhotoPreviewChange: { jpegData in
-                        activeProfilePhotoData = jpegData
-                    },
-                    onManageCategories: categoryViewModel != nil ? {
-                        showCategoriesSheet = true
-                    } : nil
-                )
-                .sheet(isPresented: $showCategoriesSheet, onDismiss: {
-                    // Propagate category edits to Dashboard and Budget caches
-                    Task {
-                        if let cats = categoryViewModel?.activeExpenseCategories {
-                            budgetViewModel.setCategories(cats)
-                        }
-                        if let allCats = categoryViewModel?.categories {
-                            dashboardViewModel.userCategories = allCats
-                            CategoryIcon.userCategories = allCats
-                        }
-                        if let userId = activeUserId {
-                            await budgetViewModel.load(userId: userId)
-                            try? await dashboardViewModel.load(
+                    NativeSettingsView(
+                        budgetAlerts: budgetAlertPreferences,
+                        billReminders: billReminderPreferences,
+                        profile: activeProfile,
+                        localAvatarData: activeProfilePhotoData,
+                        privacyPolicyURL: SpendWisePublicLinks.privacyPolicyURL,
+                        supportURL: SpendWisePublicLinks.supportURL,
+                        onUpdateProfile: { [authService] displayName, email, currentPassword in
+                            guard let userId = activeUserId else {
+                                throw NSError(
+                                    domain: "SpendWiseNativePrototypeHostView",
+                                    code: 400,
+                                    userInfo: [NSLocalizedDescriptionKey: "No active account is available right now."]
+                                )
+                            }
+                            let result = try await authService.updateProfile(
                                 userId: userId,
-                                month: dashboardViewModel.lastMonth,
-                                currencyCode: activeProfile?.currency ?? "USD"
+                                displayName: displayName,
+                                email: email,
+                                currentPassword: currentPassword
                             )
+                            activeProfile = result.profile
+                            await refreshLoadedData()
+                            return result
+                        },
+                        onChangePassword: { [authService] currentPassword, newPassword in
+                            try await authService.updatePassword(
+                                currentPassword: currentPassword,
+                                newPassword: newPassword
+                            )
+                        },
+                        onDeleteAccount: { [authService] currentPassword in
+                            guard let userId = activeUserId else { return }
+                            try await authService.deleteAccount(
+                                userId: userId,
+                                currentPassword: currentPassword
+                            )
+                            try? await authService.signOut()
+                            await handleAuthChange(nil)
+                        },
+                        appLockAvailable: appLockAvailability.available,
+                        appLockEnabled: appLockEnabled,
+                        appLockLabel: appLockAvailability.label,
+                        onAppLockChange: { enabled in
+                            setAppLockEnabled(enabled)
+                        },
+                        onSignOut: {
+                            Task { _ = await authViewModel.signOut() }
+                        },
+                        onRefresh: {
+                            Task { await refreshLoadedData() }
+                        },
+                        onCurrencyChange: { [authService] newCurrency in
+                            Task {
+                                guard let userId = activeUserId else { return }
+                                try? await authService.updateCurrency(userId: userId, currency: newCurrency)
+                                await refreshLoadedData()
+                            }
+                        },
+                        onPhotoSelected: profilePhotoService != nil ? { [profilePhotoService] jpegData in
+                            guard let service = profilePhotoService,
+                                  let userId = activeUserId else {
+                                throw NSError(
+                                    domain: "SpendWiseNativePrototypeHostView",
+                                    code: 400,
+                                    userInfo: [NSLocalizedDescriptionKey: "Profile photo uploads are unavailable right now."]
+                                )
+                            }
+
+                            let url = try await service.uploadProfilePhoto(userId: userId, imageData: jpegData)
+                            try await service.updatePhotoURL(userId: userId, url: url)
+                            if var updatedProfile = activeProfile {
+                                updatedProfile.photoURL = url
+                                activeProfile = updatedProfile
+                            }
+                            return url
+                        } : nil,
+                        onPhotoPreviewChange: { jpegData in
+                            activeProfilePhotoData = jpegData
+                        },
+                        onManageCategories: categoryViewModel != nil ? {
+                            showCategoriesSheet = true
+                        } : nil
+                    )
+                    .sheet(isPresented: $showCategoriesSheet, onDismiss: {
+                        // Propagate category edits to Dashboard and Budget caches
+                        Task {
+                            if let cats = categoryViewModel?.activeExpenseCategories {
+                                budgetViewModel.setCategories(cats)
+                            }
+                            if let allCats = categoryViewModel?.categories {
+                                dashboardViewModel.userCategories = allCats
+                                CategoryIcon.userCategories = allCats
+                            }
+                            if let userId = activeUserId {
+                                await budgetViewModel.load(userId: userId)
+                                try? await dashboardViewModel.load(
+                                    userId: userId,
+                                    month: dashboardViewModel.lastMonth,
+                                    currencyCode: activeProfile?.currency ?? "USD"
+                                )
+                            }
+                        }
+                    }) {
+                        if let vm = categoryViewModel, let userId = activeUserId {
+                            ManageCategoriesView(viewModel: vm, userId: userId)
                         }
                     }
-                }) {
-                    if let vm = categoryViewModel, let userId = activeUserId {
-                        ManageCategoriesView(viewModel: vm, userId: userId)
+                    .tabItem {
+                        Label("Settings", systemImage: "gearshape.fill")
                     }
+                    .tag(3)
                 }
-                .tabItem {
-                    Label("Settings", systemImage: "gearshape.fill")
+                .tint(.white)
+                .toolbarBackground(SpendWiseColors.background, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+                .toolbarColorScheme(.dark, for: .tabBar)
+                .onAppear {
+                    let appearance = UITabBarAppearance()
+                    appearance.configureWithOpaqueBackground()
+                    appearance.backgroundColor = UIColor(SpendWiseColors.background)
+                    appearance.stackedLayoutAppearance.normal.iconColor = UIColor.white.withAlphaComponent(0.45)
+                    appearance.stackedLayoutAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]
+                    appearance.stackedLayoutAppearance.selected.iconColor = UIColor.white
+                    appearance.stackedLayoutAppearance.selected.titleTextAttributes = [.foregroundColor: UIColor.white]
+                    UITabBar.appearance().standardAppearance = appearance
+                    UITabBar.appearance().scrollEdgeAppearance = appearance
                 }
-                .tag(3)
+                // Tab swipe gesture removed — standard iOS tab app behavior
             }
-            .tint(.white)
-            .toolbarBackground(SpendWiseColors.background, for: .tabBar)
-            .toolbarBackground(.visible, for: .tabBar)
-            .toolbarColorScheme(.dark, for: .tabBar)
-            .onAppear {
-                let appearance = UITabBarAppearance()
-                appearance.configureWithOpaqueBackground()
-                appearance.backgroundColor = UIColor(SpendWiseColors.background)
-                appearance.stackedLayoutAppearance.normal.iconColor = UIColor.white.withAlphaComponent(0.45)
-                appearance.stackedLayoutAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]
-                appearance.stackedLayoutAppearance.selected.iconColor = UIColor.white
-                appearance.stackedLayoutAppearance.selected.titleTextAttributes = [.foregroundColor: UIColor.white]
-                UITabBar.appearance().standardAppearance = appearance
-                UITabBar.appearance().scrollEdgeAppearance = appearance
-            }
-            // Tab swipe gesture removed — standard iOS tab app behavior
 
         case .error(let message):
             errorView(message)
@@ -2282,7 +2324,7 @@ private struct SpendWiseNativePrototypeHostView: View {
     }
 
     private func loadingView(_ message: String) -> some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             ProgressView()
                 .tint(.white)
                 .controlSize(.large)
@@ -2330,10 +2372,12 @@ private struct SpendWiseNativePrototypeHostView: View {
     }
 
     private func startBootstrap() async {
+        isPreparingInitialExperience = true
         await startupCoordinator.start(month: monthKey)
         await refreshBudgetAlertAuthorization()
         await refreshBillReminderAuthorization()
         await refreshLoadedData()
+        isPreparingInitialExperience = false
     }
 
     private func handleAuthChange(_ userId: String?) async {
@@ -2345,6 +2389,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             shouldRequireUnlockOnActive = false
             isAppLocked = false
             appLockErrorMessage = nil
+            isPreparingInitialExperience = false
             stateStore.setPhase(.authRequired)
             #if canImport(SpendWiseNativeCore)
             await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
@@ -2353,22 +2398,41 @@ private struct SpendWiseNativePrototypeHostView: View {
             return
         }
 
+        isPreparingInitialExperience = true
         await startupCoordinator.start(month: monthKey)
         await refreshBudgetAlertAuthorization()
         await refreshBillReminderAuthorization()
         await refreshLoadedData()
+        isPreparingInitialExperience = false
     }
 
     private func refreshLoadedData() async {
         guard let snapshot = bootstrapper.snapshot else { return }
+        var didHavePartialFailure = false
         activeUserId = snapshot.userId
-        activeProfile = (try? await authService.loadProfile(userId: snapshot.userId)) ?? snapshot.profile
+        do {
+            activeProfile = try await authService.loadProfile(userId: snapshot.userId)
+        } catch {
+            activeProfile = snapshot.profile
+            didHavePartialFailure = true
+        }
         activeProfilePhotoData = nil
         await PushNotificationManager.shared.bindUser(snapshot.userId)
-        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: true)
-        try? await categoryService?.seedDefaultCategories(userId: snapshot.userId)
-        try? await categoryMigration?.migrateIfNeeded(userId: snapshot.userId)
+        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
+        do {
+            try await categoryService?.seedDefaultCategories(userId: snapshot.userId)
+        } catch {
+            didHavePartialFailure = true
+        }
+        do {
+            try await categoryMigration?.migrateIfNeeded(userId: snapshot.userId)
+        } catch {
+            didHavePartialFailure = true
+        }
         await categoryViewModel?.load(userId: snapshot.userId)
+        if categoryViewModel?.errorMessage != nil {
+            didHavePartialFailure = true
+        }
         if let cats = categoryViewModel?.activeExpenseCategories {
             budgetViewModel.setCategories(cats)
         }
@@ -2376,19 +2440,328 @@ private struct SpendWiseNativePrototypeHostView: View {
             dashboardViewModel.userCategories = allCats
             CategoryIcon.userCategories = allCats
         }
-        try? await dashboardViewModel.load(
-            userId: snapshot.userId,
-            month: snapshot.month,
-            currencyCode: activeProfile?.currency ?? "USD"
-        )
+        do {
+            try await dashboardViewModel.load(
+                userId: snapshot.userId,
+                month: snapshot.month,
+                currencyCode: activeProfile?.currency ?? "USD"
+            )
+        } catch {
+            didHavePartialFailure = true
+        }
         await expensesViewModel.load(
             userId: snapshot.userId,
             month: snapshot.month
         )
+        if expensesViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
+        await recurringCenterViewModel.load(userId: snapshot.userId)
+        if recurringCenterViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
         await budgetViewModel.load(userId: snapshot.userId)
+        if budgetViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
         await goalsViewModel.load(userId: snapshot.userId)
+        if goalsViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
         await syncBudgetAlerts()
         await syncBillReminders()
+        if didHavePartialFailure {
+            toastManager.show("Some data couldn't refresh. Pull to retry from the affected screen.", style: .info)
+        }
+    }
+
+    private func submitNewEntry(
+        userId: String,
+        draft: ExpenseDraft,
+        entryType: EntryType
+    ) async -> Bool {
+        pendingEntryToast = nil
+        var draftToSave = draft
+        var createdRecurringRuleId: String?
+        var createdRecurringRule: RecurringRule?
+
+        if entryType == .expense,
+           draft.isRecurring,
+           let frequency = draft.recurringFrequency {
+            let ruleId = UUID().uuidString
+            let rule = RecurringRule(
+                id: ruleId,
+                userId: userId,
+                note: recurringRuleTitle(for: draft),
+                amount: draft.amount,
+                category: draft.category,
+                categoryId: draft.categoryId,
+                currency: draft.currency,
+                frequency: frequency,
+                startDate: draft.date,
+                isActive: true,
+                createdAt: Date()
+            )
+            do {
+                try await recurringService.createRecurringRule(userId: userId, rule: rule)
+                await recurringCenterViewModel.applyCreatedRule(rule)
+                createdRecurringRuleId = ruleId
+                createdRecurringRule = rule
+                draftToSave.recurringId = ruleId
+            } catch {
+                if isLikelyOfflineError(error) {
+                    draftToSave.isRecurring = false
+                    draftToSave.recurringFrequency = nil
+                    draftToSave.recurringId = nil
+                    pendingEntryToast = PendingEntryToast(
+                        message: "Expense saved offline. Add the recurring bill when you're back online.",
+                        style: .info
+                    )
+                } else {
+                    toastManager.show(userFacingMessage(from: error), style: .error)
+                    return false
+                }
+            }
+        }
+
+        let success = await expensesViewModel.addExpense(userId: userId, draft: draftToSave)
+        guard success else {
+            if let createdRecurringRuleId {
+                _ = await recurringCenterViewModel.deleteRule(userId: userId, ruleId: createdRecurringRuleId)
+            }
+            return false
+        }
+
+        if pendingEntryToast == nil {
+            pendingEntryToast = PendingEntryToast(
+                message: defaultEntryToastMessage(for: draftToSave, entryType: entryType),
+                style: .success
+            )
+        }
+        schedulePostEntrySync(recurringChanged: createdRecurringRule != nil)
+        return true
+    }
+
+    private func submitEditedEntry(
+        userId: String,
+        existingExpense: Expense,
+        draft: ExpenseDraft
+    ) async -> Bool {
+        var patch = ExpensePatch(
+            amount: draft.amount,
+            amountHome: draft.amountHome,
+            exchangeRate: draft.exchangeRate,
+            category: draft.category,
+            categoryId: draft.categoryId,
+            note: draft.note,
+            merchant: draft.merchant.isEmpty ? nil : draft.merchant,
+            date: draft.date,
+            currency: draft.currency,
+            type: draft.type,
+            isRecurring: draft.type == .expense ? draft.isRecurring : false
+        )
+
+        guard draft.type == .expense else {
+            let success = await expensesViewModel.updateExpense(
+                userId: userId,
+                expenseId: existingExpense.id,
+                patch: patch
+            )
+            if success {
+                schedulePostEntrySync(recurringChanged: false)
+            }
+            return success
+        }
+
+        let existingRule = await recurringRule(for: userId, recurringId: existingExpense.recurringId)
+        var createdRuleId: String?
+        var deletedRuleForRollback: RecurringRule?
+        var updatedRuleRollback: RecurringRule?
+
+        do {
+            if draft.isRecurring {
+                let resolvedFrequency = draft.recurringFrequency ?? existingRule?.frequency
+                guard let resolvedFrequency else {
+                    toastManager.show("Couldn't load the current recurring frequency. Please try again.", style: .error)
+                    return false
+                }
+                let ruleTitle = recurringRuleTitle(for: draft)
+
+                if let ruleId = existingExpense.recurringId {
+                    let updatedRule = RecurringRule(
+                        id: ruleId,
+                        userId: userId,
+                        note: ruleTitle,
+                        amount: draft.amount,
+                        category: draft.category,
+                        categoryId: draft.categoryId,
+                        currency: draft.currency,
+                        frequency: resolvedFrequency,
+                        startDate: draft.date,
+                        isActive: true,
+                        createdAt: existingRule?.createdAt
+                    )
+                    if let existingRule {
+                        updatedRuleRollback = existingRule
+                    }
+                    try await recurringService.updateRecurringRule(userId: userId, rule: updatedRule)
+                    await recurringCenterViewModel.applyUpdatedRule(updatedRule)
+                    patch.recurringId = ruleId
+                } else {
+                    let ruleId = UUID().uuidString
+                    let newRule = RecurringRule(
+                        id: ruleId,
+                        userId: userId,
+                        note: ruleTitle,
+                        amount: draft.amount,
+                        category: draft.category,
+                        categoryId: draft.categoryId,
+                        currency: draft.currency,
+                        frequency: resolvedFrequency,
+                        startDate: draft.date,
+                        isActive: true,
+                        createdAt: Date()
+                    )
+                    try await recurringService.createRecurringRule(userId: userId, rule: newRule)
+                    await recurringCenterViewModel.applyCreatedRule(newRule)
+                    createdRuleId = ruleId
+                    patch.recurringId = ruleId
+                }
+            } else {
+                patch.recurringId = nil
+                if let existingRecurringId = existingExpense.recurringId {
+                    if let existingRule {
+                        deletedRuleForRollback = existingRule
+                    }
+                    try await recurringService.deleteRecurringRule(userId: userId, ruleId: existingRecurringId)
+                    await recurringCenterViewModel.applyDeletedRule(userId: userId, ruleId: existingRecurringId)
+                }
+            }
+
+            let success = await expensesViewModel.updateExpense(
+                userId: userId,
+                expenseId: existingExpense.id,
+                patch: patch
+            )
+
+            if success {
+                schedulePostEntrySync(recurringChanged: draft.isRecurring || existingExpense.recurringId != nil)
+                return true
+            }
+
+            if let createdRuleId {
+                try? await recurringService.deleteRecurringRule(userId: userId, ruleId: createdRuleId)
+                await recurringCenterViewModel.applyDeletedRule(userId: userId, ruleId: createdRuleId)
+            }
+            if let deletedRuleForRollback {
+                try? await recurringService.createRecurringRule(userId: userId, rule: deletedRuleForRollback)
+                await recurringCenterViewModel.applyCreatedRule(deletedRuleForRollback)
+            }
+            if let updatedRuleRollback {
+                try? await recurringService.updateRecurringRule(userId: userId, rule: updatedRuleRollback)
+                await recurringCenterViewModel.applyUpdatedRule(updatedRuleRollback)
+            }
+            return false
+        } catch {
+            if let createdRuleId {
+                try? await recurringService.deleteRecurringRule(userId: userId, ruleId: createdRuleId)
+                await recurringCenterViewModel.applyDeletedRule(userId: userId, ruleId: createdRuleId)
+            }
+            if let deletedRuleForRollback {
+                try? await recurringService.createRecurringRule(userId: userId, rule: deletedRuleForRollback)
+                await recurringCenterViewModel.applyCreatedRule(deletedRuleForRollback)
+            }
+            if let updatedRuleRollback {
+                try? await recurringService.updateRecurringRule(userId: userId, rule: updatedRuleRollback)
+                await recurringCenterViewModel.applyUpdatedRule(updatedRuleRollback)
+            }
+            toastManager.show(error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    private func recurringRuleTitle(for draft: ExpenseDraft) -> String {
+        let merchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !merchant.isEmpty {
+            return merchant
+        }
+
+        let note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            return note
+        }
+
+        let fallback = draft.category.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? "Recurring Bill" : fallback
+    }
+
+    private func recurringRule(
+        for userId: String,
+        recurringId: String?
+    ) async -> RecurringRule? {
+        guard let recurringId, !recurringId.isEmpty else { return nil }
+        if let cached = expensesViewModel.recurringRules.first(where: { $0.id == recurringId }) {
+            return cached
+        }
+        return try? await recurringService
+            .recurringRules(userId: userId)
+            .first(where: { $0.id == recurringId })
+    }
+
+    private func defaultEntryToastMessage(for draft: ExpenseDraft, entryType: EntryType) -> String {
+        if entryType == .income {
+            return "Income added"
+        }
+        return draft.isRecurring ? "Expense and recurring bill added" : "Expense added"
+    }
+
+    private func schedulePostEntrySync(recurringChanged: Bool) {
+        Task {
+            if recurringChanged {
+                await syncBillReminders()
+            }
+        }
+    }
+
+    private func consumePendingEntryToast(
+        fallbackMessage: String,
+        fallbackStyle: ToastStyle
+    ) -> PendingEntryToast {
+        defer { pendingEntryToast = nil }
+        return pendingEntryToast ?? PendingEntryToast(message: fallbackMessage, style: fallbackStyle)
+    }
+
+    private func userFacingMessage(from error: Error) -> String {
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? "Operation failed." : fallback
+    }
+
+    private func isLikelyOfflineError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            let offlineCodes: Set<Int> = [
+                NSURLErrorNotConnectedToInternet,
+                NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotFindHost,
+                NSURLErrorCannotConnectToHost,
+                NSURLErrorDNSLookupFailed,
+                NSURLErrorTimedOut
+            ]
+            if offlineCodes.contains(nsError.code) {
+                return true
+            }
+        }
+
+        let message = nsError.localizedDescription.lowercased()
+        return message.contains("offline")
+            || message.contains("network")
+            || message.contains("internet")
     }
 
     private func refreshBudgetAlertAuthorization() async {
@@ -2431,6 +2804,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
 
         if status.isAuthorized {
+            await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
             toastManager.show("Budget alerts enabled", style: .success)
             await syncBudgetAlerts()
         }
@@ -2477,6 +2851,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
 
         if status.isAuthorized {
+            await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
             toastManager.show("Bill reminders enabled", style: .success)
             await syncBillReminders()
         }

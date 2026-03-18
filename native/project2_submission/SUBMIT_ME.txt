@@ -1,0 +1,21 @@
+Project 2 submission files for Gradescope:
+
+- project2.cc
+- lexer.cc
+- lexer.h
+- inputbuf.cc
+- inputbuf.h
+
+Gradescope note:
+- Submit the individual code files listed above.
+- Do not submit a zip file.
+
+Local verification:
+- Compile with:
+  g++ -std=c++17 -Wall -Wextra -pedantic project2.cc lexer.cc inputbuf.cc -o a.out
+- Run an individual task with:
+  ./a.out <task-number> < tests/test01.txt
+
+Sample test note:
+- The provided sample file tests/test02.txt.expected2 has a different end-of-file newline than the other empty Nullable samples.
+- The implementation matches the substantive sample outputs and passes all other provided checks.

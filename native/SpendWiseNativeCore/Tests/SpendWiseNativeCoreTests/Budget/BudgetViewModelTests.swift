@@ -5,6 +5,10 @@ import Foundation
 @MainActor
 @Suite("BudgetViewModel")
 struct BudgetViewModelTests {
+    private func settleMutationObserver() async {
+        await Task.yield()
+        await Task.yield()
+    }
 
     private func makeViewModel(
         budget: BudgetData? = nil,
@@ -264,5 +268,33 @@ struct BudgetViewModelTests {
         #expect(vm.totalSpent == 0)
         #expect(vm.spentByCategory.isEmpty)
         #expect(vm.isEditing == false)
+    }
+
+    @Test("Expense mutation updates budget spending without reload")
+    func expenseMutationUpdatesBudgetSpendingWithoutReload() async {
+        let budget = BudgetData(overall: 500, categories: ["food": 500])
+        let expenses = [
+            Expense(
+                id: "e1", userId: "u1", note: "Lunch",
+                category: "food", amount: 20, currency: "USD",
+                date: Date(), month: "2025-03", type: .expense
+            )
+        ]
+        let vm = makeViewModel(budget: budget, expenses: expenses)
+        await vm.load(userId: "u1")
+        #expect(vm.totalSpent == 20)
+
+        ExpenseMutationCenter.post(.deleted(
+            Expense(
+                id: "e1", userId: "u1", note: "Lunch",
+                category: "food", amount: 20, currency: "USD",
+                date: Date(), month: "2025-03", type: .expense
+            )
+        ))
+        await settleMutationObserver()
+
+        #expect(vm.totalSpent == 0)
+        #expect(vm.spentByCategory.isEmpty)
+        #expect(vm.remaining == 500)
     }
 }

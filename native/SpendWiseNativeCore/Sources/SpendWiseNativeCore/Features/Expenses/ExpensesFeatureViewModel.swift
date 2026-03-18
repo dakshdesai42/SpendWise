@@ -90,6 +90,8 @@ public final class ExpensesFeatureViewModel {
     private let upcomingBillsCalculator: UpcomingBillsCalculator
     private let calendar: Calendar
     private let offlineQueue: OfflineExpenseMutationQueue
+    @ObservationIgnored private var loadRequestID = 0
+    @ObservationIgnored private var lastSuccessfulMonth: String?
 
     public init(
         month: String = MonthKeyFormatter.monthKey(for: Date()),
@@ -113,23 +115,39 @@ public final class ExpensesFeatureViewModel {
         referenceDate: Date = Date(),
         daysAhead: Int = 30
     ) async {
+        loadRequestID += 1
+        let requestID = loadRequestID
+        let previousSuccessfulMonth = lastSuccessfulMonth
+
         if let requestedMonth {
             month = requestedMonth
         }
+        let didChangeMonth = previousSuccessfulMonth != nil && previousSuccessfulMonth != month
 
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if requestID == loadRequestID {
+                isLoading = false
+            }
+        }
         errorMessage = nil
         syncMessage = nil
 
         let flushedOfflineChanges = await flushPendingMutations(userId: userId)
-        pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+        let initialPendingCount = await offlineQueue.pendingCount(userId: userId)
+        guard requestID == loadRequestID else { return }
+        pendingOfflineMutations = initialPendingCount
         if flushedOfflineChanges > 0 {
             syncMessage = "Synced \(flushedOfflineChanges) offline \(flushedOfflineChanges == 1 ? "change" : "changes")."
         }
 
         do {
-            try await recurringService.autoPost(userId: userId, month: month)
+            var didHaveRecurringSyncFailure = false
+            do {
+                try await recurringService.autoPost(userId: userId, month: month)
+            } catch {
+                didHaveRecurringSyncFailure = true
+            }
 
             async let loadedExpenses = expensesService.expenses(userId: userId, month: month)
             async let loadedRules = recurringService.recurringRules(userId: userId)
@@ -142,6 +160,7 @@ public final class ExpensesFeatureViewModel {
             let nextExpenses = try await loadedExpenses
             let nextRules = try await loadedRules
             let nextSkippedKeys = try await skippedKeys
+            guard requestID == loadRequestID else { return }
 
             let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
             let mergedExpenses = applyOfflineMutations(
@@ -160,30 +179,43 @@ public final class ExpensesFeatureViewModel {
                 skippedOccurrenceKeys: nextSkippedKeys
             )
             applyFilter()
-            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            lastSuccessfulMonth = month
+            let refreshedPendingCount = await offlineQueue.pendingCount(userId: userId)
+            guard requestID == loadRequestID else { return }
+            pendingOfflineMutations = refreshedPendingCount
             if pendingOfflineMutations > 0 {
                 syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+            } else if didHaveRecurringSyncFailure {
+                syncMessage = "Some recurring activity couldn't sync yet. Pull to retry."
             }
         } catch {
+            guard requestID == loadRequestID else { return }
             if isLikelyOfflineError(error) {
                 let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
                 if !pendingMutations.isEmpty {
                     let mergedExpenses = applyOfflineMutations(
                         pendingMutations,
-                        to: expenses,
+                        to: didChangeMonth ? [] : expenses,
                         month: month
                     )
                     expenses = sortByDateDescending(mergedExpenses.map(normalizeExpense))
                     summary = ExpenseSummaryCalculator.summarize(expenses)
                     applyFilter()
+                } else if didChangeMonth {
+                    clearMonthScopedState()
                 }
 
-                pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+                let refreshedPendingCount = await offlineQueue.pendingCount(userId: userId)
+                guard requestID == loadRequestID else { return }
+                pendingOfflineMutations = refreshedPendingCount
                 if pendingOfflineMutations > 0 {
                     syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
                 }
                 errorMessage = "You're offline. New entries save locally and sync when connection returns."
             } else {
+                if didChangeMonth {
+                    clearMonthScopedState()
+                }
                 errorMessage = Self.userFacingMessage(from: error)
             }
         }
@@ -237,10 +269,11 @@ public final class ExpensesFeatureViewModel {
             recurringId: draft.recurringId,
             recurringOccurrenceKey: draft.recurringOccurrenceKey
         )
+        mergeOrAppend(expense)
+        ExpenseMutationCenter.post(.added(expense))
 
         do {
             try await expensesService.addExpense(expense)
-            mergeOrAppend(expense)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -248,6 +281,8 @@ public final class ExpensesFeatureViewModel {
             return true
         } catch {
             guard isLikelyOfflineError(error) else {
+                removeExpenseIfNeeded(id: expense.id)
+                ExpenseMutationCenter.post(.deleted(expense))
                 errorMessage = Self.userFacingMessage(from: error)
                 return false
             }
@@ -279,6 +314,14 @@ public final class ExpensesFeatureViewModel {
         errorMessage = nil
 
         let updatedDate = patch.date.map { calendar.startOfDay(for: $0) } ?? existing.date
+        let updatedRecurringId: String?
+        if let patchRecurringId = patch.recurringId {
+            updatedRecurringId = patchRecurringId
+        } else if patch.isRecurring == false {
+            updatedRecurringId = nil
+        } else {
+            updatedRecurringId = existing.recurringId
+        }
         let updated = Expense(
             id: existing.id,
             userId: existing.userId,
@@ -294,14 +337,15 @@ public final class ExpensesFeatureViewModel {
             month: MonthKeyFormatter.monthKey(for: updatedDate, calendar: calendar),
             type: patch.type ?? existing.type,
             isRecurring: patch.isRecurring ?? existing.isRecurring,
-            recurringId: patch.recurringId ?? existing.recurringId,
+            recurringId: updatedRecurringId,
             recurringOccurrenceKey: patch.recurringOccurrenceKey ?? existing.recurringOccurrenceKey
         )
+        removeExpenseIfNeeded(id: expenseId)
+        mergeOrAppend(updated)
+        ExpenseMutationCenter.post(.updated(previous: existing, current: updated))
 
         do {
             try await expensesService.updateExpense(updated)
-            removeExpenseIfNeeded(id: expenseId)
-            mergeOrAppend(updated)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -309,6 +353,9 @@ public final class ExpensesFeatureViewModel {
             return true
         } catch {
             guard isLikelyOfflineError(error) else {
+                removeExpenseIfNeeded(id: updated.id)
+                mergeOrAppend(existing)
+                ExpenseMutationCenter.post(.updated(previous: updated, current: existing))
                 errorMessage = Self.userFacingMessage(from: error)
                 return false
             }
@@ -331,13 +378,19 @@ public final class ExpensesFeatureViewModel {
 
     public func deleteExpense(userId: String, expenseId: String) async -> Bool {
         guard !isMutating else { return false }
+        guard let existing = expenses.first(where: { $0.id == expenseId }) else {
+            errorMessage = "Expense not found."
+            return false
+        }
+
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
+        removeExpenseIfNeeded(id: expenseId)
+        ExpenseMutationCenter.post(.deleted(existing))
 
         do {
             try await expensesService.deleteExpense(userId: userId, expenseId: expenseId, month: month)
-            removeExpenseIfNeeded(id: expenseId)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -345,6 +398,8 @@ public final class ExpensesFeatureViewModel {
             return true
         } catch {
             guard isLikelyOfflineError(error) else {
+                mergeOrAppend(existing)
+                ExpenseMutationCenter.post(.added(existing))
                 errorMessage = Self.userFacingMessage(from: error)
                 return false
             }
@@ -408,6 +463,13 @@ public final class ExpensesFeatureViewModel {
         expenses = sortByDateDescending(expenses)
         summary = ExpenseSummaryCalculator.summarize(expenses)
         applyFilter()
+    }
+
+    private func clearMonthScopedState() {
+        expenses = []
+        summary = .empty
+        filteredExpenses = []
+        upcomingBills = []
     }
 
     private func applyFilter() {

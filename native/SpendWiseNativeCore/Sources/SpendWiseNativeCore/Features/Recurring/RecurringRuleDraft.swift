@@ -1,6 +1,7 @@
 import Foundation
 
 public struct RecurringRuleDraft: Equatable, Sendable {
+    public var ruleId: String?
     public var note: String
     public var amount: Decimal
     public var category: String
@@ -11,6 +12,7 @@ public struct RecurringRuleDraft: Equatable, Sendable {
     public var isActive: Bool
 
     public init(
+        ruleId: String? = nil,
         note: String,
         amount: Decimal,
         category: String,
@@ -20,6 +22,7 @@ public struct RecurringRuleDraft: Equatable, Sendable {
         startDate: Date,
         isActive: Bool = true
     ) {
+        self.ruleId = ruleId
         self.note = note
         self.amount = amount
         self.category = category

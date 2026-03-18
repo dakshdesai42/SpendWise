@@ -19,7 +19,7 @@ public struct NativeAuthView: View {
                         Circle()
                             .fill(
                                 LinearGradient(
-                                    colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentPurple],
+                                    colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentCyan],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )

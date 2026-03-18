@@ -1,14 +1,15 @@
 import Foundation
 
 public enum DefaultCategories {
-    // Color hex values derived from SpendWiseColors:
-    // accentBlue:   #0A84FF  (10, 132, 255)
-    // accentGreen:  #32D74B  (50, 215, 75)
-    // accentOrange: #FF9F0A  (255, 159, 10)
-    // accentRed:    #FF453A  (255, 69, 58)
-    // accentPurple: #BF5AF2  (191, 90, 242)
-    // accentCyan:   #64D2FF  (100, 210, 255)
-    // accentPink:   #FF375F  (255, 55, 95)
+    // Category palette aligned with the app's core accent system:
+    // blue:       #0A84FF
+    // cyan:       #64D2FF
+    // green:      #32D74B
+    // orange:     #FF9F0A
+    // pink:       #FF375F
+    // red:        #FF453A
+    // yellow:     #FFD60A
+    // gray:       #8E8E93
 
     /// System expense categories matching the current hardcoded lists.
     public static func expense(userId: String) -> [SpendCategory] {
@@ -16,7 +17,7 @@ public enum DefaultCategories {
             SpendCategory(id: "system_food", userId: userId, name: "food", type: .expense,
                      icon: "fork.knife", colorHex: "#0A84FF", sortOrder: 0, isSystem: true),
             SpendCategory(id: "system_transport", userId: userId, name: "transport", type: .expense,
-                     icon: "car.fill", colorHex: "#BF5AF2", sortOrder: 1, isSystem: true),
+                     icon: "car.fill", colorHex: "#64D2FF", sortOrder: 1, isSystem: true),
             SpendCategory(id: "system_rent", userId: userId, name: "rent", type: .expense,
                      icon: "house.fill", colorHex: "#32D74B", sortOrder: 2, isSystem: true),
             SpendCategory(id: "system_entertainment", userId: userId, name: "entertainment", type: .expense,
@@ -28,9 +29,9 @@ public enum DefaultCategories {
             SpendCategory(id: "system_health", userId: userId, name: "health", type: .expense,
                      icon: "heart.fill", colorHex: "#FF453A", sortOrder: 6, isSystem: true),
             SpendCategory(id: "system_subscription", userId: userId, name: "subscription", type: .expense,
-                     icon: "repeat", colorHex: "#BF5AF2", sortOrder: 7, isSystem: true),
+                     icon: "repeat", colorHex: "#FFD60A", sortOrder: 7, isSystem: true),
             SpendCategory(id: "system_utilities", userId: userId, name: "utilities", type: .expense,
-                     icon: "bolt.fill", colorHex: "#FF9F0A", sortOrder: 8, isSystem: true),
+                     icon: "bolt.fill", colorHex: "#32D74B", sortOrder: 8, isSystem: true),
             SpendCategory(id: "system_other_expense", userId: userId, name: "other", type: .expense,
                      icon: "ellipsis.circle.fill", colorHex: "#8E8E93", sortOrder: 9, isSystem: true),
         ]
@@ -42,15 +43,15 @@ public enum DefaultCategories {
             SpendCategory(id: "system_salary", userId: userId, name: "salary", type: .income,
                      icon: "banknote.fill", colorHex: "#32D74B", sortOrder: 0, isSystem: true),
             SpendCategory(id: "system_freelance", userId: userId, name: "freelance", type: .income,
-                     icon: "laptopcomputer", colorHex: "#64D2FF", sortOrder: 1, isSystem: true),
+                     icon: "laptopcomputer", colorHex: "#0A84FF", sortOrder: 1, isSystem: true),
             SpendCategory(id: "system_investment", userId: userId, name: "investment", type: .income,
-                     icon: "chart.line.uptrend.xyaxis", colorHex: "#0A84FF", sortOrder: 2, isSystem: true),
+                     icon: "chart.line.uptrend.xyaxis", colorHex: "#64D2FF", sortOrder: 2, isSystem: true),
             SpendCategory(id: "system_gift", userId: userId, name: "gift", type: .income,
                      icon: "gift.fill", colorHex: "#FF375F", sortOrder: 3, isSystem: true),
             SpendCategory(id: "system_refund", userId: userId, name: "refund", type: .income,
                      icon: "arrow.uturn.backward.circle.fill", colorHex: "#FF9F0A", sortOrder: 4, isSystem: true),
             SpendCategory(id: "system_rental", userId: userId, name: "rental", type: .income,
-                     icon: "building.2.fill", colorHex: "#BF5AF2", sortOrder: 5, isSystem: true),
+                     icon: "building.2.fill", colorHex: "#64D2FF", sortOrder: 5, isSystem: true),
             SpendCategory(id: "system_other_income", userId: userId, name: "other", type: .income,
                      icon: "ellipsis.circle.fill", colorHex: "#8E8E93", sortOrder: 6, isSystem: true),
         ]

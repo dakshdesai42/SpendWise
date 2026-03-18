@@ -4,6 +4,10 @@ import SpendWiseNativeCore
 
 final class FirebaseCategoryService: CategoryService {
     private let db = Firestore.firestore()
+    private static let legacyPaletteHexes: Set<String> = [
+        "#0A84FF", "#32D74B", "#FF9F0A", "#FF453A",
+        "#BF5AF2", "#64D2FF", "#FF375F", "#8E8E93"
+    ]
 
     private func categoriesCollection(userId: String) -> CollectionReference {
         db.collection("users").document(userId).collection("categories")
@@ -73,24 +77,48 @@ final class FirebaseCategoryService: CategoryService {
     }
 
     func seedDefaultCategories(userId: String) async throws {
-        let existing = try await categoriesCollection(userId: userId).limit(to: 1).getDocuments()
-        guard existing.documents.isEmpty else { return }
-
+        let snapshot = try await categoriesCollection(userId: userId).getDocuments()
+        let existingDocsById = Dictionary(uniqueKeysWithValues: snapshot.documents.map { ($0.documentID, $0) })
         let batch = db.batch()
         let allDefaults = DefaultCategories.all(userId: userId)
+        var didStageChanges = false
+
         for category in allDefaults {
             let ref = categoriesCollection(userId: userId).document(category.id)
-            batch.setData([
-                "name": category.name,
-                "type": category.type.rawValue,
-                "icon": category.icon,
-                "colorHex": category.colorHex,
-                "sortOrder": category.sortOrder,
-                "isSystem": category.isSystem,
-                "isArchived": false,
-                "createdAt": FieldValue.serverTimestamp()
-            ], forDocument: ref)
+            if let existing = existingDocsById[category.id] {
+                let data = existing.data()
+                let existingColorHex = (data["colorHex"] as? String ?? "").uppercased()
+                let existingIcon = data["icon"] as? String ?? "ellipsis.circle.fill"
+                let existingName = (data["name"] as? String ?? "").lowercased()
+                let shouldRefreshStyle =
+                    (existingIcon == category.icon && Self.legacyPaletteHexes.contains(existingColorHex))
+                    || (existingName == category.name.lowercased() && existingColorHex != category.colorHex.uppercased())
+
+                guard shouldRefreshStyle else { continue }
+
+                batch.updateData([
+                    "colorHex": category.colorHex,
+                    "sortOrder": category.sortOrder,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ], forDocument: ref)
+                didStageChanges = true
+            } else {
+                batch.setData([
+                    "name": category.name,
+                    "type": category.type.rawValue,
+                    "icon": category.icon,
+                    "colorHex": category.colorHex,
+                    "sortOrder": category.sortOrder,
+                    "isSystem": category.isSystem,
+                    "isArchived": false,
+                    "createdAt": FieldValue.serverTimestamp()
+                ], forDocument: ref)
+                didStageChanges = true
+            }
         }
-        try await batch.commit()
+
+        if didStageChanges {
+            try await batch.commit()
+        }
     }
 }
