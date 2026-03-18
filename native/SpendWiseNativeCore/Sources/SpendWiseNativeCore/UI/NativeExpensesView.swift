@@ -14,6 +14,7 @@ public struct NativeExpensesView: View {
     @State private var showFilterSheet = false
     @State private var searchText: String = ""
     @State private var searchDebounceTask: Task<Void, Never>?
+    @State private var monthLoadTask: Task<Void, Never>?
 
     public init(
         viewModel: ExpensesFeatureViewModel,
@@ -140,7 +141,7 @@ public struct NativeExpensesView: View {
             Button {
                 HapticFeedback.selection()
                 viewModel.moveToPreviousMonth()
-                Task { await viewModel.load(userId: userId) }
+                scheduleMonthLoad()
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -163,7 +164,7 @@ public struct NativeExpensesView: View {
             Button {
                 HapticFeedback.selection()
                 viewModel.moveToNextMonth()
-                Task { await viewModel.load(userId: userId) }
+                scheduleMonthLoad()
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 16, weight: .semibold))
@@ -185,6 +186,13 @@ public struct NativeExpensesView: View {
 
     private var isCurrentMonth: Bool {
         viewModel.month == MonthKeyFormatter.monthKey(for: Date())
+    }
+
+    private func scheduleMonthLoad() {
+        monthLoadTask?.cancel()
+        monthLoadTask = Task {
+            await viewModel.load(userId: userId)
+        }
     }
 
     // MARK: - Search Field
@@ -623,7 +631,7 @@ public struct NativeExpensesView: View {
                 HStack(spacing: SpendWiseSpacing.md) {
                     Image(systemName: "repeat")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentPurple : SpendWiseColors.textTertiary)
+                        .foregroundStyle(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentCyan : SpendWiseColors.textTertiary)
 
                     Text("Recurring only")
                         .font(SpendWiseFont.callout)
@@ -633,7 +641,7 @@ public struct NativeExpensesView: View {
 
                     Image(systemName: viewModel.advancedFilter.recurringOnly ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 20))
-                        .foregroundStyle(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentPurple : SpendWiseColors.textTertiary)
+                        .foregroundStyle(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentCyan : SpendWiseColors.textTertiary)
                 }
                 .padding(.horizontal, SpendWiseSpacing.lg)
                 .padding(.vertical, SpendWiseSpacing.md)
@@ -641,7 +649,7 @@ public struct NativeExpensesView: View {
                 .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                        .strokeBorder(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentPurple.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: viewModel.advancedFilter.recurringOnly ? 1.5 : 0.5)
+                        .strokeBorder(viewModel.advancedFilter.recurringOnly ? SpendWiseColors.accentCyan.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: viewModel.advancedFilter.recurringOnly ? 1.5 : 0.5)
                 )
             }
             .buttonStyle(.plain)
@@ -796,46 +804,49 @@ public struct NativeExpensesView: View {
             ForEach(groupedExpenses, id: \.key) { group in
                 Section {
                     ForEach(group.expenses) { expense in
-                        expenseRow(expense)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                        Button {
+                            HapticFeedback.light()
+                            onEditExpense?(expense)
+                        } label: {
+                            expenseRow(expense)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens this entry for editing.")
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button {
                                 HapticFeedback.light()
                                 onEditExpense?(expense)
+                            } label: {
+                                Label("Edit", systemImage: "square.and.pencil")
                             }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    expenseToDelete = expense
-                                    showDeleteConfirm = true
-                                } label: {
-                                    Label("Delete", systemImage: "trash.fill")
-                                }
+                            .tint(SpendWiseColors.accentBlue)
+
+                            Button(role: .destructive) {
+                                HapticFeedback.light()
+                                expenseToDelete = expense
+                                showDeleteConfirm = true
+                            } label: {
+                                Label("Delete", systemImage: "trash")
                             }
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                Button {
-                                    HapticFeedback.light()
-                                    onEditExpense?(expense)
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .tint(SpendWiseColors.accentBlue)
+                        }
+                        .contextMenu {
+                            Button {
+                                HapticFeedback.light()
+                                onEditExpense?(expense)
+                            } label: {
+                                Label("Edit", systemImage: "square.and.pencil")
                             }
-                            .contextMenu {
-                                Button {
-                                    HapticFeedback.light()
-                                    onEditExpense?(expense)
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    expenseToDelete = expense
-                                    showDeleteConfirm = true
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
+                            Button(role: .destructive) {
+                                HapticFeedback.light()
+                                expenseToDelete = expense
+                                showDeleteConfirm = true
+                            } label: {
+                                Label("Delete", systemImage: "trash")
                             }
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
                     }
                 } header: {
                     dateHeader(group.key)
@@ -942,10 +953,10 @@ public struct NativeExpensesView: View {
                             Text("Recurring")
                                 .font(.system(size: 9, weight: .semibold))
                         }
-                        .foregroundStyle(SpendWiseColors.accentPurple)
+                        .foregroundStyle(SpendWiseColors.accentCyan)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
-                        .background(SpendWiseColors.accentPurple.opacity(0.1))
+                        .background(SpendWiseColors.accentCyan.opacity(0.1))
                         .clipShape(Capsule())
                     }
                 }
@@ -1046,9 +1057,11 @@ public struct NativeExpensesView: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
+                .glassEffect(.regular.tint(.blue), in: .circle)
         }
+        .contentShape(Circle())
         .buttonStyle(.plain)
+        .accessibilityLabel("Add expense")
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)
     }

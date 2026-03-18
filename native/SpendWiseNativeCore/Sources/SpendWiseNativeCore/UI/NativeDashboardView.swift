@@ -24,7 +24,9 @@ public struct NativeDashboardView: View {
     private let onBillsTap: (() -> Void)?
 
     @State private var showAddMenu = false
+    @State private var showAllCategories = false
     @State private var displayMonth: String
+    @State private var monthLoadTask: Task<Void, Never>?
 
     private let profileAvatarSize: CGFloat = 48
 
@@ -59,22 +61,35 @@ public struct NativeDashboardView: View {
                         .padding(.bottom, SpendWiseSpacing.xxxl)
 
                     VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
-                        priorityCard
-                        if let budget = viewModel.monthlyBudget {
-                            budgetProgressCard(budget: budget)
-                        }
-                        if !viewModel.upcomingBills.isEmpty {
-                            upcomingBillsSection
-                        }
-                        goalsSection
-                        if let recap = viewModel.monthlyRecap {
-                            monthlyRecapSection(recap)
-                        }
-                        if !viewModel.monthlyTrends.isEmpty || !viewModel.categoryBreakdown.isEmpty {
-                            analysisSection
-                        }
-                        if !viewModel.monthOverMonthInsights.isEmpty {
-                            insightsSection
+                        if viewModel.isLoading && !hasDashboardContent {
+                            dashboardLoadingState
+                        } else if let error = viewModel.errorMessage, !hasDashboardContent {
+                            dashboardErrorState(error)
+                        } else {
+                            if let error = viewModel.errorMessage {
+                                dashboardErrorBanner(error)
+                            }
+                            if viewModel.isLoading {
+                                dashboardLoadingBanner
+                            }
+
+                            priorityCard
+                            if let budget = viewModel.monthlyBudget {
+                                budgetProgressCard(budget: budget)
+                            }
+                            goalsSection
+                            if !viewModel.upcomingBills.isEmpty {
+                                upcomingBillsSection
+                            }
+                            if let recap = viewModel.monthlyRecap {
+                                monthlyRecapSection(recap)
+                            }
+                            if !viewModel.monthlyTrends.isEmpty || !viewModel.categoryBreakdown.isEmpty {
+                                analysisSection
+                            }
+                            if !viewModel.monthOverMonthInsights.isEmpty {
+                                insightsSection
+                            }
                         }
                         Spacer(minLength: 100)
                     }
@@ -85,7 +100,11 @@ public struct NativeDashboardView: View {
             .refreshable {
                 HapticFeedback.light()
                 guard !userId.isEmpty else { return }
-                try? await viewModel.load(userId: userId, month: displayMonth, currencyCode: profile?.currency ?? "USD")
+                do {
+                    try await viewModel.load(userId: userId, month: displayMonth, currencyCode: profile?.currency ?? "USD")
+                } catch {
+                    // `viewModel.errorMessage` already reflects the failure.
+                }
             }
 
             // Floating Add Button
@@ -94,6 +113,90 @@ public struct NativeDashboardView: View {
                 .padding(.bottom, SpendWiseSpacing.xxl)
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
+        .sheet(isPresented: $showAllCategories) {
+            allCategoriesSheet
+        }
+    }
+
+    private var hasDashboardContent: Bool {
+        viewModel.transactionCount > 0
+            || viewModel.totalSpent > .zero
+            || viewModel.totalIncome > .zero
+            || viewModel.monthlyBudget != nil
+            || !viewModel.upcomingBills.isEmpty
+            || !viewModel.activeGoals.isEmpty
+            || viewModel.monthlyRecap != nil
+            || !viewModel.monthlyTrends.isEmpty
+            || !viewModel.monthOverMonthInsights.isEmpty
+    }
+
+    private var dashboardLoadingState: some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            ForEach(0..<3, id: \.self) { index in
+                RoundedRectangle(cornerRadius: index == 0 ? SpendWiseRadius.xl : SpendWiseRadius.lg, style: .continuous)
+                    .fill(SpendWiseColors.surface)
+                    .frame(height: index == 0 ? 140 : 96)
+            }
+        }
+    }
+
+    private var dashboardLoadingBanner: some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(SpendWiseColors.accentBlue)
+            Text("Refreshing dashboard…")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+        }
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func dashboardErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text(message)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.accentOrange)
+        }
+        .padding(SpendWiseSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SpendWiseColors.accentOrange.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func dashboardErrorState(_ message: String) -> some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text("Couldn't refresh Home")
+                .font(SpendWiseFont.headline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+            Text(message)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .multilineTextAlignment(.center)
+            Button("Try Again") {
+                HapticFeedback.light()
+                guard !userId.isEmpty else { return }
+                scheduleDashboardLoad(for: displayMonth)
+            }
+            .font(SpendWiseFont.callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .background(SpendWiseColors.accentBlue)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     // MARK: - Hero Section
@@ -202,9 +305,11 @@ public struct NativeDashboardView: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
+                .glassEffect(.regular.tint(.blue), in: .circle)
         }
+        .contentShape(Circle())
         .buttonStyle(.plain)
+        .accessibilityLabel("Add new entry")
         .confirmationDialog("Add new entry", isPresented: $showAddMenu, titleVisibility: .hidden) {
             Button {
                 HapticFeedback.medium()
@@ -344,8 +449,17 @@ public struct NativeDashboardView: View {
             displayMonth = newMonth
         }
         guard !userId.isEmpty else { return }
-        Task {
-            try? await viewModel.load(userId: userId, month: newMonth, currencyCode: profile?.currency ?? "USD")
+        scheduleDashboardLoad(for: newMonth)
+    }
+
+    private func scheduleDashboardLoad(for month: String) {
+        monthLoadTask?.cancel()
+        monthLoadTask = Task {
+            do {
+                try await viewModel.load(userId: userId, month: month, currencyCode: profile?.currency ?? "USD")
+            } catch {
+                // `viewModel.errorMessage` already reflects the failure.
+            }
         }
     }
 
@@ -547,7 +661,7 @@ public struct NativeDashboardView: View {
                         recapMetricCard(
                             title: "Recurring",
                             value: CurrencyFormatter.format(recap.recurringTotal, currencyCode: profile?.currency ?? "USD"),
-                            accent: SpendWiseColors.accentPurple
+                            accent: SpendWiseColors.accentCyan
                         )
                         recapMetricCard(
                             title: "Budget",
@@ -674,7 +788,21 @@ public struct NativeDashboardView: View {
 
     private var categoryBreakdownSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Spending by Category")
+            HStack {
+                sectionHeader("Spending by Category")
+                Spacer()
+                if viewModel.categoryBreakdown.count > 5 {
+                    Button {
+                        HapticFeedback.light()
+                        showAllCategories = true
+                    } label: {
+                        Text("Show More")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.accentBlue)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
 
             GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
                 VStack(spacing: SpendWiseSpacing.md) {
@@ -684,6 +812,37 @@ public struct NativeDashboardView: View {
                 }
             }
         }
+    }
+
+    private var allCategoriesSheet: some View {
+        NavigationStack {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                    GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                        VStack(spacing: SpendWiseSpacing.md) {
+                            ForEach(Array(viewModel.categoryBreakdown.enumerated()), id: \.offset) { _, item in
+                                categoryRow(category: item.category, amount: item.amount)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, SpendWiseSpacing.xl)
+                .padding(.top, SpendWiseSpacing.lg)
+                .padding(.bottom, SpendWiseSpacing.xxl)
+            }
+            .background(SpendWiseColors.background.ignoresSafeArea())
+            .navigationTitle("All Categories")
+            .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    Button("Done") {
+                        showAllCategories = false
+                    }
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func categoryRow(category: String, amount: Decimal) -> some View {

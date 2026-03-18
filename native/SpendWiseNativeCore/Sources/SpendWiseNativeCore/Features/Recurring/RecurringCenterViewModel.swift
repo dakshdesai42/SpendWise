@@ -12,6 +12,7 @@ public final class RecurringCenterViewModel {
     public private(set) var isLoading = false
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
+    public private(set) var hasLoadedOnce = false
 
     /// Callback for the host to sync bill reminders after mutations.
     public var onBillActionCompleted: (() async -> Void)?
@@ -52,6 +53,7 @@ public final class RecurringCenterViewModel {
     private let calculator: UpcomingBillsCalculator
 
     private var lastUserId: String = ""
+    private var cachedSkippedKeys: Set<String> = []
 
     // MARK: - Init
 
@@ -68,24 +70,49 @@ public final class RecurringCenterViewModel {
         daysAhead: Int = 30
     ) async {
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            hasLoadedOnce = true
+        }
         errorMessage = nil
         lastUserId = userId
 
         do {
             let rules = try await recurringService.recurringRules(userId: userId)
-            let skippedKeys = await loadSkippedKeys(userId: userId, from: referenceDate, daysAhead: daysAhead)
-
             recurringRules = rules
-            upcomingBills = calculator.calculate(
-                rules: rules.filter(\.isActive),
-                from: referenceDate,
-                daysAhead: daysAhead,
-                skippedOccurrenceKeys: skippedKeys
-            )
+            do {
+                let skippedKeys = try await loadSkippedKeys(userId: userId, from: referenceDate, daysAhead: daysAhead)
+                cachedSkippedKeys = skippedKeys
+                upcomingBills = calculator.calculate(
+                    rules: rules.filter(\.isActive),
+                    from: referenceDate,
+                    daysAhead: daysAhead,
+                    skippedOccurrenceKeys: skippedKeys
+                )
+            } catch {
+                if !cachedSkippedKeys.isEmpty || !upcomingBills.isEmpty {
+                    upcomingBills = calculator.calculate(
+                        rules: rules.filter(\.isActive),
+                        from: referenceDate,
+                        daysAhead: daysAhead,
+                        skippedOccurrenceKeys: cachedSkippedKeys
+                    )
+                }
+                errorMessage = Self.skippedStateMessage(from: error)
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
         }
+    }
+
+    public func ensureLoaded(
+        userId: String,
+        referenceDate: Date = Date(),
+        daysAhead: Int = 30
+    ) async {
+        guard !(isLoading && lastUserId == userId) else { return }
+        guard !hasLoadedOnce || lastUserId != userId else { return }
+        await load(userId: userId, referenceDate: referenceDate, daysAhead: daysAhead)
     }
 
     // MARK: - CRUD
@@ -108,7 +135,7 @@ public final class RecurringCenterViewModel {
         errorMessage = nil
 
         let rule = RecurringRule(
-            id: UUID().uuidString,
+            id: draft.ruleId ?? UUID().uuidString,
             userId: userId,
             note: trimmedNote,
             amount: draft.amount,
@@ -128,7 +155,7 @@ public final class RecurringCenterViewModel {
             await onBillActionCompleted?()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
             return false
         }
     }
@@ -176,7 +203,7 @@ public final class RecurringCenterViewModel {
             await onBillActionCompleted?()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
             return false
         }
     }
@@ -195,7 +222,7 @@ public final class RecurringCenterViewModel {
             await onBillActionCompleted?()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
             return false
         }
     }
@@ -229,7 +256,7 @@ public final class RecurringCenterViewModel {
             await onBillActionCompleted?()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
             return false
         }
     }
@@ -237,23 +264,25 @@ public final class RecurringCenterViewModel {
     // MARK: - Bill Actions
 
     public func markBillPaid(bill: UpcomingBill) async {
-        guard !isMutating else { return }
+        guard !isMutating, !lastUserId.isEmpty else { return }
         isMutating = true
         defer { isMutating = false }
+        errorMessage = nil
 
         do {
             try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill)
             await reloadBills(userId: lastUserId)
             await onBillActionCompleted?()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
         }
     }
 
     public func skipBill(bill: UpcomingBill) async {
-        guard !isMutating else { return }
+        guard !isMutating, !lastUserId.isEmpty else { return }
         isMutating = true
         defer { isMutating = false }
+        errorMessage = nil
 
         do {
             try await recurringService.skipOccurrence(
@@ -264,37 +293,115 @@ public final class RecurringCenterViewModel {
             await reloadBills(userId: lastUserId)
             await onBillActionCompleted?()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
         }
     }
 
     // MARK: - Helpers
 
-    private func reloadBills(userId: String, referenceDate: Date = Date(), daysAhead: Int = 30) async {
-        let skippedKeys = await loadSkippedKeys(userId: userId, from: referenceDate, daysAhead: daysAhead)
-        upcomingBills = calculator.calculate(
-            rules: recurringRules.filter(\.isActive),
-            from: referenceDate,
-            daysAhead: daysAhead,
-            skippedOccurrenceKeys: skippedKeys
-        )
+    public func applyCreatedRule(_ rule: RecurringRule) async {
+        lastUserId = rule.userId
+        recurringRules.removeAll { $0.id == rule.id }
+        recurringRules.insert(rule, at: 0)
+        await reloadBills(userId: rule.userId)
     }
 
-    private func loadSkippedKeys(userId: String, from referenceDate: Date, daysAhead: Int) async -> Set<String> {
+    public func applyUpdatedRule(_ rule: RecurringRule) async {
+        lastUserId = rule.userId
+        if let index = recurringRules.firstIndex(where: { $0.id == rule.id }) {
+            recurringRules[index] = rule
+        } else {
+            recurringRules.insert(rule, at: 0)
+        }
+        await reloadBills(userId: rule.userId)
+    }
+
+    public func applyDeletedRule(userId: String, ruleId: String) async {
+        lastUserId = userId
+        recurringRules.removeAll { $0.id == ruleId }
+        upcomingBills.removeAll { $0.recurringRuleId == ruleId }
+        await reloadBills(userId: userId)
+    }
+
+    private func reloadBills(userId: String, referenceDate: Date = Date(), daysAhead: Int = 30) async {
+        do {
+            let skippedKeys = try await loadSkippedKeys(userId: userId, from: referenceDate, daysAhead: daysAhead)
+            cachedSkippedKeys = skippedKeys
+            upcomingBills = calculator.calculate(
+                rules: recurringRules.filter(\.isActive),
+                from: referenceDate,
+                daysAhead: daysAhead,
+                skippedOccurrenceKeys: skippedKeys
+            )
+        } catch {
+            errorMessage = Self.skippedStateMessage(from: error)
+        }
+    }
+
+    private func loadSkippedKeys(userId: String, from referenceDate: Date, daysAhead: Int) async throws -> Set<String> {
         guard let skipService = recurringService as? RecurringSkipService else { return [] }
-        return (try? await skipService.skippedOccurrenceKeys(
+        return try await skipService.skippedOccurrenceKeys(
             userId: userId,
             from: referenceDate,
             daysAhead: daysAhead
-        )) ?? []
+        )
     }
 
     private func monthlyEquivalent(amount: Decimal, frequency: RecurringFrequency) -> Decimal {
         switch frequency {
         case .daily: return amount * 30
-        case .weekly: return amount * Decimal(string: "4.33")!
+        case .weekly: return amount * (Decimal(string: "4.33") ?? Decimal(sign: .plus, exponent: -2, significand: 433))
         case .monthly: return amount
         case .yearly: return amount / 12
         }
+    }
+
+    private static func userFacingMessage(from error: Error) -> String {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            let offlineCodes: Set<Int> = [
+                NSURLErrorNotConnectedToInternet,
+                NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotFindHost,
+                NSURLErrorCannotConnectToHost,
+                NSURLErrorDNSLookupFailed,
+                NSURLErrorTimedOut
+            ]
+            if offlineCodes.contains(nsError.code) {
+                return "Couldn't update bills right now. Check your connection and try again."
+            }
+        }
+
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedFallback = fallback.lowercased()
+        if normalizedFallback.contains("offline")
+            || normalizedFallback.contains("network")
+            || normalizedFallback.contains("internet")
+            || normalizedFallback.contains("connection") {
+            return "Couldn't update bills right now. Check your connection and try again."
+        }
+        if !fallback.isEmpty,
+           normalizedFallback != "the operation couldn’t be completed."
+            && normalizedFallback != "the operation could not be completed." {
+            return fallback
+        }
+        return "Couldn't update bills right now. Please try again."
+    }
+
+    private static func skippedStateMessage(from error: Error) -> String {
+        let fallback = userFacingMessage(from: error)
+        if fallback == "Couldn't update bills right now. Please try again." {
+            return "Some skipped bill states couldn't refresh. Pull to retry."
+        }
+        if fallback == "Couldn't update bills right now. Check your connection and try again." {
+            return "Some skipped bill states couldn't refresh. Check your connection and try again."
+        }
+        return fallback
     }
 }

@@ -33,17 +33,20 @@ public final class ToastManager {
     }
 
     public private(set) var current: Toast?
+    private var dismissTask: Task<Void, Never>?
 
     public init() {}
 
     public func show(_ message: String, style: ToastStyle = .success) {
+        dismissTask?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             current = Toast(message: message, style: style)
         }
-        Task {
+        dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
-                current = nil
+                self?.current = nil
             }
         }
     }

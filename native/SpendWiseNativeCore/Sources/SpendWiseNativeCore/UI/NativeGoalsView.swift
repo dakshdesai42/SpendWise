@@ -30,11 +30,25 @@ public struct NativeGoalsView: View {
                     Spacer()
                 }
 
-                if viewModel.goals.isEmpty && !viewModel.isLoading {
-                    emptyState
+                if viewModel.isLoading && viewModel.goals.isEmpty {
+                    loadingState
+                } else if let error = viewModel.errorMessage, viewModel.goals.isEmpty {
+                    errorState(error)
                 } else {
-                    ForEach(viewModel.goals) { goal in
-                        goalCard(goal)
+                    if let error = viewModel.errorMessage {
+                        errorBanner(error)
+                    }
+
+                    if viewModel.goals.isEmpty {
+                        emptyState
+                    } else {
+                        ForEach(viewModel.goals) { goal in
+                            goalCard(goal)
+                        }
+                    }
+
+                    if viewModel.isLoading {
+                        loadingFooter
                     }
                 }
 
@@ -42,6 +56,10 @@ public struct NativeGoalsView: View {
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
             .padding(.top, SpendWiseSpacing.sm)
+        }
+        .refreshable {
+            HapticFeedback.light()
+            await viewModel.load(userId: userId)
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
         .overlay(alignment: .bottomTrailing) {
@@ -82,8 +100,76 @@ public struct NativeGoalsView: View {
             Text("This goal will be permanently removed.")
         }
         .task {
-            await viewModel.load(userId: userId)
+            await viewModel.ensureLoaded(userId: userId)
         }
+    }
+
+    private var loadingState: some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            ForEach(0..<3, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous)
+                    .fill(SpendWiseColors.surface)
+                    .frame(height: 140)
+            }
+        }
+    }
+
+    private var loadingFooter: some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(SpendWiseColors.accentBlue)
+            Text("Refreshing goals…")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+        }
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surfaceHover)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text(message)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.accentOrange)
+        }
+        .padding(SpendWiseSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SpendWiseColors.accentOrange.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text("Couldn't load goals")
+                .font(SpendWiseFont.headline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+            Text(message)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .multilineTextAlignment(.center)
+            Button("Try Again") {
+                HapticFeedback.light()
+                Task { await viewModel.load(userId: userId) }
+            }
+            .font(SpendWiseFont.callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .background(SpendWiseColors.accentBlue)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     // MARK: - Goal Card
@@ -260,9 +346,11 @@ public struct NativeGoalsView: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
+                .glassEffect(.regular.tint(.blue), in: .circle)
         }
+        .contentShape(Circle())
         .buttonStyle(.plain)
+        .accessibilityLabel("Add savings goal")
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)
     }

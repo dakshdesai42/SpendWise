@@ -1,6 +1,6 @@
 import Foundation
 
-public struct UserProfile: Equatable, Codable, Identifiable {
+public struct UserProfile: Equatable, Codable, Identifiable, Sendable {
     public let id: String
     public var displayName: String
     public var email: String

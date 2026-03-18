@@ -25,6 +25,7 @@ final class FirebaseExpensesService: ExpensesService {
                 id: doc.documentID,
                 userId: userId,
                 note: data["note"] as? String ?? "",
+                merchant: data["merchant"] as? String,
                 category: data["category"] as? String ?? "other",
                 categoryId: data["categoryId"] as? String,
                 amount: amount,
@@ -47,18 +48,27 @@ final class FirebaseExpensesService: ExpensesService {
         var docData: [String: Any] = [
             "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
             "category": expense.category,
-            "categoryId": expense.categoryId as Any? ?? NSNull(),
             "note": expense.note,
             "date": Timestamp(date: expense.date),
             "month": month,
             "type": expense.type.rawValue,
             "currency": expense.currency,
             "isRecurring": expense.isRecurring,
-            "recurringId": expense.recurringId as Any? ?? NSNull(),
-            "recurringOccurrenceKey": expense.recurringOccurrenceKey as Any? ?? NSNull(),
             "createdAt": FieldValue.serverTimestamp(),
         ]
 
+        if let categoryId = expense.categoryId {
+            docData["categoryId"] = categoryId
+        }
+        if let merchant = expense.merchant, !merchant.isEmpty {
+            docData["merchant"] = merchant
+        }
+        if let recurringId = expense.recurringId {
+            docData["recurringId"] = recurringId
+        }
+        if let recurringOccurrenceKey = expense.recurringOccurrenceKey {
+            docData["recurringOccurrenceKey"] = recurringOccurrenceKey
+        }
         if let amountHome = expense.amountHome {
             docData["amountHome"] = FirestoreHelpers.toFirestoreNumber(amountHome)
         }
@@ -68,7 +78,7 @@ final class FirebaseExpensesService: ExpensesService {
 
         try await expensesRef(expense.userId)
             .document(expense.id)
-            .setData(docData, merge: true)
+            .setData(docData)
         try await updateMonthlySummary(userId: expense.userId, month: month)
     }
 
@@ -78,16 +88,19 @@ final class FirebaseExpensesService: ExpensesService {
         var docData: [String: Any] = [
             "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
             "category": expense.category,
-            "categoryId": expense.categoryId as Any? ?? NSNull(),
             "note": expense.note,
             "date": Timestamp(date: expense.date),
             "month": month,
             "type": expense.type.rawValue,
             "currency": expense.currency,
             "isRecurring": expense.isRecurring,
-            "recurringId": expense.recurringId as Any? ?? NSNull(),
-            "recurringOccurrenceKey": expense.recurringOccurrenceKey as Any? ?? NSNull(),
         ]
+
+        // Persist optional fields (use FieldValue.delete() to clear removed values)
+        docData["categoryId"] = expense.categoryId ?? FieldValue.delete()
+        docData["merchant"] = (expense.merchant?.isEmpty == false ? expense.merchant : nil) ?? FieldValue.delete()
+        docData["recurringId"] = expense.recurringId ?? FieldValue.delete()
+        docData["recurringOccurrenceKey"] = expense.recurringOccurrenceKey ?? FieldValue.delete()
 
         if let amountHome = expense.amountHome {
             docData["amountHome"] = FirestoreHelpers.toFirestoreNumber(amountHome)
@@ -111,11 +124,13 @@ final class FirebaseExpensesService: ExpensesService {
     func updateMonthlySummary(userId: String, month: String) async throws {
         let allExpenses = try await expenses(userId: userId, month: month)
         let spendingExpenses = allExpenses.filter { $0.type != .income }
+        let incomeExpenses = allExpenses.filter { $0.type == .income }
 
         let totalSpent = spendingExpenses.reduce(Decimal.zero) { $0 + $1.amount }
         let totalSpentHome = spendingExpenses.reduce(Decimal.zero) {
             $0 + ($1.amountHome ?? $1.amount)
         }
+        let totalIncome = incomeExpenses.reduce(Decimal.zero) { $0 + $1.amount }
 
         var categoryTotals: [String: Double] = [:]
         for expense in spendingExpenses {
@@ -128,8 +143,9 @@ final class FirebaseExpensesService: ExpensesService {
         try await summaryRef.setData([
             "totalSpent": FirestoreHelpers.toFirestoreNumber(totalSpent),
             "totalSpentHome": FirestoreHelpers.toFirestoreNumber(totalSpentHome),
+            "totalIncome": FirestoreHelpers.toFirestoreNumber(totalIncome),
             "categoryTotals": categoryTotals,
-            "transactionCount": spendingExpenses.count,
+            "transactionCount": allExpenses.count,
             "updatedAt": FieldValue.serverTimestamp(),
         ], merge: true)
     }

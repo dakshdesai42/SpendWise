@@ -19,8 +19,8 @@ final class FirebaseGoalsService: GoalsDataService {
         return snapshot.documents.compactMap { doc -> SavingsGoal? in
             let data = doc.data()
             guard let name = data["name"] as? String,
-                  let targetAmount = data["targetAmount"] as? NSNumber,
-                  let currentSaved = data["currentSaved"] as? NSNumber else { return nil }
+                  let targetAmount = FirestoreHelpers.toDecimal(data["targetAmount"]),
+                  let currentSaved = FirestoreHelpers.toDecimal(data["currentSaved"]) else { return nil }
 
             let deadline: Date?
             if let ts = data["deadline"] as? Timestamp {
@@ -40,8 +40,8 @@ final class FirebaseGoalsService: GoalsDataService {
                 id: doc.documentID,
                 userId: userId,
                 name: name,
-                targetAmount: Decimal(targetAmount.doubleValue),
-                currentSaved: Decimal(currentSaved.doubleValue),
+                targetAmount: targetAmount,
+                currentSaved: currentSaved,
                 deadline: deadline,
                 icon: data["icon"] as? String ?? "star.fill",
                 isActive: data["isActive"] as? Bool ?? true,

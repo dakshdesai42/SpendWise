@@ -10,6 +10,7 @@ public struct NativeBudgetView: View {
 
     @State private var showDeleteConfirm = false
     @State private var showEditSheet = false
+    @State private var monthLoadTask: Task<Void, Never>?
 
     public init(
         viewModel: BudgetViewModel,
@@ -86,6 +87,8 @@ public struct NativeBudgetView: View {
 
                 if viewModel.isLoading {
                     loadingState
+                } else if let error = viewModel.errorMessage, viewModel.budget == nil {
+                    errorState(error)
                 } else if let budget = viewModel.budget, budget.overall > 0 {
                     viewModeContent(budget)
                 } else {
@@ -110,7 +113,7 @@ public struct NativeBudgetView: View {
             Button {
                 HapticFeedback.selection()
                 viewModel.moveToPreviousMonth()
-                Task { await viewModel.load(userId: userId) }
+                scheduleMonthLoad()
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -132,7 +135,7 @@ public struct NativeBudgetView: View {
             Button {
                 HapticFeedback.selection()
                 viewModel.moveToNextMonth()
-                Task { await viewModel.load(userId: userId) }
+                scheduleMonthLoad()
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 16, weight: .semibold))
@@ -201,6 +204,34 @@ public struct NativeBudgetView: View {
             }
         }
         .padding(.top, SpendWiseSpacing.sm)
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+            Text("Couldn't load budget")
+                .font(SpendWiseFont.headline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+            Text(message)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .multilineTextAlignment(.center)
+            Button("Try Again") {
+                HapticFeedback.light()
+                scheduleMonthLoad()
+            }
+            .font(SpendWiseFont.callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .background(SpendWiseColors.accentBlue)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     // MARK: - View Mode
@@ -339,7 +370,7 @@ public struct NativeBudgetView: View {
                         if lhsOver <= 0 && rhsOver > 0 { return false }
                         return lhs.value > rhs.value
                     }
-                    ForEach(Array(sortedCategories.enumerated()), id: \.offset) { _, entry in
+                    ForEach(Array(sortedCategories.enumerated()), id: \.element.key) { _, entry in
                         categoryProgressRow(
                             category: entry.key,
                             budgeted: entry.value,
@@ -468,6 +499,13 @@ public struct NativeBudgetView: View {
         .buttonStyle(.plain)
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)
+    }
+
+    private func scheduleMonthLoad() {
+        monthLoadTask?.cancel()
+        monthLoadTask = Task {
+            await viewModel.load(userId: userId)
+        }
     }
 }
 #endif

@@ -97,8 +97,8 @@ public struct MonthlyTrendChart: View {
         comparisonColor: Color
     ) -> some View {
         let selectedPoint = trends.first { $0.month == selectedMonth }
-        let displayAmount = selectedPoint != nil ? valueFor(selectedPoint!) : total
-        let displayLabel = selectedPoint != nil ? selectedPoint!.label : label
+        let displayAmount = selectedPoint.map(valueFor) ?? total
+        let displayLabel = selectedPoint?.label ?? label
 
         return VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
             HStack(alignment: .firstTextBaseline, spacing: SpendWiseSpacing.sm) {

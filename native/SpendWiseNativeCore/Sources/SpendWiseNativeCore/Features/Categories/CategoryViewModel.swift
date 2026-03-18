@@ -171,7 +171,12 @@ public final class CategoryViewModel {
         for (i, cat) in subset.enumerated() {
             var updated = cat
             updated.sortOrder = i
-            try? await categoryService.updateCategory(updated)
+            do {
+                try await categoryService.updateCategory(updated)
+            } catch {
+                errorMessage = "Failed to save category order. Please try again."
+                return
+            }
         }
     }
 

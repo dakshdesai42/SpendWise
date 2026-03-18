@@ -23,6 +23,12 @@ enum FirestoreHelpers {
         if let dbl = value as? Double {
             return Decimal(dbl)
         }
+        if let int = value as? Int {
+            return Decimal(int)
+        }
+        if let int64 = value as? Int64 {
+            return Decimal(int64)
+        }
         return nil
     }
 
