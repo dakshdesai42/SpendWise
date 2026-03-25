@@ -16,24 +16,35 @@ enum FirestoreHelpers {
         return nil
     }
 
+    /// Converts a Firestore value to Decimal, rounded to 2 decimal places
+    /// to avoid IEEE 754 floating-point artifacts (e.g. 23 → 23.0000001).
     static func toDecimal(_ value: Any?) -> Decimal? {
+        let raw: Decimal?
         if let num = value as? NSNumber {
-            return num.decimalValue
+            raw = num.decimalValue
+        } else if let dbl = value as? Double {
+            raw = Decimal(dbl)
+        } else if let int = value as? Int {
+            raw = Decimal(int)
+        } else if let int64 = value as? Int64 {
+            raw = Decimal(int64)
+        } else {
+            raw = nil
         }
-        if let dbl = value as? Double {
-            return Decimal(dbl)
-        }
-        if let int = value as? Int {
-            return Decimal(int)
-        }
-        if let int64 = value as? Int64 {
-            return Decimal(int64)
-        }
-        return nil
+        guard let value = raw else { return nil }
+        return roundToTwo(value)
     }
 
     static func toFirestoreNumber(_ decimal: Decimal) -> Double {
-        NSDecimalNumber(decimal: decimal).doubleValue
+        NSDecimalNumber(decimal: roundToTwo(decimal)).doubleValue
+    }
+
+    /// Rounds a Decimal to 2 decimal places using banker's rounding.
+    private static func roundToTwo(_ value: Decimal) -> Decimal {
+        var result = Decimal()
+        var mutable = value
+        NSDecimalRound(&result, &mutable, 2, .bankers)
+        return result
     }
 
     static func toEntryType(_ value: Any?) -> EntryType {

@@ -34,6 +34,7 @@ public final class BudgetViewModel {
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
     @ObservationIgnored private var lastUserId: String = ""
     @ObservationIgnored private var loadRequestID = 0
+    @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored private var lastSuccessfulMonth: String?
 
     public var hasUnsavedChanges: Bool {
@@ -140,6 +141,7 @@ public final class BudgetViewModel {
     }
 
     public func load(userId: String) async {
+        activeLoadTask?.cancel()
         loadRequestID += 1
         let requestID = loadRequestID
         let didChangeMonth = lastSuccessfulMonth != nil && lastSuccessfulMonth != month
@@ -263,14 +265,14 @@ public final class BudgetViewModel {
             let key = row.name
             guard !key.isEmpty else { continue }
             guard let amount = Decimal(string: row.amount), amount >= 0 else {
-                errorMessage = "Enter valid amounts for all categories."
+                errorMessage = Strings.Budget.enterValidAmounts
                 return false
             }
             categories[key] = amount
         }
 
         if categories.isEmpty {
-            errorMessage = "Add at least one category."
+            errorMessage = Strings.Budget.addAtLeastOne
             return false
         }
 
@@ -286,7 +288,10 @@ public final class BudgetViewModel {
         )
 
         do {
-            try await budgetService.saveBudget(userId: userId, month: month, budget: newBudget)
+            try await retryWithBackoff { [budgetService, month] in
+                try await budgetService.saveBudget(userId: userId, month: month, budget: newBudget)
+            }
+            AnalyticsTracker.shared.track(.budgetSet(month: month, amount: newBudget.overall, categoryCount: newBudget.categories.count))
             budget = newBudget
             isEditing = false
             editCategories = []
@@ -308,6 +313,7 @@ public final class BudgetViewModel {
 
         do {
             try await budgetService.deleteBudget(userId: userId, month: month)
+            AnalyticsTracker.shared.track(.budgetDeleted(month: month))
             budget = nil
             isEditing = false
             editCategories = []

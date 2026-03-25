@@ -5,6 +5,7 @@ public struct GoalContributionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var amountText = ""
     @State private var isSubmitting = false
+    @State private var errorMessage: String?
 
     private let goal: SavingsGoal
     private let currencyCode: String
@@ -48,6 +49,12 @@ public struct GoalContributionSheet: View {
                     amountSummary
                     amountEntry
                     quickAmounts
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.accentRed)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     addButton
                 }
                 .padding(.horizontal, SpendWiseSpacing.xl)
@@ -233,6 +240,7 @@ public struct GoalContributionSheet: View {
         Button {
             HapticFeedback.medium()
             guard let amount = parsedAmount else { return }
+            errorMessage = nil
             Task {
                 isSubmitting = true
                 defer { isSubmitting = false }
@@ -242,6 +250,7 @@ public struct GoalContributionSheet: View {
                     dismiss()
                 } else {
                     HapticFeedback.error()
+                    errorMessage = "Failed to add savings. Please try again."
                 }
             }
         } label: {

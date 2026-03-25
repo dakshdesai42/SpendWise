@@ -36,6 +36,7 @@ final class FirebaseExpensesService: ExpensesService {
                 month: data["month"] as? String,
                 type: FirestoreHelpers.toEntryType(data["type"]),
                 isRecurring: data["isRecurring"] as? Bool ?? false,
+                isAvoidable: data["isAvoidable"] as? Bool ?? false,
                 recurringId: data["recurringId"] as? String,
                 recurringOccurrenceKey: data["recurringOccurrenceKey"] as? String
             )
@@ -54,6 +55,7 @@ final class FirebaseExpensesService: ExpensesService {
             "type": expense.type.rawValue,
             "currency": expense.currency,
             "isRecurring": expense.isRecurring,
+            "isAvoidable": expense.isAvoidable,
             "createdAt": FieldValue.serverTimestamp(),
         ]
 
@@ -94,6 +96,7 @@ final class FirebaseExpensesService: ExpensesService {
             "type": expense.type.rawValue,
             "currency": expense.currency,
             "isRecurring": expense.isRecurring,
+            "isAvoidable": expense.isAvoidable,
         ]
 
         // Persist optional fields (use FieldValue.delete() to clear removed values)
@@ -121,8 +124,9 @@ final class FirebaseExpensesService: ExpensesService {
         try await updateMonthlySummary(userId: userId, month: month)
     }
 
-    func updateMonthlySummary(userId: String, month: String) async throws {
-        let allExpenses = try await expenses(userId: userId, month: month)
+    /// Updates the monthly summary. Pass `cachedExpenses` to skip refetching from Firestore.
+    func updateMonthlySummary(userId: String, month: String, cachedExpenses: [Expense]? = nil) async throws {
+        let allExpenses = cachedExpenses ?? (try await expenses(userId: userId, month: month))
         let spendingExpenses = allExpenses.filter { $0.type != .income }
         let incomeExpenses = allExpenses.filter { $0.type == .income }
 

@@ -47,21 +47,35 @@ public enum SpendWiseColors {
     }
 }
 
-// MARK: - Typography
+// MARK: - Typography (Dynamic Type)
 
 public enum SpendWiseFont {
+    /// Hero amount display (e.g. dashboard total). Scales with Dynamic Type.
     public static func largeTitle(_ size: CGFloat = 42) -> Font {
-        .system(size: size, weight: .bold, design: .rounded)
+        .system(.largeTitle, design: .rounded).weight(.bold)
     }
-    public static let title = Font.system(size: 28, weight: .bold, design: .rounded)
-    public static let title2 = Font.system(size: 22, weight: .bold, design: .rounded)
-    public static let headline = Font.system(size: 20, weight: .semibold)
-    public static let subheadline = Font.system(size: 17, weight: .semibold)
-    public static let body = Font.system(size: 16, weight: .medium)
-    public static let callout = Font.system(size: 15, weight: .medium)
-    public static let caption = Font.system(size: 13, weight: .medium)
-    public static let label = Font.system(size: 11, weight: .semibold)
-    public static let amount = Font.system(size: 17, weight: .bold, design: .rounded)
+    public static let title: Font = .system(.title, design: .rounded).weight(.bold)
+    public static let title2: Font = .system(.title2, design: .rounded).weight(.bold)
+    public static let headline: Font = .system(.title3).weight(.semibold)
+    public static let subheadline: Font = .system(.headline).weight(.semibold)
+    public static let body: Font = .system(.body).weight(.medium)
+    public static let callout: Font = .system(.callout).weight(.medium)
+    public static let caption: Font = .system(.caption).weight(.medium)
+    public static let label: Font = .system(.caption2).weight(.semibold)
+    public static let amount: Font = .system(.body, design: .rounded).weight(.bold)
+}
+
+// MARK: - Animation
+
+public enum SpendWiseAnimation {
+    /// 0.2s — toggles, state changes, small UI updates
+    public static let quick: Animation = .easeInOut(duration: 0.2)
+    /// 0.3s — standard transitions, list changes
+    public static let standard: Animation = .easeInOut(duration: 0.3)
+    /// 0.4s — sheet presentations, large state changes
+    public static let emphasized: Animation = .easeInOut(duration: 0.4)
+    /// Spring — interactive elements
+    public static let spring: Animation = .spring(response: 0.35, dampingFraction: 0.85)
 }
 
 // MARK: - Spacing

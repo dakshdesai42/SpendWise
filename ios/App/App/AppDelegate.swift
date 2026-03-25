@@ -12,6 +12,15 @@ import FirebaseMessaging
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
 import SpendWiseNativeCore
+
+private final class FirebaseAnalyticsService: AnalyticsService, @unchecked Sendable {
+    func track(_ event: AnalyticsEvent) {
+        // TODO: Add FirebaseAnalytics SPM product to enable Analytics.logEvent(event.name, parameters: event.parameters)
+        #if DEBUG
+        print("[Analytics] \(event.name) \(event.parameters)")
+        #endif
+    }
+}
 #endif
 
 @UIApplicationMain
@@ -22,6 +31,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         FirebaseApp.configure()
+        AnalyticsTracker.shared.configure(service: FirebaseAnalyticsService())
         UNUserNotificationCenter.current().delegate = self
         #if canImport(FirebaseMessaging)
         Messaging.messaging().delegate = self
@@ -1681,6 +1691,7 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var appLockErrorMessage: String?
     @State private var pendingEntryToast: PendingEntryToast?
     @State private var isPreparingInitialExperience = false
+    @State private var lastBackgroundedAt: Date?
 
     private let monthKey: String
     private let authService: any AuthActionService
@@ -1824,6 +1835,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
         .onChange(of: scenePhase) { _, nextPhase in
             if nextPhase == .background {
+                lastBackgroundedAt = Date()
                 lockAppIfNeeded()
             }
         }
@@ -1833,6 +1845,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                 await refreshBillReminderAuthorization()
                 await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
                 await handleDidBecomeActive()
+                await refreshDataIfStale()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spendWisePushNavigationRequested)) { note in
@@ -1930,6 +1943,9 @@ private struct SpendWiseNativePrototypeHostView: View {
             if isPreparingInitialExperience {
                 loadingView("Preparing your dashboard…")
             } else {
+                VStack(spacing: 0) {
+                OfflineBanner()
+                    .animation(.easeInOut(duration: 0.3), value: NetworkMonitor.shared.isConnected)
                 TabView(selection: $selectedTab) {
                     NativeDashboardView(
                         viewModel: dashboardViewModel,
@@ -2054,6 +2070,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                                 currentPassword: currentPassword
                             )
                             try? await authService.signOut()
+                            AnalyticsTracker.shared.track(.accountDeleted)
                             await handleAuthChange(nil)
                         },
                         appLockAvailable: appLockAvailability.available,
@@ -2063,6 +2080,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                             setAppLockEnabled(enabled)
                         },
                         onSignOut: {
+                            AnalyticsTracker.shared.track(.signedOut)
                             Task { _ = await authViewModel.signOut() }
                         },
                         onRefresh: {
@@ -2145,6 +2163,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                     UITabBar.appearance().scrollEdgeAppearance = appearance
                 }
                 // Tab swipe gesture removed — standard iOS tab app behavior
+                } // end VStack
             }
 
         case .error(let message):
@@ -2269,6 +2288,20 @@ private struct SpendWiseNativePrototypeHostView: View {
             return
         }
         await authenticateAppLock()
+    }
+
+    /// Refreshes dashboard and expense data if the app was backgrounded for more than 60 seconds.
+    private func refreshDataIfStale() async {
+        guard let userId = activeUserId, stateStore.phase == .ready, !isAppLocked else { return }
+        guard let bgDate = lastBackgroundedAt, Date().timeIntervalSince(bgDate) > 60 else { return }
+        lastBackgroundedAt = nil
+
+        let currency = activeProfile?.currency ?? "USD"
+
+        // Refresh in parallel — errors are handled inside each ViewModel
+        async let dashRefresh: () = { try? await dashboardViewModel.load(userId: userId, month: monthKey, currencyCode: currency) }()
+        async let expRefresh: () = expensesViewModel.load(userId: userId, month: monthKey)
+        _ = await (dashRefresh, expRefresh)
     }
 
     private func authenticateAppLock() async {
@@ -2429,6 +2462,8 @@ private struct SpendWiseNativePrototypeHostView: View {
         } catch {
             didHavePartialFailure = true
         }
+        // One-time: backfill merchant field from note for existing expenses
+        await MerchantMigration.runIfNeeded(userId: snapshot.userId)
         await categoryViewModel?.load(userId: snapshot.userId)
         if categoryViewModel?.errorMessage != nil {
             didHavePartialFailure = true

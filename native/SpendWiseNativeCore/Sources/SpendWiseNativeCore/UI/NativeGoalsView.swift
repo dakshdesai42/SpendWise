@@ -92,6 +92,7 @@ public struct NativeGoalsView: View {
         )) {
             Button("Delete", role: .destructive) {
                 if let goalId = deleteConfirmGoalId {
+                    HapticFeedback.warning()
                     Task { _ = await viewModel.deleteGoal(userId: userId, goalId: goalId) }
                 }
                 deleteConfirmGoalId = nil
@@ -107,9 +108,7 @@ public struct NativeGoalsView: View {
     private var loadingState: some View {
         VStack(spacing: SpendWiseSpacing.md) {
             ForEach(0..<3, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous)
-                    .fill(SpendWiseColors.surface)
-                    .frame(height: 140)
+                SkeletonView.GoalCard()
             }
         }
     }
@@ -282,6 +281,8 @@ public struct NativeGoalsView: View {
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Add savings to \(goal.name)")
+                        .accessibilityHint("Opens a sheet to contribute toward this goal")
                     }
 
                     Button {
@@ -300,6 +301,7 @@ public struct NativeGoalsView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Edit \(goal.name)")
 
                     Spacer()
 
@@ -311,9 +313,12 @@ public struct NativeGoalsView: View {
                             .foregroundStyle(SpendWiseColors.textTertiary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(goal.name)")
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(goal.name), \(Int(goal.progress * 100)) percent complete, \(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode)) of \(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode)), \(CurrencyFormatter.format(goal.remainingAmount, currencyCode: currencyCode)) to go")
     }
 
     // MARK: - Empty State

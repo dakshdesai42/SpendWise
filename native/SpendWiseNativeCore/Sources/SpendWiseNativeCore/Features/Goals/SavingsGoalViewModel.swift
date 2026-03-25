@@ -42,6 +42,25 @@ public final class SavingsGoalViewModel {
 
     public func addGoal(userId: String, name: String, targetAmount: Decimal, deadline: Date?, icon: String) async -> Bool {
         guard !isMutating else { return false }
+
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            errorMessage = Strings.Goals.nameRequired
+            return false
+        }
+        guard trimmedName.count <= 100 else {
+            errorMessage = Strings.Goals.nameTooLong
+            return false
+        }
+        guard targetAmount > .zero else {
+            errorMessage = Strings.Goals.targetMustBePositive
+            return false
+        }
+        guard targetAmount <= 999_999_999 else {
+            errorMessage = Strings.Goals.targetTooLarge
+            return false
+        }
+
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
@@ -56,6 +75,7 @@ public final class SavingsGoalViewModel {
 
         do {
             try await goalsService.addGoal(goal)
+            AnalyticsTracker.shared.track(.goalCreated(name: name, targetAmount: targetAmount))
             goals.insert(goal, at: 0)
             return true
         } catch {
@@ -66,12 +86,18 @@ public final class SavingsGoalViewModel {
 
     public func addSavings(userId: String, goalId: String, amount: Decimal) async -> Bool {
         guard !isMutating else { return false }
+        guard amount > .zero else {
+            errorMessage = Strings.Goals.contributionMustBePositive
+            return false
+        }
+
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
 
         do {
             try await goalsService.addSavings(userId: userId, goalId: goalId, amount: amount)
+            AnalyticsTracker.shared.track(.goalContribution(goalId: goalId, amount: amount))
             if let index = goals.firstIndex(where: { $0.id == goalId }) {
                 goals[index].currentSaved += amount
             }
@@ -84,6 +110,25 @@ public final class SavingsGoalViewModel {
 
     public func updateGoal(goalId: String, name: String, targetAmount: Decimal, deadline: Date?, icon: String) async -> Bool {
         guard !isMutating else { return false }
+
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            errorMessage = Strings.Goals.nameRequired
+            return false
+        }
+        guard trimmedName.count <= 100 else {
+            errorMessage = Strings.Goals.nameTooLong
+            return false
+        }
+        guard targetAmount > .zero else {
+            errorMessage = Strings.Goals.targetMustBePositive
+            return false
+        }
+        guard targetAmount <= 999_999_999 else {
+            errorMessage = Strings.Goals.targetTooLarge
+            return false
+        }
+
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
@@ -113,6 +158,7 @@ public final class SavingsGoalViewModel {
 
         do {
             try await goalsService.deleteGoal(userId: userId, goalId: goalId)
+            AnalyticsTracker.shared.track(.goalDeleted(goalId: goalId))
             goals.removeAll { $0.id == goalId }
             return true
         } catch {

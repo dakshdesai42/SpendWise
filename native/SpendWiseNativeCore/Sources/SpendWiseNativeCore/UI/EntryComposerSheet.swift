@@ -16,6 +16,7 @@ public struct EntryComposerSheet: View {
     @State private var note: String = ""
     @State private var date: Date = Date()
     @State private var isRecurring = false
+    @State private var isAvoidable = false
     @State private var recurringFrequency: RecurringFrequency?
     @State private var showMoreDetails: Bool
     @State private var isSubmitting = false
@@ -129,6 +130,7 @@ public struct EntryComposerSheet: View {
             _note = State(initialValue: expense.note)
             _date = State(initialValue: expense.date)
             _isRecurring = State(initialValue: expense.isRecurring || existingRecurringRule != nil)
+            _isAvoidable = State(initialValue: expense.isAvoidable)
             _recurringFrequency = State(initialValue: initialRecurringFrequency)
             _showMoreDetails = State(initialValue: true)
         } else {
@@ -148,6 +150,7 @@ public struct EntryComposerSheet: View {
                     merchantSection
                     categorySection
                     recurringSection
+                    avoidableSection
                     detailsSection
                     if let error = errorMessage {
                         errorView(error)
@@ -564,6 +567,31 @@ public struct EntryComposerSheet: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
+    private var avoidableSection: some View {
+        if entryType == .expense {
+            Toggle(isOn: $isAvoidable) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Avoidable")
+                        .font(SpendWiseFont.body)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    Text("Mark if this expense could have been avoided.")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+            }
+            .toggleStyle(SwitchToggleStyle(tint: .orange))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(SpendWiseColors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                    .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
+            )
+        }
+    }
+
     private var detailsSection: some View {
         VStack(spacing: SpendWiseSpacing.lg) {
             if mode == .quick && editingExpense == nil {
@@ -911,6 +939,7 @@ public struct EntryComposerSheet: View {
             currency: currencyCode,
             type: entryType,
             isRecurring: entryType == .expense ? isRecurring : false,
+            isAvoidable: entryType == .expense ? isAvoidable : false,
             recurringFrequency: entryType == .expense && isRecurring ? recurringFrequency : nil,
             recurringId: editingExpense?.recurringId
         )
@@ -933,6 +962,7 @@ public struct EntryComposerSheet: View {
         note = ""
         date = Date()
         isRecurring = false
+        isAvoidable = false
         recurringFrequency = .monthly
         errorMessage = nil
         showMoreDetails = false

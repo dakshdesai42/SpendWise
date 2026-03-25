@@ -188,6 +188,8 @@ public struct CategoryEditSheet: View {
         let success = await onSave(trimmedName, selectedIcon, selectedColorHex)
         if success {
             dismiss()
+        } else {
+            errorMessage = "Failed to save category. Please try again."
         }
     }
 }

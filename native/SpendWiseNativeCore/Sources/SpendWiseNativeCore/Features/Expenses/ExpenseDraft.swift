@@ -12,6 +12,7 @@ public struct ExpenseDraft: Equatable, Sendable {
     public var currency: String
     public var type: EntryType
     public var isRecurring: Bool
+    public var isAvoidable: Bool
     public var recurringFrequency: RecurringFrequency?
     public var recurringId: String?
     public var recurringOccurrenceKey: String?
@@ -28,6 +29,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         currency: String,
         type: EntryType = .expense,
         isRecurring: Bool = false,
+        isAvoidable: Bool = false,
         recurringFrequency: RecurringFrequency? = nil,
         recurringId: String? = nil,
         recurringOccurrenceKey: String? = nil
@@ -43,6 +45,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         self.currency = currency
         self.type = type
         self.isRecurring = isRecurring
+        self.isAvoidable = isAvoidable
         self.recurringFrequency = recurringFrequency
         self.recurringId = recurringId
         self.recurringOccurrenceKey = recurringOccurrenceKey
@@ -61,6 +64,7 @@ public struct ExpensePatch: Equatable, Sendable {
     public var currency: String?
     public var type: EntryType?
     public var isRecurring: Bool?
+    public var isAvoidable: Bool?
     public var recurringId: String?
     public var recurringOccurrenceKey: String?
 
@@ -76,6 +80,7 @@ public struct ExpensePatch: Equatable, Sendable {
         currency: String? = nil,
         type: EntryType? = nil,
         isRecurring: Bool? = nil,
+        isAvoidable: Bool? = nil,
         recurringId: String? = nil,
         recurringOccurrenceKey: String? = nil
     ) {
@@ -90,6 +95,7 @@ public struct ExpensePatch: Equatable, Sendable {
         self.currency = currency
         self.type = type
         self.isRecurring = isRecurring
+        self.isAvoidable = isAvoidable
         self.recurringId = recurringId
         self.recurringOccurrenceKey = recurringOccurrenceKey
     }

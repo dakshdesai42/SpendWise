@@ -122,11 +122,11 @@ public final class RecurringCenterViewModel {
 
         let trimmedNote = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedNote.isEmpty else {
-            errorMessage = "Bill name is required."
+            errorMessage = Strings.Bills.billNameRequired
             return false
         }
         guard draft.amount > 0 else {
-            errorMessage = "Amount must be greater than zero."
+            errorMessage = Strings.Expenses.amountMustBePositive
             return false
         }
 
@@ -150,6 +150,7 @@ public final class RecurringCenterViewModel {
 
         do {
             try await recurringService.createRecurringRule(userId: userId, rule: rule)
+            AnalyticsTracker.shared.track(.recurringRuleCreated(frequency: rule.frequency.rawValue))
             recurringRules.insert(rule, at: 0)
             await reloadBills(userId: userId)
             await onBillActionCompleted?()
@@ -163,17 +164,17 @@ public final class RecurringCenterViewModel {
     public func updateRule(userId: String, ruleId: String, draft: RecurringRuleDraft) async -> Bool {
         guard !isMutating else { return false }
         guard let index = recurringRules.firstIndex(where: { $0.id == ruleId }) else {
-            errorMessage = "Rule not found."
+            errorMessage = Strings.Bills.ruleNotFound
             return false
         }
 
         let trimmedNote = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedNote.isEmpty else {
-            errorMessage = "Bill name is required."
+            errorMessage = Strings.Bills.billNameRequired
             return false
         }
         guard draft.amount > 0 else {
-            errorMessage = "Amount must be greater than zero."
+            errorMessage = Strings.Expenses.amountMustBePositive
             return false
         }
 
@@ -217,6 +218,7 @@ public final class RecurringCenterViewModel {
 
         do {
             try await recurringService.deleteRecurringRule(userId: userId, ruleId: ruleId)
+            AnalyticsTracker.shared.track(.recurringRuleDeleted(ruleId: ruleId))
             recurringRules.removeAll { $0.id == ruleId }
             upcomingBills.removeAll { $0.recurringRuleId == ruleId }
             await onBillActionCompleted?()
@@ -271,6 +273,7 @@ public final class RecurringCenterViewModel {
 
         do {
             try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill)
+            AnalyticsTracker.shared.track(.billMarkedPaid(ruleId: bill.recurringRuleId))
             await reloadBills(userId: lastUserId)
             await onBillActionCompleted?()
         } catch {
@@ -290,6 +293,7 @@ public final class RecurringCenterViewModel {
                 recurringRuleId: bill.recurringRuleId,
                 dueDate: bill.dueDate
             )
+            AnalyticsTracker.shared.track(.billSkipped(ruleId: bill.recurringRuleId))
             await reloadBills(userId: lastUserId)
             await onBillActionCompleted?()
         } catch {

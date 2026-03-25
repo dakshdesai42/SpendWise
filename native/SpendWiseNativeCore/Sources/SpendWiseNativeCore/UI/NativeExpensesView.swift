@@ -150,6 +150,8 @@ public struct NativeExpensesView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Previous month")
+            .accessibilityHint("Shows expenses for the previous month")
 
             Spacer()
 
@@ -158,6 +160,7 @@ public struct NativeExpensesView: View {
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
                 .animation(.spring(response: 0.3), value: viewModel.month)
+                .accessibilityLabel("Currently viewing \(formattedMonth)")
 
             Spacer()
 
@@ -174,6 +177,8 @@ public struct NativeExpensesView: View {
             }
             .buttonStyle(.plain)
             .disabled(isCurrentMonth)
+            .accessibilityLabel("Next month")
+            .accessibilityHint(isCurrentMonth ? "Already showing the current month" : "Shows expenses for the next month")
         }
     }
 
@@ -317,6 +322,8 @@ public struct NativeExpensesView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(count > 0 ? "Filters, \(count) active" : "Filters")
+        .accessibilityHint("Opens advanced filter options")
     }
 
     // MARK: - Active Filter Chips
@@ -451,7 +458,9 @@ public struct NativeExpensesView: View {
             VStack(spacing: SpendWiseSpacing.md) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(viewModel.filteredExpenses.count) match\(viewModel.filteredExpenses.count == 1 ? "" : "es")")
+                        Text(viewModel.hasActiveFilters
+                            ? "\(viewModel.filteredExpenses.count) of \(viewModel.expenses.count) \(countLabel)"
+                            : "\(viewModel.filteredExpenses.count) \(countLabel)")
                             .font(SpendWiseFont.label)
                             .foregroundStyle(SpendWiseColors.textSecondary)
                             .tracking(1)
@@ -723,37 +732,10 @@ public struct NativeExpensesView: View {
     private var loadingState: some View {
         VStack(spacing: SpendWiseSpacing.xl) {
             ForEach(0..<4, id: \.self) { _ in
-                shimmerRow
+                SkeletonView.ExpenseRow()
             }
         }
         .padding(.top, SpendWiseSpacing.sm)
-    }
-
-    private var shimmerRow: some View {
-        HStack(spacing: SpendWiseSpacing.md) {
-            Circle()
-                .fill(SpendWiseColors.surface)
-                .frame(width: 40, height: 40)
-
-            VStack(alignment: .leading, spacing: 6) {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(SpendWiseColors.surface)
-                    .frame(width: 120, height: 14)
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(SpendWiseColors.surface)
-                    .frame(width: 80, height: 11)
-            }
-
-            Spacer()
-
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(SpendWiseColors.surface)
-                .frame(width: 60, height: 16)
-        }
-        .padding(.vertical, SpendWiseSpacing.md)
-        .padding(.horizontal, SpendWiseSpacing.lg)
-        .background(SpendWiseColors.surface.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
     }
 
     // MARK: - Error Banner
@@ -992,6 +974,8 @@ public struct NativeExpensesView: View {
                 )
         )
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(expense.cleanedMerchantName), \(info.label), \(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))\(isIncome ? " income" : "")\(expense.isRecurring ? ", recurring" : "")")
     }
 
     // MARK: - Empty State

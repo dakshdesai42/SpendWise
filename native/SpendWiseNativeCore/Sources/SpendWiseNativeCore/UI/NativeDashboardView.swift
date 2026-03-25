@@ -90,6 +90,12 @@ public struct NativeDashboardView: View {
                             if !viewModel.monthOverMonthInsights.isEmpty {
                                 insightsSection
                             }
+                            if !viewModel.merchantInsights.isEmpty {
+                                merchantIntelligenceSection
+                            }
+                            if let summary = viewModel.avoidableSpendSummary {
+                                avoidableSpendSection(summary)
+                            }
                         }
                         Spacer(minLength: 100)
                     }
@@ -132,11 +138,9 @@ public struct NativeDashboardView: View {
 
     private var dashboardLoadingState: some View {
         VStack(spacing: SpendWiseSpacing.md) {
-            ForEach(0..<3, id: \.self) { index in
-                RoundedRectangle(cornerRadius: index == 0 ? SpendWiseRadius.xl : SpendWiseRadius.lg, style: .continuous)
-                    .fill(SpendWiseColors.surface)
-                    .frame(height: index == 0 ? 140 : 96)
-            }
+            SkeletonView.Card(height: 140, cornerRadius: SpendWiseRadius.xl)
+            SkeletonView.Card(height: 96)
+            SkeletonView.Card(height: 96)
         }
     }
 
@@ -222,6 +226,8 @@ public struct NativeDashboardView: View {
                     profileAvatar
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Profile settings")
+                .accessibilityHint("Opens your profile and account settings")
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
 
@@ -246,6 +252,8 @@ public struct NativeDashboardView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.bottom, 28)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Total spent this month: \(CurrencyFormatter.format(viewModel.totalSpent, currencyCode: profile?.currency ?? "USD"))")
 
             // Subtle metadata row
             VStack(spacing: SpendWiseSpacing.sm) {
@@ -398,12 +406,15 @@ public struct NativeDashboardView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Previous month")
+            .accessibilityHint("Shows spending for the previous month")
 
             Text(displayMonthLabel)
                 .font(.system(size: 17, weight: .semibold, design: .rounded))
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
                 .frame(minWidth: 148)
+                .accessibilityLabel("Currently viewing \(displayMonthLabel)")
 
             Button {
                 HapticFeedback.selection()
@@ -417,6 +428,8 @@ public struct NativeDashboardView: View {
             }
             .buttonStyle(.plain)
             .disabled(isDisplayingCurrentMonth)
+            .accessibilityLabel("Next month")
+            .accessibilityHint(isDisplayingCurrentMonth ? "Already showing the current month" : "Shows spending for the next month")
         }
         .padding(.horizontal, SpendWiseSpacing.sm)
         .padding(.vertical, 2)
@@ -880,6 +893,8 @@ public struct NativeDashboardView: View {
                 .frame(height: 4)
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(displayName): \(CurrencyFormatter.format(amount, currencyCode: profile?.currency ?? "USD")), \(percent) percent of total spending")
     }
 
     // MARK: - Analysis (Trends + Category Breakdown)
@@ -1104,6 +1119,7 @@ public struct NativeDashboardView: View {
                         .foregroundStyle(SpendWiseColors.accentGreen)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Mark \(bill.cleanedMerchantName) as paid")
 
                 Button {
                     HapticFeedback.light()
@@ -1114,10 +1130,201 @@ public struct NativeDashboardView: View {
                         .foregroundStyle(SpendWiseColors.accentOrange)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Skip \(bill.cleanedMerchantName)")
             }
             .opacity(viewModel.isProcessingBillAction ? 0.4 : 1)
         }
         .padding(.vertical, SpendWiseSpacing.sm)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(bill.cleanedMerchantName), \(CurrencyFormatter.format(bill.amount, currencyCode: bill.currency)), due \(billDateString(bill.dueDate))")
+    }
+
+    // MARK: - Merchant Intelligence
+
+    private var merchantIntelligenceSection: some View {
+        let currencyCode = profile?.currency ?? "USD"
+
+        return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            sectionHeader("Top Merchants")
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(spacing: SpendWiseSpacing.md) {
+                    ForEach(viewModel.merchantInsights) { merchant in
+                        merchantRow(merchant, currencyCode: currencyCode)
+                        if merchant.id != viewModel.merchantInsights.last?.id {
+                            Divider().overlay(Color.white.opacity(0.06))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func merchantRow(_ merchant: MerchantInsight, currencyCode: String) -> some View {
+        let trendColor: Color = switch merchant.trend {
+        case .up: SpendWiseColors.accentOrange
+        case .down: SpendWiseColors.accentGreen
+        case .flat: SpendWiseColors.textTertiary
+        case .new: SpendWiseColors.accentBlue
+        }
+
+        let trendIcon: String = switch merchant.trend {
+        case .up: "arrow.up.right"
+        case .down: "arrow.down.right"
+        case .flat: "minus"
+        case .new: "sparkles"
+        }
+
+        return HStack(spacing: SpendWiseSpacing.md) {
+            CategoryIconView(category: merchant.topCategory, size: 30)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(merchant.merchant)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text("\(merchant.transactionCount) txn\(merchant.transactionCount == 1 ? "" : "s")")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    Text("·")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    Text("avg \(CurrencyFormatter.format(merchant.averageAmount, currencyCode: currencyCode))")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(CurrencyFormatter.format(merchant.totalSpent, currencyCode: currencyCode))
+                    .font(SpendWiseFont.amount)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                HStack(spacing: 2) {
+                    Image(systemName: trendIcon)
+                        .font(.system(size: 9, weight: .bold))
+                    if let pct = merchant.percentChange {
+                        Text("\(Int(abs(pct).rounded()))%")
+                            .font(SpendWiseFont.caption)
+                    } else {
+                        Text("New")
+                            .font(SpendWiseFont.caption)
+                    }
+                }
+                .foregroundStyle(trendColor)
+            }
+        }
+    }
+
+    // MARK: - Avoidable Spend Summary
+
+    private func avoidableSpendSection(_ summary: AvoidableSpendSummary) -> some View {
+        let currencyCode = profile?.currency ?? "USD"
+        let trendColor: Color = switch summary.trend {
+        case .up: SpendWiseColors.accentOrange
+        case .down: SpendWiseColors.accentGreen
+        case .flat: SpendWiseColors.textTertiary
+        case .new: SpendWiseColors.accentBlue
+        }
+
+        return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            sectionHeader("Avoidable Spending")
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                    // Header stats
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(CurrencyFormatter.format(summary.totalAvoidable, currencyCode: currencyCode))
+                                .font(.system(size: 28, weight: .bold, design: .rounded))
+                                .foregroundStyle(SpendWiseColors.accentOrange)
+                            Text("\(summary.avoidableCount) avoidable expense\(summary.avoidableCount == 1 ? "" : "s")")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textSecondary)
+                        }
+
+                        Spacer()
+
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("\(Int(summary.avoidablePercentage.rounded()))%")
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .foregroundStyle(SpendWiseColors.accentOrange)
+                            Text("of total spend")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                        }
+                    }
+
+                    // Trend vs last month
+                    if let pct = summary.percentChange {
+                        let isUp = pct > 0
+                        HStack(spacing: 4) {
+                            Image(systemName: isUp ? "arrow.up.right" : "arrow.down.right")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("\(isUp ? "Up" : "Down") \(Int(abs(pct).rounded()))% vs last month")
+                                .font(SpendWiseFont.caption)
+                        }
+                        .foregroundStyle(trendColor)
+                        .padding(.horizontal, SpendWiseSpacing.md)
+                        .padding(.vertical, SpendWiseSpacing.xs)
+                        .background(trendColor.opacity(0.1))
+                        .clipShape(Capsule())
+                    }
+
+                    // Weekly breakdown bar chart
+                    if !summary.weeklyBreakdown.isEmpty {
+                        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+                            Text("Weekly Breakdown")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textSecondary)
+
+                            let maxAmount = summary.weeklyBreakdown.map(\.amount).max() ?? 1
+                            HStack(alignment: .bottom, spacing: SpendWiseSpacing.sm) {
+                                ForEach(summary.weeklyBreakdown) { week in
+                                    VStack(spacing: 4) {
+                                        let height = maxAmount > 0
+                                            ? CGFloat(NSDecimalNumber(decimal: week.amount).doubleValue / NSDecimalNumber(decimal: maxAmount).doubleValue) * 40
+                                            : 0
+                                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                            .fill(SpendWiseColors.accentOrange.opacity(week.amount > 0 ? 0.7 : 0.15))
+                                            .frame(height: max(4, height))
+                                        Text(week.label)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(SpendWiseColors.textTertiary)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                            }
+                            .frame(height: 60)
+                        }
+                    }
+
+                    // Top avoidable categories
+                    if !summary.topAvoidableCategories.isEmpty {
+                        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+                            Text("Top Categories")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textSecondary)
+
+                            ForEach(summary.topAvoidableCategories, id: \.category) { item in
+                                HStack(spacing: SpendWiseSpacing.sm) {
+                                    CategoryIconView(category: item.category, size: 22)
+                                    Text(CategoryIcon.info(for: item.category).label)
+                                        .font(SpendWiseFont.caption)
+                                        .foregroundStyle(SpendWiseColors.textPrimary)
+                                    Spacer()
+                                    Text(CurrencyFormatter.format(item.amount, currencyCode: currencyCode))
+                                        .font(SpendWiseFont.caption)
+                                        .foregroundStyle(SpendWiseColors.accentOrange)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Helpers

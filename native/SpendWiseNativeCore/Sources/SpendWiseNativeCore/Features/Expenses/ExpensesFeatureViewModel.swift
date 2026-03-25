@@ -91,6 +91,7 @@ public final class ExpensesFeatureViewModel {
     private let calendar: Calendar
     private let offlineQueue: OfflineExpenseMutationQueue
     @ObservationIgnored private var loadRequestID = 0
+    @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored private var lastSuccessfulMonth: String?
 
     public init(
@@ -115,6 +116,7 @@ public final class ExpensesFeatureViewModel {
         referenceDate: Date = Date(),
         daysAhead: Int = 30
     ) async {
+        activeLoadTask?.cancel()
         loadRequestID += 1
         let requestID = loadRequestID
         let previousSuccessfulMonth = lastSuccessfulMonth
@@ -236,11 +238,11 @@ public final class ExpensesFeatureViewModel {
     public func addExpense(userId: String, draft: ExpenseDraft) async -> Bool {
         guard !isMutating else { return false }
         guard draft.amount > .zero else {
-            errorMessage = "Amount must be greater than zero."
+            errorMessage = Strings.Expenses.amountMustBePositive
             return false
         }
         guard !draft.category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            errorMessage = "Category is required."
+            errorMessage = Strings.Expenses.categoryRequired
             return false
         }
 
@@ -266,6 +268,7 @@ public final class ExpensesFeatureViewModel {
             month: MonthKeyFormatter.monthKey(for: normalizedDate, calendar: calendar),
             type: draft.type,
             isRecurring: draft.isRecurring,
+            isAvoidable: draft.isAvoidable,
             recurringId: draft.recurringId,
             recurringOccurrenceKey: draft.recurringOccurrenceKey
         )
@@ -273,7 +276,16 @@ public final class ExpensesFeatureViewModel {
         ExpenseMutationCenter.post(.added(expense))
 
         do {
-            try await expensesService.addExpense(expense)
+            try await retryWithBackoff { [expensesService] in
+                try await expensesService.addExpense(expense)
+            }
+            AnalyticsTracker.shared.track(.expenseAdded(
+                amount: expense.amount,
+                category: expense.category,
+                currency: expense.currency,
+                isRecurring: expense.isRecurring,
+                isAvoidable: expense.isAvoidable
+            ))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -297,7 +309,7 @@ public final class ExpensesFeatureViewModel {
             )
             mergeOrAppend(expense)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = "Saved offline. We'll sync when you're back online."
+            syncMessage = Strings.Sync.savedOffline
             return true
         }
     }
@@ -305,7 +317,7 @@ public final class ExpensesFeatureViewModel {
     public func updateExpense(userId: String, expenseId: String, patch: ExpensePatch) async -> Bool {
         guard !isMutating else { return false }
         guard let existing = expenses.first(where: { $0.id == expenseId }) else {
-            errorMessage = "Expense not found."
+            errorMessage = Strings.Expenses.expenseNotFound
             return false
         }
 
@@ -337,6 +349,7 @@ public final class ExpensesFeatureViewModel {
             month: MonthKeyFormatter.monthKey(for: updatedDate, calendar: calendar),
             type: patch.type ?? existing.type,
             isRecurring: patch.isRecurring ?? existing.isRecurring,
+            isAvoidable: patch.isAvoidable ?? existing.isAvoidable,
             recurringId: updatedRecurringId,
             recurringOccurrenceKey: patch.recurringOccurrenceKey ?? existing.recurringOccurrenceKey
         )
@@ -345,7 +358,10 @@ public final class ExpensesFeatureViewModel {
         ExpenseMutationCenter.post(.updated(previous: existing, current: updated))
 
         do {
-            try await expensesService.updateExpense(updated)
+            try await retryWithBackoff { [expensesService] in
+                try await expensesService.updateExpense(updated)
+            }
+            AnalyticsTracker.shared.track(.expenseUpdated(expenseId: updated.id, category: updated.category))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -371,7 +387,7 @@ public final class ExpensesFeatureViewModel {
             removeExpenseIfNeeded(id: expenseId)
             mergeOrAppend(updated)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = "Update saved offline. It will sync automatically."
+            syncMessage = Strings.Sync.updateSavedOffline
             return true
         }
     }
@@ -379,7 +395,7 @@ public final class ExpensesFeatureViewModel {
     public func deleteExpense(userId: String, expenseId: String) async -> Bool {
         guard !isMutating else { return false }
         guard let existing = expenses.first(where: { $0.id == expenseId }) else {
-            errorMessage = "Expense not found."
+            errorMessage = Strings.Expenses.expenseNotFound
             return false
         }
 
@@ -390,7 +406,10 @@ public final class ExpensesFeatureViewModel {
         ExpenseMutationCenter.post(.deleted(existing))
 
         do {
-            try await expensesService.deleteExpense(userId: userId, expenseId: expenseId, month: month)
+            try await retryWithBackoff { [expensesService] in
+                try await expensesService.deleteExpense(userId: userId, expenseId: expenseId, month: month)
+            }
+            AnalyticsTracker.shared.track(.expenseDeleted(expenseId: expenseId))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -414,7 +433,7 @@ public final class ExpensesFeatureViewModel {
             )
             removeExpenseIfNeeded(id: expenseId)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = "Delete saved offline. It will sync automatically."
+            syncMessage = Strings.Sync.deleteSavedOffline
             return true
         }
     }
@@ -596,17 +615,23 @@ public final class ExpensesFeatureViewModel {
                 switch mutation.type {
                 case .add:
                     guard let expense = mutation.expense else { continue }
-                    try await expensesService.addExpense(expense)
+                    try await retryWithBackoff { [expensesService] in
+                        try await expensesService.addExpense(expense)
+                    }
                 case .update:
                     guard let expense = mutation.expense else { continue }
-                    try await expensesService.updateExpense(expense)
+                    try await retryWithBackoff { [expensesService] in
+                        try await expensesService.updateExpense(expense)
+                    }
                 case .delete:
                     guard let expenseId = mutation.expenseId else { continue }
-                    try await expensesService.deleteExpense(
-                        userId: mutation.userId,
-                        expenseId: expenseId,
-                        month: mutation.month
-                    )
+                    try await retryWithBackoff { [expensesService] in
+                        try await expensesService.deleteExpense(
+                            userId: mutation.userId,
+                            expenseId: expenseId,
+                            month: mutation.month
+                        )
+                    }
                 }
                 flushedIds.append(mutation.id)
             } catch {

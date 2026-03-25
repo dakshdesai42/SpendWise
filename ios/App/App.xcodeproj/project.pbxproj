@@ -31,6 +31,7 @@
 		FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2090000000000000002 /* CategoryMigrationService.swift */; };
 		FB00A20A0000000000000001 /* FirebasePushDeviceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */; };
 		FB00A20B0000000000000001 /* PushNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20B0000000000000002 /* PushNotificationManager.swift */; };
+		FB00A20C0000000000000001 /* MerchantMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20C0000000000000002 /* MerchantMigration.swift */; };
 		FB00A3000000000000000001 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000002 /* FirebaseAuth */; };
 		FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000004 /* FirebaseFirestore */; };
 		FB00A3000000000000000005 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000006 /* FirebaseStorage */; };
@@ -87,6 +88,7 @@
 		FB00A2090000000000000002 /* CategoryMigrationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryMigrationService.swift; sourceTree = "<group>"; };
 		FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebasePushDeviceStore.swift; sourceTree = "<group>"; };
 		FB00A20B0000000000000002 /* PushNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotificationManager.swift; sourceTree = "<group>"; };
+		FB00A20C0000000000000002 /* MerchantMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MerchantMigration.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -197,6 +199,7 @@
 				FB00A2090000000000000002 /* CategoryMigrationService.swift */,
 				FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */,
 				FB00A20B0000000000000002 /* PushNotificationManager.swift */,
+				FB00A20C0000000000000002 /* MerchantMigration.swift */,
 			);
 			path = Firebase;
 			sourceTree = "<group>";
@@ -337,6 +340,7 @@
 				FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */,
 				FB00A20A0000000000000001 /* FirebasePushDeviceStore.swift in Sources */,
 				FB00A20B0000000000000001 /* PushNotificationManager.swift in Sources */,
+				FB00A20C0000000000000001 /* MerchantMigration.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

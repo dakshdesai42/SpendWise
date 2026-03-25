@@ -37,17 +37,37 @@ public struct OfflineExpenseMutation: Identifiable, Codable, Sendable {
 public actor OfflineExpenseMutationQueue {
     public static let shared = OfflineExpenseMutationQueue()
 
-    private let userDefaults: UserDefaults
-    private let storageKey: String
+    private let fileURL: URL
     private var allMutations: [OfflineExpenseMutation] = []
 
-    public init(
-        userDefaults: UserDefaults = .standard,
-        storageKey: String = "spendwise.offline.expense.mutations"
-    ) {
-        self.userDefaults = userDefaults
-        self.storageKey = storageKey
-        self.allMutations = Self.loadFromDisk(userDefaults: userDefaults, storageKey: storageKey)
+    /// Whether the last persist() call failed — callers can check this to warn the user.
+    public private(set) var lastPersistFailed = false
+
+    public init(fileName: String = "offline_expense_mutations.json") {
+        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("SpendWise", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.fileURL = directory.appendingPathComponent(fileName)
+        self.allMutations = Self.loadFromDisk(fileURL: self.fileURL)
+        // Migrate from UserDefaults if file is empty but legacy data exists
+        if allMutations.isEmpty, let legacyData = UserDefaults.standard.data(forKey: "spendwise.offline.expense.mutations") {
+            if let legacy = try? JSONDecoder().decode([OfflineExpenseMutation].self, from: legacyData), !legacy.isEmpty {
+                allMutations = legacy
+                persist()
+                UserDefaults.standard.removeObject(forKey: "spendwise.offline.expense.mutations")
+            }
+        }
+    }
+
+    /// Test-friendly initializer: creates an isolated file-based queue in a temp directory.
+    public init(userDefaults: UserDefaults, storageKey: String) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpendWiseTests-\(storageKey)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.fileURL = directory.appendingPathComponent("mutations.json")
+        // Start fresh for tests
+        try? FileManager.default.removeItem(at: self.fileURL)
+        self.allMutations = []
     }
 
     public func pendingMutations(userId: String) -> [OfflineExpenseMutation] {
@@ -72,29 +92,60 @@ public actor OfflineExpenseMutationQueue {
     public func remove(ids: [String]) {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
+        let snapshot = allMutations
         allMutations.removeAll { idSet.contains($0.id) }
-        persist()
+        if !persistOrRevert(snapshot: snapshot) {
+            return
+        }
     }
 
     public func clear(userId: String) {
+        let snapshot = allMutations
         allMutations.removeAll { $0.userId == userId }
-        persist()
+        if !persistOrRevert(snapshot: snapshot) {
+            return
+        }
     }
 
     private func persist() {
         do {
             let data = try JSONEncoder().encode(allMutations)
-            userDefaults.set(data, forKey: storageKey)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            lastPersistFailed = false
         } catch {
-            return
+            lastPersistFailed = true
+            #if DEBUG
+            print("[OfflineQueue] persist failed: \(error.localizedDescription)")
+            #endif
         }
     }
 
-    private static func loadFromDisk(userDefaults: UserDefaults, storageKey: String) -> [OfflineExpenseMutation] {
-        guard let data = userDefaults.data(forKey: storageKey) else { return [] }
+    /// Persists current state; reverts to snapshot on failure. Returns true if persisted successfully.
+    private func persistOrRevert(snapshot: [OfflineExpenseMutation]) -> Bool {
         do {
+            let data = try JSONEncoder().encode(allMutations)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            lastPersistFailed = false
+            return true
+        } catch {
+            allMutations = snapshot
+            lastPersistFailed = true
+            #if DEBUG
+            print("[OfflineQueue] persist failed, reverted: \(error.localizedDescription)")
+            #endif
+            return false
+        }
+    }
+
+    private static func loadFromDisk(fileURL: URL) -> [OfflineExpenseMutation] {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: fileURL)
             return try JSONDecoder().decode([OfflineExpenseMutation].self, from: data)
         } catch {
+            #if DEBUG
+            print("[OfflineQueue] loadFromDisk failed: \(error.localizedDescription)")
+            #endif
             return []
         }
     }

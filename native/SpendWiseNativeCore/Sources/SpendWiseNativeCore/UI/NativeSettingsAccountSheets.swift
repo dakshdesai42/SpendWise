@@ -276,10 +276,13 @@ struct NativeSettingsDeleteAccountSheet: View {
         isDeleting = true
         defer { isDeleting = false }
 
+        HapticFeedback.warning()
+
         do {
             try await onDelete(currentPassword)
             dismiss()
         } catch {
+            HapticFeedback.error()
             errorMessage = userFacingMessage(error)
         }
     }

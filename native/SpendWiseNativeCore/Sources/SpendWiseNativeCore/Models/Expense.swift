@@ -20,6 +20,7 @@ public struct Expense: Equatable, Codable, Identifiable, Sendable {
     public var month: String?
     public var type: EntryType
     public var isRecurring: Bool
+    public var isAvoidable: Bool
     public var recurringId: String?
     public var recurringOccurrenceKey: String?
 
@@ -38,6 +39,7 @@ public struct Expense: Equatable, Codable, Identifiable, Sendable {
         month: String? = nil,
         type: EntryType,
         isRecurring: Bool = false,
+        isAvoidable: Bool = false,
         recurringId: String? = nil,
         recurringOccurrenceKey: String? = nil
     ) {
@@ -55,6 +57,7 @@ public struct Expense: Equatable, Codable, Identifiable, Sendable {
         self.month = month
         self.type = type
         self.isRecurring = isRecurring
+        self.isAvoidable = isAvoidable
         self.recurringId = recurringId
         self.recurringOccurrenceKey = recurringOccurrenceKey
     }

@@ -32,6 +32,8 @@ public final class DashboardViewModel {
     public private(set) var recentExpenses: [Expense] = []
     public private(set) var monthlyTrends: [MonthlyTrendPoint] = []
     public private(set) var monthOverMonthInsights: [MonthOverMonthInsight] = []
+    public private(set) var merchantInsights: [MerchantInsight] = []
+    public private(set) var avoidableSpendSummary: AvoidableSpendSummary?
     public private(set) var activeGoals: [SavingsGoal] = []
     public private(set) var isProcessingBillAction = false
     public private(set) var isLoading = false
@@ -41,6 +43,7 @@ public final class DashboardViewModel {
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
     @ObservationIgnored private var previousMonthExpenses: [Expense] = []
     @ObservationIgnored private var loadRequestID = 0
+    @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored private var lastSuccessfulMonth: String?
 
     /// User's category entities, set by the host so display layers can resolve
@@ -79,10 +82,10 @@ public final class DashboardViewModel {
 
     public var budgetStatusLabel: String {
         let p = budgetProgress
-        if p < 0.7 { return "On Track" }
-        if p < 0.9 { return "Watch It" }
-        if p < 1.0 { return "Almost There" }
-        return "Over Budget"
+        if p < 0.7 { return Strings.Dashboard.onTrack }
+        if p < 0.9 { return Strings.Dashboard.watchIt }
+        if p < 1.0 { return Strings.Dashboard.almostThere }
+        return Strings.Dashboard.overBudget
     }
 
     private let expensesService: ExpensesService
@@ -130,6 +133,7 @@ public final class DashboardViewModel {
         referenceDate: Date = Date(),
         currencyCode: String = "USD"
     ) async throws {
+        activeLoadTask?.cancel()
         loadRequestID += 1
         let requestID = loadRequestID
         isLoading = true
@@ -482,6 +486,16 @@ public final class DashboardViewModel {
             monthOverMonthInsights = []
         }
 
+        merchantInsights = MerchantIntelligenceCalculator.calculate(
+            currentExpenses: currentMonthExpenses,
+            previousExpenses: previousMonthExpenses
+        )
+
+        avoidableSpendSummary = AvoidableSpendCalculator.calculate(
+            currentExpenses: currentMonthExpenses,
+            previousExpenses: previousMonthExpenses
+        )
+
         WidgetDataWriter.writeSnapshot(
             expenses: currentMonthExpenses,
             monthlyBudget: monthlyBudget,
@@ -501,6 +515,8 @@ public final class DashboardViewModel {
         recentExpenses = []
         monthlyTrends = []
         monthOverMonthInsights = []
+        merchantInsights = []
+        avoidableSpendSummary = nil
         currentMonthExpenses = []
         previousMonthExpenses = []
     }

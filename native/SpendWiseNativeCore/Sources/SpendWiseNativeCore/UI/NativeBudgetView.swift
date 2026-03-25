@@ -122,6 +122,8 @@ public struct NativeBudgetView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Previous month")
+            .accessibilityHint("Shows budget for the previous month")
             Spacer()
 
             Text(formattedMonth)
@@ -129,6 +131,7 @@ public struct NativeBudgetView: View {
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
                 .animation(.spring(response: 0.3), value: viewModel.month)
+                .accessibilityLabel("Currently viewing \(formattedMonth)")
 
             Spacer()
 
@@ -145,6 +148,8 @@ public struct NativeBudgetView: View {
             }
             .buttonStyle(.plain)
             .disabled(isCurrentMonth)
+            .accessibilityLabel("Next month")
+            .accessibilityHint(isCurrentMonth ? "Already showing the current month" : "Shows budget for the next month")
         }
     }
 
@@ -197,10 +202,9 @@ public struct NativeBudgetView: View {
 
     private var loadingState: some View {
         VStack(spacing: SpendWiseSpacing.xl) {
+            SkeletonView.Card(height: 120, cornerRadius: SpendWiseRadius.xl)
             ForEach(0..<3, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                    .fill(SpendWiseColors.surface)
-                    .frame(height: 60)
+                SkeletonView.BudgetRow()
             }
         }
         .padding(.top, SpendWiseSpacing.sm)
@@ -267,6 +271,7 @@ public struct NativeBudgetView: View {
                     .contentTransition(.numericText())
 
                 BudgetProgressBar(progress: viewModel.budgetProgress, height: 8, showLabel: true)
+                    .accessibilityLabel("Budget progress: \(Int(min(viewModel.budgetProgress, 1) * 100)) percent used")
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -415,7 +420,10 @@ public struct NativeBudgetView: View {
             }
 
             BudgetProgressBar(progress: progress, height: 4)
+                .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(viewModel.displayName(for: category)): \(CurrencyFormatter.format(spent, currencyCode: currencyCode)) of \(CurrencyFormatter.format(budgeted, currencyCode: currencyCode)), \(Int(min(progress, 1) * 100)) percent\(isOver ? ", over budget by \(CurrencyFormatter.format(-diff, currencyCode: currencyCode))" : ", \(CurrencyFormatter.format(diff, currencyCode: currencyCode)) remaining")")
     }
 
 
@@ -497,6 +505,8 @@ public struct NativeBudgetView: View {
                 .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Edit budget")
+        .accessibilityHint("Opens the budget editor")
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)
     }

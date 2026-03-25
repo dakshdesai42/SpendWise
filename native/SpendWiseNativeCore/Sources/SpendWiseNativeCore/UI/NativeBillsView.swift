@@ -92,6 +92,7 @@ public struct NativeBillsView: View {
         )) {
             Button("Delete", role: .destructive) {
                 if let id = deleteConfirmRuleId {
+                    HapticFeedback.warning()
                     Task { _ = await viewModel.deleteRule(userId: userId, ruleId: id) }
                 }
                 deleteConfirmRuleId = nil
@@ -155,6 +156,8 @@ public struct NativeBillsView: View {
             RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
                 .strokeBorder(color.opacity(0.15), lineWidth: 0.5)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label): \(value)")
     }
 
     // MARK: - Upcoming Section
@@ -228,6 +231,7 @@ public struct NativeBillsView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(viewModel.isMutating)
+                .accessibilityLabel("Mark \(bill.cleanedMerchantName) as paid")
 
                 Button {
                     HapticFeedback.light()
@@ -240,10 +244,13 @@ public struct NativeBillsView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(viewModel.isMutating)
+                .accessibilityLabel("Skip \(bill.cleanedMerchantName)")
             }
             .opacity(viewModel.isMutating ? 0.4 : 1)
         }
         .padding(.vertical, SpendWiseSpacing.sm)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(bill.cleanedMerchantName), \(CurrencyFormatter.format(bill.amount, currencyCode: bill.currency)), due \(Self.billDateFormatter.string(from: bill.dueDate))\(isDueSoon ? ", due soon" : "")")
     }
 
     // MARK: - Active Rules Section
@@ -317,6 +324,8 @@ public struct NativeBillsView: View {
             }
         }
         .opacity(dimmed ? 0.5 : 1)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(rule.note.isEmpty ? info.label : rule.note), \(CurrencyFormatter.format(rule.amount, currencyCode: rule.currency)), \(Self.frequencyLabels[rule.frequency] ?? "Monthly")\(dimmed ? ", paused" : "")")
         .contextMenu {
             Button { editingRule = rule } label: {
                 Label("Edit", systemImage: "pencil")
@@ -358,6 +367,7 @@ public struct NativeBillsView: View {
         }
         .buttonStyle(.plain)
         .disabled(viewModel.isMutating)
+        .accessibilityLabel("Actions for \(rule.note.isEmpty ? CategoryIcon.info(for: rule.categoryId ?? rule.category).label : rule.note)")
     }
 
     // MARK: - Add Bill Button (replaces FAB)
@@ -375,6 +385,8 @@ public struct NativeBillsView: View {
                 .clipShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Add new bill")
+        .accessibilityHint("Opens a sheet to create a recurring bill")
     }
 
     // MARK: - Helpers
