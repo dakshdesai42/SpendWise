@@ -9,16 +9,13 @@ public struct OfflineBanner: View {
 
     public var body: some View {
         if !networkMonitor.isConnected {
-            HStack(spacing: 6) {
-                Image(systemName: "wifi.slash")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(Strings.Sync.offlineBanner)
-                    .font(.system(size: 13, weight: .medium))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(Color.orange.opacity(0.9))
+            ScreenStatusBanner(
+                Strings.Sync.offlineBanner,
+                detail: "New entries stay on this device until the connection returns.",
+                style: .warning
+            )
+            .padding(.horizontal, SpendWiseSpacing.xl)
+            .padding(.top, SpendWiseSpacing.sm)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
     }

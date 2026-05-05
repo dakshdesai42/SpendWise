@@ -1,0 +1,2 @@
+CAPACITOR_DEBUG = false
+SPENDWISE_BUILD_CHANNEL = production

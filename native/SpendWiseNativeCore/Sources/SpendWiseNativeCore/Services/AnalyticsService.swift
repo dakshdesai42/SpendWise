@@ -3,6 +3,14 @@ import Foundation
 // MARK: - Analytics Events
 
 public enum AnalyticsEvent: Sendable {
+    // App lifecycle
+    case appLaunched(configuration: String, version: String, build: String)
+
+    // Onboarding
+    case onboardingShown
+    case onboardingStepSelected(step: String)
+    case onboardingCompleted(skipped: Bool)
+
     // Expenses
     case expenseAdded(amount: Decimal, category: String, currency: String, isRecurring: Bool, isAvoidable: Bool)
     case expenseUpdated(expenseId: String, category: String)
@@ -28,9 +36,20 @@ public enum AnalyticsEvent: Sendable {
     case signedOut
     case currencyChanged(newCurrency: String)
     case profileUpdated
+    case settingsOpened
+    case privacyPolicyOpened
+    case supportOpened
+    case reportProblemOpened
+    case diagnosticsOpened
+    case notificationPreferenceChanged(kind: String, enabled: Bool)
+    case appLockChanged(enabled: Bool)
 
     public var name: String {
         switch self {
+        case .appLaunched:           return "app_launched"
+        case .onboardingShown:       return "onboarding_shown"
+        case .onboardingStepSelected:return "onboarding_step_selected"
+        case .onboardingCompleted:   return "onboarding_completed"
         case .expenseAdded:          return "expense_added"
         case .expenseUpdated:        return "expense_updated"
         case .expenseDeleted:        return "expense_deleted"
@@ -47,11 +66,27 @@ public enum AnalyticsEvent: Sendable {
         case .signedOut:             return "signed_out"
         case .currencyChanged:       return "currency_changed"
         case .profileUpdated:        return "profile_updated"
+        case .settingsOpened:        return "settings_opened"
+        case .privacyPolicyOpened:   return "privacy_policy_opened"
+        case .supportOpened:         return "support_opened"
+        case .reportProblemOpened:   return "report_problem_opened"
+        case .diagnosticsOpened:     return "diagnostics_opened"
+        case .notificationPreferenceChanged:
+            return "notification_preference_changed"
+        case .appLockChanged:        return "app_lock_changed"
         }
     }
 
     public var parameters: [String: String] {
         switch self {
+        case .appLaunched(let configuration, let version, let build):
+            return ["configuration": configuration, "version": version, "build": build]
+        case .onboardingShown:
+            return [:]
+        case .onboardingStepSelected(let step):
+            return ["step": step]
+        case .onboardingCompleted(let skipped):
+            return ["skipped": "\(skipped)"]
         case .expenseAdded(let amount, let category, let currency, let isRecurring, let isAvoidable):
             return [
                 "amount": "\(amount)",
@@ -86,6 +121,12 @@ public enum AnalyticsEvent: Sendable {
             return [:]
         case .currencyChanged(let newCurrency):
             return ["new_currency": newCurrency]
+        case .settingsOpened, .privacyPolicyOpened, .supportOpened, .reportProblemOpened, .diagnosticsOpened:
+            return [:]
+        case .notificationPreferenceChanged(let kind, let enabled):
+            return ["kind": kind, "enabled": "\(enabled)"]
+        case .appLockChanged(let enabled):
+            return ["enabled": "\(enabled)"]
         }
     }
 }
@@ -94,6 +135,12 @@ public enum AnalyticsEvent: Sendable {
 
 public protocol AnalyticsService: Sendable {
     func track(_ event: AnalyticsEvent)
+}
+
+public protocol CrashReportingService: Sendable {
+    func setUser(id: String?, email: String?, currency: String?)
+    func setValue(_ value: String, forKey key: String)
+    func record(_ error: Error, context: String)
 }
 
 // MARK: - Shared Tracker
@@ -117,5 +164,43 @@ public final class AnalyticsTracker: @unchecked Sendable {
         let service = _service
         lock.unlock()
         service?.track(event)
+    }
+}
+
+// MARK: - Shared Crash Reporter
+
+public final class CrashReporter: @unchecked Sendable {
+    public static let shared = CrashReporter()
+
+    private let lock = NSLock()
+    private var _service: CrashReportingService?
+
+    public init() {}
+
+    public func configure(service: CrashReportingService) {
+        lock.lock()
+        _service = service
+        lock.unlock()
+    }
+
+    public func setUser(id: String?, email: String?, currency: String?) {
+        lock.lock()
+        let service = _service
+        lock.unlock()
+        service?.setUser(id: id, email: email, currency: currency)
+    }
+
+    public func setValue(_ value: String, forKey key: String) {
+        lock.lock()
+        let service = _service
+        lock.unlock()
+        service?.setValue(value, forKey: key)
+    }
+
+    public func record(_ error: Error, context: String) {
+        lock.lock()
+        let service = _service
+        lock.unlock()
+        service?.record(error, context: context)
     }
 }

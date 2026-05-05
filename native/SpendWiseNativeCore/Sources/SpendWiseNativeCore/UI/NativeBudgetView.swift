@@ -7,6 +7,7 @@ public struct NativeBudgetView: View {
     private let currencyCode: String
     private let toastManager: ToastManager?
     private let onBudgetChanged: (() -> Void)?
+    private let editPresentationToken: Int
 
     @State private var showDeleteConfirm = false
     @State private var showEditSheet = false
@@ -17,12 +18,14 @@ public struct NativeBudgetView: View {
         userId: String = "",
         currencyCode: String = "USD",
         toastManager: ToastManager? = nil,
+        editPresentationToken: Int = 0,
         onBudgetChanged: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.userId = userId
         self.currencyCode = currencyCode
         self.toastManager = toastManager
+        self.editPresentationToken = editPresentationToken
         self.onBudgetChanged = onBudgetChanged
     }
 
@@ -34,6 +37,11 @@ public struct NativeBudgetView: View {
             }
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
+        .onChange(of: editPresentationToken) { _, nextToken in
+            guard nextToken > 0 else { return }
+            HapticFeedback.medium()
+            showEditSheet = true
+        }
         .sheet(isPresented: $showEditSheet) {
             BudgetEditSheet(
                 existingCategories: budgetEditRows,
@@ -84,8 +92,9 @@ public struct NativeBudgetView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
                 monthSelector
+                DataFreshnessText(date: viewModel.lastUpdatedAt)
 
-                if viewModel.isLoading {
+                if viewModel.isLoading && viewModel.budget == nil {
                     loadingState
                 } else if let error = viewModel.errorMessage, viewModel.budget == nil {
                     errorState(error)
@@ -201,37 +210,20 @@ public struct NativeBudgetView: View {
     }
 
     private func errorState(_ message: String) -> some View {
-        VStack(spacing: SpendWiseSpacing.md) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text("Couldn't load budget")
-                .font(SpendWiseFont.headline)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-            Text(message)
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .multilineTextAlignment(.center)
-            Button("Try Again") {
-                HapticFeedback.light()
-                scheduleMonthLoad()
-            }
-            .font(SpendWiseFont.callout)
-            .foregroundStyle(.white)
-            .padding(.horizontal, SpendWiseSpacing.lg)
-            .padding(.vertical, SpendWiseSpacing.sm)
-            .background(SpendWiseColors.accentBlue)
-            .clipShape(Capsule())
-            .buttonStyle(.plain)
+        ScreenErrorState(message: message) {
+            HapticFeedback.light()
+            scheduleMonthLoad()
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     // MARK: - View Mode
 
     private func viewModeContent(_ budget: BudgetData) -> some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+            if viewModel.isLoading {
+                ScreenStatusBanner("Refreshing Budget", style: .info, isLoading: true)
+            }
+
             heroCard(budget)
 
             if let error = viewModel.errorMessage {
@@ -467,18 +459,7 @@ public struct NativeBudgetView: View {
     // MARK: - Error Banner
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text(message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.accentOrange)
-        }
-        .padding(SpendWiseSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SpendWiseColors.accentOrange.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenErrorBanner(message)
     }
 
     // MARK: - FAB

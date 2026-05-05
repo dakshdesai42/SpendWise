@@ -53,8 +53,10 @@ public actor OfflineExpenseMutationQueue {
         if allMutations.isEmpty, let legacyData = UserDefaults.standard.data(forKey: "spendwise.offline.expense.mutations") {
             if let legacy = try? JSONDecoder().decode([OfflineExpenseMutation].self, from: legacyData), !legacy.isEmpty {
                 allMutations = legacy
-                persist()
-                UserDefaults.standard.removeObject(forKey: "spendwise.offline.expense.mutations")
+                lastPersistFailed = !Self.persist(allMutations, to: fileURL)
+                if !lastPersistFailed {
+                    UserDefaults.standard.removeObject(forKey: "spendwise.offline.expense.mutations")
+                }
             }
         }
     }
@@ -125,31 +127,38 @@ public actor OfflineExpenseMutationQueue {
     }
 
     private func persist() {
-        do {
-            let data = try JSONEncoder().encode(allMutations)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        if Self.persist(allMutations, to: fileURL) {
             lastPersistFailed = false
-        } catch {
-            lastPersistFailed = true
-            #if DEBUG
-            print("[OfflineQueue] persist failed: \(error.localizedDescription)")
-            #endif
+            return
         }
+
+        lastPersistFailed = true
+        #if DEBUG
+        print("[OfflineQueue] persist failed")
+        #endif
     }
 
     /// Persists current state; reverts to snapshot on failure. Returns true if persisted successfully.
     private func persistOrRevert(snapshot: [OfflineExpenseMutation]) -> Bool {
-        do {
-            let data = try JSONEncoder().encode(allMutations)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        if Self.persist(allMutations, to: fileURL) {
             lastPersistFailed = false
             return true
+        }
+
+        allMutations = snapshot
+        lastPersistFailed = true
+        #if DEBUG
+        print("[OfflineQueue] persist failed, reverted")
+        #endif
+        return false
+    }
+
+    private static func persist(_ mutations: [OfflineExpenseMutation], to fileURL: URL) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(mutations)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            return true
         } catch {
-            allMutations = snapshot
-            lastPersistFailed = true
-            #if DEBUG
-            print("[OfflineQueue] persist failed, reverted: \(error.localizedDescription)")
-            #endif
             return false
         }
     }

@@ -152,80 +152,23 @@ public struct NativeDashboardView: View {
     }
 
     private var dashboardLoadingState: some View {
-        // The full skeleton scaffold that used to live here made "preparing your
-        // dashboard" feel slow — a wall of placeholders tricks the eye into
-        // thinking the app is still working long after the hero has resolved.
-        // A tiny centered indicator keeps the screen honest: it shows something
-        // is happening without painting a fake page.
-        VStack(spacing: SpendWiseSpacing.sm) {
-            ProgressView()
-                .controlSize(.regular)
-                .tint(SpendWiseColors.accentBlue)
-            Text("Loading…")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.xxxl)
+        ScreenLoadingState(title: "Opening Home")
     }
 
     private var dashboardLoadingBanner: some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(SpendWiseColors.accentBlue)
-            Text("Refreshing dashboard…")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-        }
-        .padding(.horizontal, SpendWiseSpacing.md)
-        .padding(.vertical, SpendWiseSpacing.sm)
-        .background(SpendWiseColors.surfaceHover)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenStatusBanner("Refreshing Home", style: .info, isLoading: true)
     }
 
     private func dashboardErrorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text(message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.accentOrange)
-        }
-        .padding(SpendWiseSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SpendWiseColors.accentOrange.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenErrorBanner(message)
     }
 
     private func dashboardErrorState(_ message: String) -> some View {
-        VStack(spacing: SpendWiseSpacing.md) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text("Couldn't refresh Home")
-                .font(SpendWiseFont.headline)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-            Text(message)
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .multilineTextAlignment(.center)
-            Button("Try Again") {
-                HapticFeedback.light()
-                guard !userId.isEmpty else { return }
-                scheduleDashboardLoad(for: displayMonth)
-            }
-            .font(SpendWiseFont.callout)
-            .foregroundStyle(.white)
-            .padding(.horizontal, SpendWiseSpacing.lg)
-            .padding(.vertical, SpendWiseSpacing.sm)
-            .background(SpendWiseColors.accentBlue)
-            .clipShape(Capsule())
-            .buttonStyle(.plain)
+        ScreenErrorState(message: message) {
+            HapticFeedback.light()
+            guard !userId.isEmpty else { return }
+            scheduleDashboardLoad(for: displayMonth)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     // MARK: - Hero Section
@@ -324,6 +267,8 @@ public struct NativeDashboardView: View {
                         .foregroundStyle(SpendWiseColors.textTertiary)
                     }
                 }
+
+                DataFreshnessText(date: viewModel.lastUpdatedAt)
             }
             .frame(maxWidth: .infinity)
         }

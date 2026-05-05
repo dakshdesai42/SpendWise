@@ -121,13 +121,14 @@ public struct NativeExpensesView: View {
                     typeAndFiltersRow
                     activeFilterChips
                     compactSummary
+                    DataFreshnessText(date: viewModel.lastUpdatedAt)
                 }
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: SpendWiseSpacing.sm, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
 
-            if viewModel.isLoading {
+            if viewModel.isLoading && viewModel.expenses.isEmpty {
                 Section {
                     loadingState
                 }
@@ -135,6 +136,14 @@ public struct NativeExpensesView: View {
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
             } else {
+                if viewModel.isLoading {
+                    Section {
+                        ScreenStatusBanner("Refreshing Activity", style: .info, isLoading: true)
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
+                }
                 if let error = viewModel.errorMessage {
                     Section {
                         errorBanner(error)
@@ -691,34 +700,14 @@ public struct NativeExpensesView: View {
     // MARK: - Error Banner
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text(message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.accentOrange)
-        }
-        .padding(SpendWiseSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SpendWiseColors.accentOrange.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenErrorBanner(message)
     }
 
     private func syncBanner(_ message: String, pendingCount: Int) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: pendingCount > 0 ? "icloud.slash.fill" : "icloud.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(pendingCount > 0 ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen)
-            Text(message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .lineLimit(2)
-        }
-        .padding(SpendWiseSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SpendWiseColors.surfaceHover)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenStatusBanner(
+            message,
+            style: pendingCount > 0 ? .warning : .success
+        )
     }
 
     // MARK: - Expenses List

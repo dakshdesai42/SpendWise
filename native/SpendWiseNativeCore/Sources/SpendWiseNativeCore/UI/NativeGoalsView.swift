@@ -29,6 +29,7 @@ public struct NativeGoalsView: View {
                         .foregroundStyle(SpendWiseColors.textPrimary)
                     Spacer()
                 }
+                DataFreshnessText(date: viewModel.lastUpdatedAt)
 
                 if viewModel.isLoading && viewModel.goals.isEmpty {
                     loadingState
@@ -118,61 +119,18 @@ public struct NativeGoalsView: View {
     }
 
     private var loadingFooter: some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(SpendWiseColors.accentBlue)
-            Text("Refreshing goals…")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-        }
-        .padding(.horizontal, SpendWiseSpacing.md)
-        .padding(.vertical, SpendWiseSpacing.sm)
-        .background(SpendWiseColors.surfaceHover)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenStatusBanner("Refreshing Goals", style: .info, isLoading: true)
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text(message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.accentOrange)
-        }
-        .padding(SpendWiseSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SpendWiseColors.accentOrange.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        ScreenErrorBanner(message)
     }
 
     private func errorState(_ message: String) -> some View {
-        VStack(spacing: SpendWiseSpacing.md) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text("Couldn't load goals")
-                .font(SpendWiseFont.headline)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-            Text(message)
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .multilineTextAlignment(.center)
-            Button("Try Again") {
-                HapticFeedback.light()
-                Task { await viewModel.load(userId: userId) }
-            }
-            .font(SpendWiseFont.callout)
-            .foregroundStyle(.white)
-            .padding(.horizontal, SpendWiseSpacing.lg)
-            .padding(.vertical, SpendWiseSpacing.sm)
-            .background(SpendWiseColors.accentBlue)
-            .clipShape(Capsule())
-            .buttonStyle(.plain)
+        ScreenErrorState(message: message) {
+            HapticFeedback.light()
+            await viewModel.load(userId: userId)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     // MARK: - Goal Card

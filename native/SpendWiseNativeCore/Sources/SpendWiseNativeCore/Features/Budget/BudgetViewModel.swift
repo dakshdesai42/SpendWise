@@ -25,6 +25,7 @@ public final class BudgetViewModel {
     public private(set) var isLoading = false
     public private(set) var isSaving = false
     public private(set) var errorMessage: String?
+    public private(set) var lastUpdatedAt: Date?
 
     public var isEditing = false
     public var editOverall: String = "0.00"
@@ -178,6 +179,7 @@ public final class BudgetViewModel {
                 }
                 self.recalculateInsights()
                 self.lastSuccessfulMonth = self.month
+                self.lastUpdatedAt = Date()
             } catch {
                 guard requestID == self.loadRequestID else { return }
                 if didChangeMonth {
@@ -309,6 +311,7 @@ public final class BudgetViewModel {
             editCategories = []
             recalculateOverall()
             recalculateInsights()
+            lastUpdatedAt = Date()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -333,6 +336,7 @@ public final class BudgetViewModel {
             spentByCategory = [:]
             totalSpent = 0
             insights = nil
+            lastUpdatedAt = Date()
             return true
         } catch {
             errorMessage = error.localizedDescription

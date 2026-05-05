@@ -5,6 +5,31 @@ import PhotosUI
 import UIKit
 #endif
 
+public struct SettingsDiagnosticsInfo: Sendable {
+    public let version: String
+    public let build: String
+    public let configuration: String
+    public let analyticsStatus: String
+    public let crashReportingStatus: String
+    public let buildChannel: String
+
+    public init(
+        version: String = "2",
+        build: String = "5",
+        configuration: String = "Debug",
+        analyticsStatus: String = "Not configured",
+        crashReportingStatus: String = "Not configured",
+        buildChannel: String = "development"
+    ) {
+        self.version = version
+        self.build = build
+        self.configuration = configuration
+        self.analyticsStatus = analyticsStatus
+        self.crashReportingStatus = crashReportingStatus
+        self.buildChannel = buildChannel
+    }
+}
+
 public struct NativeSettingsView: View {
     @Environment(\.openURL) private var openURL
     @Bindable private var budgetAlerts: BudgetAlertPreferencesStore
@@ -13,9 +38,12 @@ public struct NativeSettingsView: View {
     private let localAvatarData: Data?
     private let privacyPolicyURL: URL?
     private let supportURL: URL?
+    private let diagnosticsInfo: SettingsDiagnosticsInfo
+    private let currencyPickerPresentationToken: Int
     private let onUpdateProfile: ((String, String, String?) async throws -> ProfileUpdateResult)?
     private let onChangePassword: ((String, String) async throws -> Void)?
     private let onDeleteAccount: ((String) async throws -> Void)?
+    private let onReportProblem: (() -> Void)?
     private let appLockAvailable: Bool
     private let appLockEnabled: Bool
     private let appLockLabel: String
@@ -33,6 +61,8 @@ public struct NativeSettingsView: View {
     @State private var showEditProfileSheet = false
     @State private var showChangePasswordSheet = false
     @State private var showDeleteAccountSheet = false
+    @State private var showDiagnosticsSheet = false
+    @State private var didTrackSettingsOpen = false
     @State private var feedback: SettingsFeedback?
 
     private let profileAvatarSize: CGFloat = 64
@@ -44,9 +74,12 @@ public struct NativeSettingsView: View {
         localAvatarData: Data? = nil,
         privacyPolicyURL: URL? = nil,
         supportURL: URL? = nil,
+        diagnosticsInfo: SettingsDiagnosticsInfo = SettingsDiagnosticsInfo(),
+        currencyPickerPresentationToken: Int = 0,
         onUpdateProfile: ((String, String, String?) async throws -> ProfileUpdateResult)? = nil,
         onChangePassword: ((String, String) async throws -> Void)? = nil,
         onDeleteAccount: ((String) async throws -> Void)? = nil,
+        onReportProblem: (() -> Void)? = nil,
         appLockAvailable: Bool = false,
         appLockEnabled: Bool = false,
         appLockLabel: String = "App Lock",
@@ -65,9 +98,12 @@ public struct NativeSettingsView: View {
         self.localAvatarData = localAvatarData
         self.privacyPolicyURL = privacyPolicyURL
         self.supportURL = supportURL
+        self.diagnosticsInfo = diagnosticsInfo
+        self.currencyPickerPresentationToken = currencyPickerPresentationToken
         self.onUpdateProfile = onUpdateProfile
         self.onChangePassword = onChangePassword
         self.onDeleteAccount = onDeleteAccount
+        self.onReportProblem = onReportProblem
         self.appLockAvailable = appLockAvailable
         self.appLockEnabled = appLockEnabled
         self.appLockLabel = appLockLabel
@@ -90,6 +126,12 @@ public struct NativeSettingsView: View {
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
+            }
+
+            Section {
+                accountReadinessCard
+            } header: {
+                sectionLabel("Account Status")
             }
 
             // MARK: Account
@@ -125,7 +167,10 @@ public struct NativeSettingsView: View {
                     subtitle: "Get helpful nudges when you're close to the limit.",
                     isOn: Binding(
                         get: { budgetAlerts.isEnabled },
-                        set: { budgetAlerts.isEnabled = $0 }
+                        set: {
+                            AnalyticsTracker.shared.track(.notificationPreferenceChanged(kind: "budget_alerts", enabled: $0))
+                            budgetAlerts.isEnabled = $0
+                        }
                     )
                 )
 
@@ -134,7 +179,10 @@ public struct NativeSettingsView: View {
                     subtitle: "Warn when you're close to or past the monthly budget.",
                     isOn: Binding(
                         get: { budgetAlerts.thresholdAlertsEnabled },
-                        set: { budgetAlerts.thresholdAlertsEnabled = $0 }
+                        set: {
+                            AnalyticsTracker.shared.track(.notificationPreferenceChanged(kind: "budget_threshold_alerts", enabled: $0))
+                            budgetAlerts.thresholdAlertsEnabled = $0
+                        }
                     )
                 )
                 .disabled(!budgetAlerts.isEnabled)
@@ -145,7 +193,10 @@ public struct NativeSettingsView: View {
                     subtitle: "Warn when current pacing is likely to finish above budget.",
                     isOn: Binding(
                         get: { budgetAlerts.forecastAlertsEnabled },
-                        set: { budgetAlerts.forecastAlertsEnabled = $0 }
+                        set: {
+                            AnalyticsTracker.shared.track(.notificationPreferenceChanged(kind: "budget_forecast_alerts", enabled: $0))
+                            budgetAlerts.forecastAlertsEnabled = $0
+                        }
                     )
                 )
                 .disabled(!budgetAlerts.isEnabled)
@@ -164,7 +215,10 @@ public struct NativeSettingsView: View {
                     subtitle: "Get notified when bills are coming due.",
                     isOn: Binding(
                         get: { billReminders.isEnabled },
-                        set: { billReminders.isEnabled = $0 }
+                        set: {
+                            AnalyticsTracker.shared.track(.notificationPreferenceChanged(kind: "bill_reminders", enabled: $0))
+                            billReminders.isEnabled = $0
+                        }
                     )
                 )
 
@@ -206,7 +260,10 @@ public struct NativeSettingsView: View {
                 Toggle(
                     isOn: Binding(
                         get: { appLockEnabled },
-                        set: { onAppLockChange?($0) }
+                        set: {
+                            AnalyticsTracker.shared.track(.appLockChanged(enabled: $0))
+                            onAppLockChange?($0)
+                        }
                     )
                 ) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -252,10 +309,13 @@ public struct NativeSettingsView: View {
                 sectionLabel("Security")
             }
 
-            if privacyPolicyURL != nil || supportURL != nil {
+            if privacyPolicyURL != nil || supportURL != nil || onReportProblem != nil {
                 Section {
                     if let privacyPolicyURL {
-                        Button { openURL(privacyPolicyURL) } label: {
+                        Button {
+                            AnalyticsTracker.shared.track(.privacyPolicyOpened)
+                            openURL(privacyPolicyURL)
+                        } label: {
                             settingsRow(
                                 icon: "hand.raised.fill",
                                 iconColor: SpendWiseColors.accentBlue,
@@ -268,12 +328,31 @@ public struct NativeSettingsView: View {
                     }
 
                     if let supportURL {
-                        Button { openURL(supportURL) } label: {
+                        Button {
+                            AnalyticsTracker.shared.track(.supportOpened)
+                            openURL(supportURL)
+                        } label: {
                             settingsRow(
                                 icon: "questionmark.bubble.fill",
                                 iconColor: SpendWiseColors.accentGreen,
                                 title: "Support",
                                 subtitle: "Get help, troubleshooting tips, and contact support",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let onReportProblem {
+                        Button {
+                            AnalyticsTracker.shared.track(.reportProblemOpened)
+                            onReportProblem()
+                        } label: {
+                            settingsRow(
+                                icon: "exclamationmark.bubble.fill",
+                                iconColor: SpendWiseColors.accentOrange,
+                                title: "Report a Problem",
+                                subtitle: "Send diagnostics context to support",
                                 showChevron: true
                             )
                         }
@@ -299,6 +378,20 @@ public struct NativeSettingsView: View {
                         title: "Refresh Data",
                         subtitle: "Sync latest data from the server",
                         showChevron: false
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    AnalyticsTracker.shared.track(.diagnosticsOpened)
+                    showDiagnosticsSheet = true
+                } label: {
+                    settingsRow(
+                        icon: "stethoscope",
+                        iconColor: SpendWiseColors.accentCyan,
+                        title: "Diagnostics",
+                        subtitle: "\(diagnosticsInfo.configuration) build, \(diagnosticsInfo.buildChannel) channel",
+                        showChevron: true
                     )
                 }
                 .buttonStyle(.plain)
@@ -360,6 +453,15 @@ public struct NativeSettingsView: View {
         #endif
         .scrollContentBackground(.hidden)
         .background(SpendWiseColors.background.ignoresSafeArea())
+        .onAppear {
+            guard !didTrackSettingsOpen else { return }
+            didTrackSettingsOpen = true
+            AnalyticsTracker.shared.track(.settingsOpened)
+        }
+        .onChange(of: currencyPickerPresentationToken) { _, nextToken in
+            guard nextToken > 0 else { return }
+            showCurrencyPicker = true
+        }
         .sheet(isPresented: $showEditProfileSheet) {
             if let profile, let onUpdateProfile {
                 NativeSettingsProfileSheet(
@@ -397,9 +499,71 @@ public struct NativeSettingsView: View {
                 )
             }
         }
+        .sheet(isPresented: $showDiagnosticsSheet) {
+            NativeSettingsDiagnosticsSheet(info: diagnosticsInfo)
+        }
         .sheet(isPresented: $showCurrencyPicker) {
             currencyPickerSheet(currentCode: profile?.currency ?? "USD")
         }
+    }
+
+    // MARK: - Account Status
+
+    private var accountReadinessCard: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            HStack(spacing: SpendWiseSpacing.md) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.accentGreen)
+                    .frame(width: 42, height: 42)
+                    .background(SpendWiseColors.accentGreen.opacity(0.14))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Account is ready")
+                        .font(SpendWiseFont.subheadline)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    Text("Profile, money preferences, security, and support are all in one place.")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack(spacing: SpendWiseSpacing.sm) {
+                settingsStatusPill(
+                    icon: "person.crop.circle.fill",
+                    label: profile?.displayName.isEmpty == false ? "Profile" : "Profile needed",
+                    tint: profile?.displayName.isEmpty == false ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
+                )
+                settingsStatusPill(
+                    icon: "banknote.fill",
+                    label: profile?.currency ?? "USD",
+                    tint: SpendWiseColors.accentBlue
+                )
+                settingsStatusPill(
+                    icon: "lock.shield.fill",
+                    label: appLockEnabled ? appLockLabel : "Lock off",
+                    tint: appLockEnabled ? SpendWiseColors.accentGreen : SpendWiseColors.textTertiary
+                )
+            }
+        }
+        .padding(.vertical, SpendWiseSpacing.xs)
+    }
+
+    private func settingsStatusPill(icon: String, label: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+            Text(label)
+                .font(SpendWiseFont.label)
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(tint.opacity(0.12))
+        .clipShape(Capsule())
     }
 
     // MARK: - Account Section Rows
@@ -813,6 +977,69 @@ public struct NativeSettingsView: View {
             }
 
             Spacer()
+        }
+    }
+}
+
+private struct NativeSettingsDiagnosticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let info: SettingsDiagnosticsInfo
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    diagnosticsRow("Version", value: info.version)
+                    diagnosticsRow("Build", value: info.build)
+                    diagnosticsRow("Configuration", value: info.configuration)
+                    diagnosticsRow("Channel", value: info.buildChannel)
+                } header: {
+                    Text("Build")
+                }
+
+                Section {
+                    diagnosticsRow("Analytics", value: info.analyticsStatus)
+                    diagnosticsRow("Crash Reporting", value: info.crashReportingStatus)
+                } header: {
+                    Text("Reporting")
+                }
+            }
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
+            .scrollContentBackground(.hidden)
+            .background(SpendWiseColors.background.ignoresSafeArea())
+            .navigationTitle("Diagnostics")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    private func diagnosticsRow(_ title: String, value: String) -> some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            Text(title)
+                .font(SpendWiseFont.body)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+            Spacer()
+            Text(value)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .multilineTextAlignment(.trailing)
         }
     }
 }

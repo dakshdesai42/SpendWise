@@ -9,6 +9,7 @@ public final class SavingsGoalViewModel {
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
     public private(set) var hasLoadedOnce = false
+    public private(set) var lastUpdatedAt: Date?
 
     private let goalsService: any GoalsDataService
     private var lastUserId: String = ""
@@ -29,6 +30,7 @@ public final class SavingsGoalViewModel {
         do {
             goals = try await goalsService.loadGoals(userId: userId)
                 .sorted { $0.createdAt > $1.createdAt }
+            lastUpdatedAt = Date()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -77,6 +79,7 @@ public final class SavingsGoalViewModel {
             try await goalsService.addGoal(goal)
             AnalyticsTracker.shared.track(.goalCreated(name: name, targetAmount: targetAmount))
             goals.insert(goal, at: 0)
+            lastUpdatedAt = Date()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -104,6 +107,7 @@ public final class SavingsGoalViewModel {
                 // Goal not in local array — reload to stay in sync.
                 await load(userId: userId)
             }
+            lastUpdatedAt = Date()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -146,6 +150,7 @@ public final class SavingsGoalViewModel {
         do {
             try await goalsService.updateGoal(updated)
             goals[index] = updated
+            lastUpdatedAt = Date()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -163,6 +168,7 @@ public final class SavingsGoalViewModel {
             try await goalsService.deleteGoal(userId: userId, goalId: goalId)
             AnalyticsTracker.shared.track(.goalDeleted(goalId: goalId))
             goals.removeAll { $0.id == goalId }
+            lastUpdatedAt = Date()
             return true
         } catch {
             errorMessage = error.localizedDescription

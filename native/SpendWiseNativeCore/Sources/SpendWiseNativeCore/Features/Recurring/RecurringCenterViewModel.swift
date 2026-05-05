@@ -13,6 +13,7 @@ public final class RecurringCenterViewModel {
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
     public private(set) var hasLoadedOnce = false
+    public private(set) var lastUpdatedAt: Date?
 
     /// Callback for the host to sync bill reminders after mutations.
     public var onBillActionCompleted: (() async -> Void)?
@@ -100,6 +101,7 @@ public final class RecurringCenterViewModel {
                 }
                 errorMessage = Self.skippedStateMessage(from: error)
             }
+            lastUpdatedAt = Date()
         } catch {
             errorMessage = Self.userFacingMessage(from: error)
         }
@@ -337,6 +339,7 @@ public final class RecurringCenterViewModel {
                 daysAhead: daysAhead,
                 skippedOccurrenceKeys: skippedKeys
             )
+            lastUpdatedAt = Date()
         } catch {
             errorMessage = Self.skippedStateMessage(from: error)
         }

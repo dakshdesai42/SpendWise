@@ -38,6 +38,7 @@ public final class DashboardViewModel {
     public private(set) var isProcessingBillAction = false
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
+    public private(set) var lastUpdatedAt: Date?
 
     @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
@@ -269,9 +270,10 @@ public final class DashboardViewModel {
             }
 
             if didHaveSupplementaryFailure {
-                errorMessage = "Some dashboard sections couldn't refresh. Pull to retry."
+                errorMessage = "Home is showing the latest core totals. Some supporting sections need another refresh."
             }
             lastSuccessfulMonth = month
+            lastUpdatedAt = Date()
 
             // Write snapshot for home screen widget
             WidgetDataWriter.writeSnapshot(

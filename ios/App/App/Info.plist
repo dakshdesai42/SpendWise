@@ -26,6 +26,8 @@
 	<true/>
 	<key>SpendWiseLaunchMode</key>
 	<string>$(SPENDWISE_LAUNCH_MODE)</string>
+	<key>SpendWiseBuildChannel</key>
+	<string>$(SPENDWISE_BUILD_CHANNEL)</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

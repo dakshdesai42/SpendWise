@@ -19,13 +19,13 @@ public struct NativeRootStateView: View {
         Group {
             switch stateStore.phase {
             case .authLoading:
-                loadingView("Checking session…")
+                loadingView("Opening SpendWise…")
 
             case .authRequired:
                 authRequiredView
 
             case .dataLoading:
-                loadingView("Loading your data…")
+                loadingView("Syncing account…")
 
             case .ready:
                 readyView

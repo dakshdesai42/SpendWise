@@ -1,1 +1,2 @@
 CAPACITOR_DEBUG = true
+SPENDWISE_BUILD_CHANNEL = development

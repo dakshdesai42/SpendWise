@@ -6,18 +6,115 @@ import LocalAuthentication
 import UniformTypeIdentifiers
 import UserNotifications
 import FirebaseCore
+#if canImport(FirebaseAnalytics)
+import FirebaseAnalytics
+#endif
+#if canImport(FirebaseCrashlytics)
+import FirebaseCrashlytics
+#endif
 #if canImport(FirebaseMessaging)
 import FirebaseMessaging
 #endif
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
-import SpendWiseNativeCore
+@preconcurrency import SpendWiseNativeCore
 
-private final class FirebaseAnalyticsService: AnalyticsService, @unchecked Sendable {
+private final class FirebaseTelemetryService: AnalyticsService, CrashReportingService, @unchecked Sendable {
     func track(_ event: AnalyticsEvent) {
-        // TODO: Add FirebaseAnalytics SPM product to enable Analytics.logEvent(event.name, parameters: event.parameters)
+        #if canImport(FirebaseAnalytics)
+        let parameters = event.parameters.reduce(into: [String: Any]()) { partial, item in
+            partial[item.key] = item.value
+        }
+        Analytics.logEvent(event.name, parameters: parameters)
+        #endif
         #if DEBUG
         print("[Analytics] \(event.name) \(event.parameters)")
+        #endif
+    }
+
+    func setUser(id: String?, email: String?, currency: String?) {
+        #if canImport(FirebaseAnalytics)
+        Analytics.setUserID(id)
+        #endif
+        #if canImport(FirebaseCrashlytics)
+        let crashlytics = Crashlytics.crashlytics()
+        crashlytics.setUserID(id ?? "")
+        crashlytics.setCustomValue(email ?? "", forKey: "email")
+        crashlytics.setCustomValue(currency ?? "", forKey: "currency")
+        #endif
+    }
+
+    func setValue(_ value: String, forKey key: String) {
+        #if canImport(FirebaseCrashlytics)
+        Crashlytics.crashlytics().setCustomValue(value, forKey: key)
+        #endif
+    }
+
+    func record(_ error: Error, context: String) {
+        #if canImport(FirebaseCrashlytics)
+        Crashlytics.crashlytics().record(error: error, userInfo: ["context": context])
+        #endif
+        #if DEBUG
+        print("[CrashReporter] \(context): \(error.localizedDescription)")
+        #endif
+    }
+}
+
+private enum SpendWiseBuildInfo {
+    static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2"
+    }
+
+    static var build: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "5"
+    }
+
+    static var configuration: String {
+        #if DEBUG
+        return "Debug"
+        #else
+        return "Release"
+        #endif
+    }
+
+    static var buildChannel: String {
+        Bundle.main.object(forInfoDictionaryKey: "SpendWiseBuildChannel") as? String ?? {
+            #if DEBUG
+            return "development"
+            #else
+            return "production"
+            #endif
+        }()
+    }
+
+    static var diagnosticsInfo: SettingsDiagnosticsInfo {
+        SettingsDiagnosticsInfo(
+            version: version,
+            build: build,
+            configuration: configuration,
+            analyticsStatus: analyticsStatus,
+            crashReportingStatus: crashReportingStatus,
+            buildChannel: buildChannel
+        )
+    }
+
+    static var analyticsStatus: String {
+        #if canImport(FirebaseAnalytics)
+        return "Firebase Analytics"
+        #else
+        return "Debug print fallback"
+        #endif
+    }
+
+    static var crashReportingStatus: String {
+        #if canImport(FirebaseCrashlytics)
+        #if DEBUG
+        return "Crashlytics ready, disabled in Debug"
+        #else
+        return "Crashlytics enabled"
+        #endif
+        #else
+        return "Unavailable in this build"
         #endif
     }
 }
@@ -31,7 +128,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         FirebaseApp.configure()
-        AnalyticsTracker.shared.configure(service: FirebaseAnalyticsService())
+        #if canImport(FirebaseCrashlytics)
+        Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(SpendWiseBuildInfo.configuration == "Release")
+        #endif
+        let telemetryService = FirebaseTelemetryService()
+        AnalyticsTracker.shared.configure(service: telemetryService)
+        CrashReporter.shared.configure(service: telemetryService)
+        CrashReporter.shared.setValue(SpendWiseBuildInfo.configuration, forKey: "build_configuration")
+        CrashReporter.shared.setValue(SpendWiseBuildInfo.buildChannel, forKey: "build_channel")
+        AnalyticsTracker.shared.track(.appLaunched(
+            configuration: SpendWiseBuildInfo.configuration,
+            version: SpendWiseBuildInfo.version,
+            build: SpendWiseBuildInfo.build
+        ))
         UNUserNotificationCenter.current().delegate = self
         #if canImport(FirebaseMessaging)
         Messaging.messaging().delegate = self
@@ -89,6 +198,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         // Called when the application is about to terminate. Save data if appropriate. See also applicationDidEnterBackground:.
     }
 
+    @available(iOS, introduced: 2.0, deprecated: 26.0)
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         // Called when the app was launched with a url. Feel free to add additional processing here,
         // but if you want the App API to support tracking app url opens, make sure to keep this call
@@ -196,6 +306,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             do {
                 try await FirebaseRecurringService().markOccurrencePaid(userId: payload.userId, bill: bill)
             } catch {
+                CrashReporter.shared.record(error, context: "notification.mark_bill_paid")
                 print("[BillReminder] Failed to mark paid: \(error.localizedDescription)")
             }
         case BillReminderNotificationScheduler.skipMonthActionIdentifier:
@@ -207,6 +318,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                     dueDate: dueDate
                 )
             } catch {
+                CrashReporter.shared.record(error, context: "notification.skip_bill")
                 print("[BillReminder] Failed to skip occurrence: \(error.localizedDescription)")
             }
         case BillReminderNotificationScheduler.snoozeActionIdentifier:
@@ -1701,6 +1813,10 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var isPreparingInitialExperience = false
     @State private var startupHydrationTask: Task<Void, Never>?
     @State private var lastBackgroundedAt: Date?
+    @State private var showFirstLaunchOnboarding = false
+    @State private var settingsCurrencyPickerToken = 0
+    @State private var budgetEditPresentationToken = 0
+    @State private var addBillPresentationToken = 0
 
     private let monthKey: String
     private let authService: any AuthActionService
@@ -1866,6 +1982,22 @@ private struct SpendWiseNativePrototypeHostView: View {
                 await syncBudgetAlerts()
             }
         }
+        .sheet(isPresented: $showFirstLaunchOnboarding) {
+            NativeFirstLaunchOnboardingView(
+                state: firstLaunchOnboardingState,
+                onSelectStep: { step in
+                    handleFirstLaunchOnboardingStep(step)
+                },
+                onFinish: {
+                    completeFirstLaunchOnboarding(skipped: false)
+                },
+                onSkip: {
+                    completeFirstLaunchOnboarding(skipped: true)
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showEntryComposer) {
             if let userId = activeUserId {
                 let isEditing = editingExpense != nil
@@ -1940,17 +2072,17 @@ private struct SpendWiseNativePrototypeHostView: View {
     private var content: some View {
         switch stateStore.phase {
         case .authLoading:
-            loadingView("Checking session…")
+            loadingView("Opening SpendWise…")
 
         case .dataLoading:
-            loadingView("Loading your data…")
+            loadingView("Syncing account…")
 
         case .authRequired:
             NativeAuthView(viewModel: authViewModel)
 
         case .ready:
             if isPreparingInitialExperience {
-                loadingView("Preparing your dashboard…")
+                loadingView("Opening Home…")
             } else {
                 VStack(spacing: 0) {
                 OfflineBanner()
@@ -2018,6 +2150,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                             userId: activeUserId ?? "",
                             currencyCode: activeProfile?.currency ?? "USD",
                             toastManager: toastManager,
+                            editPresentationToken: budgetEditPresentationToken,
                             onBudgetChanged: {
                                 Task { await refreshLoadedData() }
                             }
@@ -2033,7 +2166,8 @@ private struct SpendWiseNativePrototypeHostView: View {
                             viewModel: recurringCenterViewModel,
                             userId: activeUserId ?? "",
                             currencyCode: activeProfile?.currency ?? "USD",
-                            categories: categoryViewModel?.categories ?? []
+                            categories: categoryViewModel?.categories ?? [],
+                            addBillPresentationToken: addBillPresentationToken
                         )
                     }
                     .tabItem {
@@ -2048,6 +2182,8 @@ private struct SpendWiseNativePrototypeHostView: View {
                         localAvatarData: activeProfilePhotoData,
                         privacyPolicyURL: SpendWisePublicLinks.privacyPolicyURL,
                         supportURL: SpendWisePublicLinks.supportURL,
+                        diagnosticsInfo: SpendWiseBuildInfo.diagnosticsInfo,
+                        currencyPickerPresentationToken: settingsCurrencyPickerToken,
                         onUpdateProfile: { [authService] displayName, email, currentPassword in
                             guard let userId = activeUserId else {
                                 throw NSError(
@@ -2063,6 +2199,8 @@ private struct SpendWiseNativePrototypeHostView: View {
                                 currentPassword: currentPassword
                             )
                             activeProfile = result.profile
+                            AnalyticsTracker.shared.track(.profileUpdated)
+                            configureTelemetryUser()
                             await refreshLoadedData()
                             return result
                         },
@@ -2080,7 +2218,13 @@ private struct SpendWiseNativePrototypeHostView: View {
                             )
                             try? await authService.signOut()
                             AnalyticsTracker.shared.track(.accountDeleted)
+                            CrashReporter.shared.setUser(id: nil, email: nil, currency: nil)
                             await handleAuthChange(nil)
+                        },
+                        onReportProblem: {
+                            if let supportURL = SpendWisePublicLinks.supportURL {
+                                UIApplication.shared.open(supportURL)
+                            }
                         },
                         appLockAvailable: appLockAvailability.available,
                         appLockEnabled: appLockEnabled,
@@ -2098,8 +2242,20 @@ private struct SpendWiseNativePrototypeHostView: View {
                         onCurrencyChange: { [authService] newCurrency in
                             Task {
                                 guard let userId = activeUserId else { return }
-                                try? await authService.updateCurrency(userId: userId, currency: newCurrency)
-                                await refreshLoadedData()
+                                do {
+                                    try await authService.updateCurrency(userId: userId, currency: newCurrency)
+                                    if var profile = activeProfile {
+                                        profile.currency = newCurrency
+                                        activeProfile = profile
+                                    }
+                                    AnalyticsTracker.shared.track(.currencyChanged(newCurrency: newCurrency))
+                                    configureTelemetryUser()
+                                    toastManager.show("Currency updated", style: .success)
+                                    await refreshLoadedData()
+                                } catch {
+                                    CrashReporter.shared.record(error, context: "settings.update_currency")
+                                    toastManager.show(userFacingMessage(from: error), style: .error)
+                                }
                             }
                         },
                         onPhotoSelected: profilePhotoService != nil ? { [profilePhotoService] jpegData in
@@ -2208,6 +2364,79 @@ private struct SpendWiseNativePrototypeHostView: View {
         return (false, "App Lock")
     }
 
+    private var firstLaunchOnboardingState: FirstLaunchOnboardingState {
+        let snapshot = bootstrapper.snapshot
+        let snapshotBudgetAmount = snapshot?.monthlyBudget ?? 0
+        return FirstLaunchOnboardingState(
+            currencyCode: activeProfile?.currency ?? snapshot?.profile.currency ?? "USD",
+            hasBudget: (budgetViewModel.budget?.overall ?? 0) > 0 || snapshotBudgetAmount > 0,
+            hasExpense: !expensesViewModel.expenses.isEmpty || (snapshot?.expensesCount ?? 0) > 0,
+            hasRecurringBill: recurringCenterViewModel.activeBillsCount > 0 || (snapshot?.recurringCount ?? 0) > 0
+        )
+    }
+
+    private var firstLaunchOnboardingDefaultsKey: String? {
+        guard let userId = activeUserId ?? bootstrapper.snapshot?.userId else { return nil }
+        return "spendwise.onboarding.completed.\(userId)"
+    }
+
+    private func presentFirstLaunchOnboardingIfNeeded() {
+        guard stateStore.phase == .ready, activeUserId != nil else { return }
+        guard let key = firstLaunchOnboardingDefaultsKey else { return }
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+
+        if firstLaunchOnboardingState.isComplete {
+            UserDefaults.standard.set(true, forKey: key)
+            return
+        }
+
+        showFirstLaunchOnboarding = true
+        AnalyticsTracker.shared.track(.onboardingShown)
+    }
+
+    private func completeFirstLaunchOnboarding(skipped: Bool) {
+        if let key = firstLaunchOnboardingDefaultsKey {
+            UserDefaults.standard.set(true, forKey: key)
+        }
+        showFirstLaunchOnboarding = false
+        AnalyticsTracker.shared.track(.onboardingCompleted(skipped: skipped))
+    }
+
+    private func handleFirstLaunchOnboardingStep(_ step: FirstLaunchOnboardingStep) {
+        AnalyticsTracker.shared.track(.onboardingStepSelected(step: step.rawValue))
+        showFirstLaunchOnboarding = false
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            switch step {
+            case .currency:
+                selectedTab = 3
+                settingsCurrencyPickerToken += 1
+            case .budget:
+                planSegment = .budget
+                selectedTab = 2
+                budgetEditPresentationToken += 1
+            case .firstExpense:
+                selectedTab = 1
+                editingExpense = nil
+                composerEntryType = .expense
+                showEntryComposer = true
+            case .recurringBill:
+                planSegment = .bills
+                selectedTab = 2
+                addBillPresentationToken += 1
+            }
+        }
+    }
+
+    private func configureTelemetryUser() {
+        CrashReporter.shared.setUser(
+            id: activeUserId,
+            email: activeProfile?.email,
+            currency: activeProfile?.currency
+        )
+    }
+
     private var appLockOverlay: some View {
         ZStack {
             Color.black.opacity(0.88)
@@ -2307,10 +2536,8 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         let currency = activeProfile?.currency ?? "USD"
 
-        // Refresh in parallel — errors are handled inside each ViewModel
-        async let dashRefresh: () = { try? await dashboardViewModel.load(userId: userId, month: monthKey, currencyCode: currency) }()
-        async let expRefresh: () = expensesViewModel.load(userId: userId, month: monthKey)
-        _ = await (dashRefresh, expRefresh)
+        try? await dashboardViewModel.load(userId: userId, month: monthKey, currencyCode: currency)
+        await expensesViewModel.load(userId: userId, month: monthKey)
     }
 
     private func authenticateAppLock() async {
@@ -2422,6 +2649,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
         primeSession(from: snapshot)
         isPreparingInitialExperience = false
+        presentFirstLaunchOnboardingIfNeeded()
         scheduleStartupHydration()
     }
 
@@ -2433,6 +2661,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             activeProfilePhotoData = nil
             startupHydrationTask?.cancel()
             startupHydrationTask = nil
+            CrashReporter.shared.setUser(id: nil, email: nil, currency: nil)
             shouldRequireUnlockOnActive = false
             isAppLocked = false
             appLockErrorMessage = nil
@@ -2453,6 +2682,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
         primeSession(from: snapshot)
         isPreparingInitialExperience = false
+        presentFirstLaunchOnboardingIfNeeded()
         scheduleStartupHydration()
     }
 
@@ -2460,6 +2690,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         activeUserId = snapshot.userId
         activeProfile = snapshot.profile
         activeProfilePhotoData = nil
+        configureTelemetryUser()
     }
 
     private func scheduleStartupHydration() {
@@ -2474,30 +2705,24 @@ private struct SpendWiseNativePrototypeHostView: View {
         var didHavePartialFailure = false
         primeSession(from: snapshot)
 
-        async let budgetAuthorization: Void = refreshBudgetAlertAuthorization()
-        async let billAuthorization: Void = refreshBillReminderAuthorization()
-        async let pushRegistration: Void = {
-            await PushNotificationManager.shared.bindUser(snapshot.userId)
-            await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
-        }()
-        async let profileResult: Result<UserProfile, Error> = {
-            do {
-                return .success(try await authService.loadProfile(userId: snapshot.userId))
-            } catch {
-                return .failure(error)
-            }
-        }()
-        async let maintenanceHadFailure: Bool = prepareStartupMaintenance(userId: snapshot.userId)
+        await refreshBudgetAlertAuthorization()
+        await refreshBillReminderAuthorization()
+        await PushNotificationManager.shared.bindUser(snapshot.userId)
+        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
 
-        switch await profileResult {
-        case .success(let profile):
-            activeProfile = profile
-        case .failure:
+        do {
+            activeProfile = try await authService.loadProfile(userId: snapshot.userId)
+            configureTelemetryUser()
+        } catch {
+            CrashReporter.shared.record(error, context: "startup.load_profile")
             activeProfile = snapshot.profile
             didHavePartialFailure = true
         }
+
         activeProfilePhotoData = nil
-        didHavePartialFailure = didHavePartialFailure || (await maintenanceHadFailure)
+        if await prepareStartupMaintenance(userId: snapshot.userId) {
+            didHavePartialFailure = true
+        }
 
         await categoryViewModel?.load(userId: snapshot.userId)
         if categoryViewModel?.errorMessage != nil {
@@ -2511,57 +2736,46 @@ private struct SpendWiseNativePrototypeHostView: View {
             CategoryIcon.userCategories = allCats
         }
 
-        async let dashboardLoadSucceeded: Bool = {
-            do {
-                try await dashboardViewModel.load(
-                    userId: snapshot.userId,
-                    month: snapshot.month,
-                    currencyCode: activeProfile?.currency ?? "USD"
-                )
-                return true
-            } catch {
-                return false
-            }
-        }()
-        async let expensesLoadSucceeded: Bool = {
-            await expensesViewModel.load(
+        do {
+            try await dashboardViewModel.load(
                 userId: snapshot.userId,
-                month: snapshot.month
+                month: snapshot.month,
+                currencyCode: activeProfile?.currency ?? "USD"
             )
-            return expensesViewModel.errorMessage == nil
-        }()
-        async let recurringLoadSucceeded: Bool = {
-            await recurringCenterViewModel.load(userId: snapshot.userId)
-            return recurringCenterViewModel.errorMessage == nil
-        }()
-        async let budgetLoadSucceeded: Bool = {
-            await budgetViewModel.load(userId: snapshot.userId)
-            return budgetViewModel.errorMessage == nil
-        }()
-        async let goalsLoadSucceeded: Bool = {
-            await goalsViewModel.load(userId: snapshot.userId)
-            return goalsViewModel.errorMessage == nil
-        }()
-
-        let loadResults = await (
-            dashboardLoadSucceeded,
-            expensesLoadSucceeded,
-            recurringLoadSucceeded,
-            budgetLoadSucceeded,
-            goalsLoadSucceeded
+        } catch {
+            CrashReporter.shared.record(error, context: "startup.load_dashboard")
+            didHavePartialFailure = true
+        }
+        await expensesViewModel.load(
+            userId: snapshot.userId,
+            month: snapshot.month
         )
-        didHavePartialFailure = didHavePartialFailure
-            || !loadResults.0
-            || !loadResults.1
-            || !loadResults.2
-            || !loadResults.3
-            || !loadResults.4
+        if expensesViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
+        await recurringCenterViewModel.load(userId: snapshot.userId)
+        if recurringCenterViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
+        await budgetViewModel.load(userId: snapshot.userId)
+        if budgetViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
+        await goalsViewModel.load(userId: snapshot.userId)
+        if goalsViewModel.errorMessage != nil {
+            didHavePartialFailure = true
+        }
 
-        _ = await (budgetAuthorization, billAuthorization, pushRegistration)
         await syncBudgetAlerts()
         await syncBillReminders()
         if didHavePartialFailure {
             toastManager.show("Some data couldn't refresh. Pull to retry from the affected screen.", style: .info)
+        }
+        if firstLaunchOnboardingState.isComplete,
+           !showFirstLaunchOnboarding,
+           let key = firstLaunchOnboardingDefaultsKey,
+           !UserDefaults.standard.bool(forKey: key) {
+            completeFirstLaunchOnboarding(skipped: false)
         }
     }
 

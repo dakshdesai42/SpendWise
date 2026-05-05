@@ -1,6 +1,6 @@
 import Foundation
 
-public struct StartupSnapshot: Equatable {
+public struct StartupSnapshot: Equatable, Sendable {
     public let userId: String
     public let profile: UserProfile
     public let month: String

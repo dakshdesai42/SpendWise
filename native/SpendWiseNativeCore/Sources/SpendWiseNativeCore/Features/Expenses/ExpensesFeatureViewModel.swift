@@ -82,6 +82,7 @@ public final class ExpensesFeatureViewModel {
     public private(set) var errorMessage: String?
     public private(set) var syncMessage: String?
     public private(set) var pendingOfflineMutations: Int = 0
+    public private(set) var lastUpdatedAt: Date?
 
     public var hasActiveSearchFilters: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -184,6 +185,7 @@ public final class ExpensesFeatureViewModel {
             let refreshedPendingCount = await offlineQueue.pendingCount(userId: userId)
             guard requestID == loadRequestID else { isLoading = false; return }
             pendingOfflineMutations = refreshedPendingCount
+            lastUpdatedAt = Date()
             isLoading = false
             if pendingOfflineMutations > 0 {
                 syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
@@ -300,6 +302,7 @@ public final class ExpensesFeatureViewModel {
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
                 : nil
+            lastUpdatedAt = Date()
             return true
         } catch {
             guard isLikelyOfflineError(error) else {
@@ -320,6 +323,7 @@ public final class ExpensesFeatureViewModel {
             mergeOrAppend(expense)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = Strings.Sync.savedOffline
+            lastUpdatedAt = Date()
             return true
         }
     }
@@ -376,6 +380,7 @@ public final class ExpensesFeatureViewModel {
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
                 : nil
+            lastUpdatedAt = Date()
             return true
         } catch {
             guard isLikelyOfflineError(error) else {
@@ -398,6 +403,7 @@ public final class ExpensesFeatureViewModel {
             mergeOrAppend(updated)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = Strings.Sync.updateSavedOffline
+            lastUpdatedAt = Date()
             return true
         }
     }
@@ -424,6 +430,7 @@ public final class ExpensesFeatureViewModel {
             syncMessage = pendingOfflineMutations > 0
                 ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
                 : nil
+            lastUpdatedAt = Date()
             return true
         } catch {
             guard isLikelyOfflineError(error) else {
@@ -444,6 +451,7 @@ public final class ExpensesFeatureViewModel {
             removeExpenseIfNeeded(id: expenseId)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = Strings.Sync.deleteSavedOffline
+            lastUpdatedAt = Date()
             return true
         }
     }

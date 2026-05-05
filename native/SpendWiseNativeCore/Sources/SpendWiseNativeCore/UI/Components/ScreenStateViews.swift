@@ -1,5 +1,33 @@
 #if canImport(SwiftUI)
+import Foundation
 import SwiftUI
+
+// MARK: - ScreenStatusStyle
+
+public enum ScreenStatusStyle {
+    case info
+    case success
+    case warning
+    case error
+
+    var icon: String {
+        switch self {
+        case .info: return "arrow.triangle.2.circlepath"
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .info: return SpendWiseColors.accentBlue
+        case .success: return SpendWiseColors.accentGreen
+        case .warning: return SpendWiseColors.accentOrange
+        case .error: return SpendWiseColors.accentRed
+        }
+    }
+}
 
 // MARK: - ScreenErrorState
 //
@@ -47,6 +75,44 @@ public struct ScreenErrorState: View {
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity)
         .padding(SpendWiseSpacing.xl)
+    }
+}
+
+// MARK: - ScreenLoadingState
+
+public struct ScreenLoadingState: View {
+    private let title: String
+    private let message: String?
+
+    public init(
+        title: String = "Loading…",
+        message: String? = nil
+    ) {
+        self.title = title
+        self.message = message
+    }
+
+    public var body: some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(SpendWiseColors.accentBlue)
+
+            Text(title)
+                .font(SpendWiseFont.headline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+
+            if let message {
+                Text(message)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.xxxl)
+        .padding(.horizontal, SpendWiseSpacing.xl)
     }
 }
 
@@ -147,18 +213,96 @@ public struct ScreenErrorBanner: View {
     public init(_ message: String) { self.message = message }
 
     public var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(SpendWiseColors.accentOrange)
-            Text(message)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.accentOrange)
+        ScreenStatusBanner(message, style: .warning)
+    }
+}
+
+// MARK: - ScreenStatusBanner
+
+public struct ScreenStatusBanner: View {
+    private let message: String
+    private let detail: String?
+    private let style: ScreenStatusStyle
+    private let isLoading: Bool
+
+    public init(
+        _ message: String,
+        detail: String? = nil,
+        style: ScreenStatusStyle = .info,
+        isLoading: Bool = false
+    ) {
+        self.message = message
+        self.detail = detail
+        self.style = style
+        self.isLoading = isLoading
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: SpendWiseSpacing.sm) {
+            Group {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(style.tint)
+                } else {
+                    Image(systemName: style.icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(style.tint)
+                }
+            }
+            .frame(width: 18, height: 18)
+            .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(message)
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(style == .error || style == .warning ? style.tint : SpendWiseColors.textPrimary)
+                    .lineLimit(2)
+
+                if let detail {
+                    Text(detail)
+                        .font(SpendWiseFont.label)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                        .lineLimit(2)
+                }
+            }
         }
         .padding(SpendWiseSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SpendWiseColors.accentOrange.opacity(0.1))
+        .background(style.tint.opacity(style == .info ? 0.08 : 0.1))
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
     }
+}
+
+// MARK: - DataFreshnessText
+
+public struct DataFreshnessText: View {
+    private let date: Date?
+    private let prefix: String
+
+    public init(date: Date?, prefix: String = "Updated") {
+        self.date = date
+        self.prefix = prefix
+    }
+
+    public var body: some View {
+        if let date {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.accentGreen)
+                Text("\(prefix) \(Self.formatter.localizedString(for: date, relativeTo: Date()))")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .accessibilityLabel("\(prefix) \(date.formatted(date: .abbreviated, time: .shortened))")
+        }
+    }
+
+    private static let formatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
 }
 #endif
