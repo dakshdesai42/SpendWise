@@ -10,6 +10,7 @@ public struct NativeBillsView: View {
     @State private var showAddSheet = false
     @State private var editingRule: RecurringRule?
     @State private var deleteConfirmRuleId: String?
+    @State private var payingBill: UpcomingBill?
 
     private static let billDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -77,6 +78,14 @@ public struct NativeBillsView: View {
                 await viewModel.createRule(userId: userId, draft: draft)
             }
         }
+        .sheet(item: $payingBill) { bill in
+            BillPaySheet(
+                bill: bill,
+                currencyCode: bill.currency
+            ) { customAmount in
+                await viewModel.markBillPaid(bill: bill, customAmount: customAmount)
+            }
+        }
         .sheet(item: $editingRule) { rule in
             BillEditSheet(
                 currencyCode: currencyCode,
@@ -113,65 +122,52 @@ public struct NativeBillsView: View {
         !viewModel.recurringRules.isEmpty || !viewModel.upcomingBills.isEmpty
     }
 
-    // MARK: - Summary Row
+    // MARK: - Summary Hero
+    //
+    // Unified hero band matching Dashboard / Expenses / Heatmap. The primary
+    // metric is "Due this week" (the number the user came to Bills to check);
+    // the monthly total and active count sit as secondary metrics.
 
     private var summaryRow: some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            summaryCard(
-                label: "Due This Week",
+        SummaryBand(
+            primary: .init(
+                label: "Due this week",
                 value: CurrencyFormatter.format(viewModel.dueThisWeekTotal, currencyCode: currencyCode),
-                color: SpendWiseColors.accentOrange
-            )
-            summaryCard(
-                label: "Monthly Total",
-                value: CurrencyFormatter.format(viewModel.monthlyRecurringTotal, currencyCode: currencyCode),
-                color: SpendWiseColors.accentBlue
-            )
-            summaryCard(
-                label: "Active Bills",
-                value: "\(viewModel.activeBillsCount)",
-                color: SpendWiseColors.accentGreen
-            )
-        }
-    }
-
-    private func summaryCard(label: String, value: String, color: Color) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(SpendWiseFont.subheadline)
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.md)
-        .padding(.horizontal, SpendWiseSpacing.sm)
-        .background(color.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                .strokeBorder(color.opacity(0.15), lineWidth: 0.5)
+                tint: viewModel.dueThisWeekTotal > 0
+                    ? SpendWiseColors.accentOrange
+                    : SpendWiseColors.textPrimary
+            ),
+            secondary: [
+                .init(
+                    label: "Monthly total",
+                    value: CurrencyFormatter.format(viewModel.monthlyRecurringTotal, currencyCode: currencyCode)
+                ),
+                .init(
+                    label: "Active",
+                    value: "\(viewModel.activeBillsCount)",
+                    tint: SpendWiseColors.accentGreen
+                )
+            ],
+            accentTint: SpendWiseColors.accentOrange
         )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label): \(value)")
     }
 
     // MARK: - Upcoming Section
 
     private var upcomingSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeaderRow(
-                title: "Upcoming",
-                count: viewModel.upcomingBills.count,
-                countColor: SpendWiseColors.accentOrange
+            SectionHeader(
+                "Upcoming",
+                trailing: viewModel.upcomingBills.isEmpty ? .none : .count(viewModel.upcomingBills.count)
             )
 
             if viewModel.upcomingBills.isEmpty {
-                emptyState("No upcoming bills", icon: "checkmark.circle")
+                EmptyStateView(
+                    icon: "checkmark.circle",
+                    iconTint: SpendWiseColors.accentGreen,
+                    title: "You're all caught up",
+                    message: "No bills coming due in the next 30 days."
+                )
             } else {
                 GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
                     VStack(spacing: 2) {
@@ -222,7 +218,7 @@ public struct NativeBillsView: View {
             HStack(spacing: 6) {
                 Button {
                     HapticFeedback.light()
-                    Task { await viewModel.markBillPaid(bill: bill) }
+                    payingBill = bill
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 24, weight: .medium))
@@ -257,15 +253,24 @@ public struct NativeBillsView: View {
 
     private var activeRulesSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeaderRow(
-                title: "Active Bills",
-                count: viewModel.activeRules.count,
-                countColor: SpendWiseColors.accentGreen,
-                trailingButton: AnyView(addBillButton)
-            )
+            HStack(spacing: SpendWiseSpacing.sm) {
+                SectionHeader(
+                    "Active Bills",
+                    trailing: viewModel.activeRules.isEmpty ? .none : .count(viewModel.activeRules.count)
+                )
+                addBillButton
+            }
 
             if viewModel.activeRules.isEmpty {
-                emptyState("No active bills yet", icon: "repeat")
+                EmptyStateView(
+                    icon: "repeat",
+                    title: "No recurring bills",
+                    message: "Add a bill to track recurring expenses automatically.",
+                    action: .init(title: "Add Bill", icon: "plus") {
+                        HapticFeedback.medium()
+                        showAddSheet = true
+                    }
+                )
             } else {
                 ForEach(viewModel.activeRules) { rule in
                     ruleRow(rule, dimmed: false)
@@ -278,10 +283,9 @@ public struct NativeBillsView: View {
 
     private var pausedRulesSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeaderRow(
-                title: "Paused",
-                count: viewModel.pausedRules.count,
-                countColor: SpendWiseColors.textTertiary
+            SectionHeader(
+                "Paused",
+                trailing: viewModel.pausedRules.isEmpty ? .none : .count(viewModel.pausedRules.count)
             )
 
             ForEach(viewModel.pausedRules) { rule in
@@ -392,11 +396,24 @@ public struct NativeBillsView: View {
     // MARK: - Helpers
 
     private var loadingState: some View {
-        VStack(spacing: SpendWiseSpacing.md) {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+            // Summary row skeleton (3 stat cards)
+            HStack(spacing: SpendWiseSpacing.md) {
+                SkeletonView.StatCard()
+                SkeletonView.StatCard()
+                SkeletonView.StatCard()
+            }
+
+            // Upcoming bills section skeleton
+            SkeletonView.SectionHeader()
             ForEach(0..<3, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                    .fill(SpendWiseColors.surface)
-                    .frame(height: 72)
+                SkeletonView.BillRow()
+            }
+
+            // Active rules section skeleton
+            SkeletonView.SectionHeader()
+            ForEach(0..<2, id: \.self) { _ in
+                SkeletonView.BillRow()
             }
         }
     }
@@ -459,46 +476,8 @@ public struct NativeBillsView: View {
         .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
-    private func sectionHeaderRow(
-        title: String,
-        count: Int? = nil,
-        countColor: Color = SpendWiseColors.textTertiary,
-        trailingButton: AnyView? = nil
-    ) -> some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            Text(title)
-                .font(SpendWiseFont.subheadline)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-
-            if let count, count > 0 {
-                Text("\(count)")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(countColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(countColor.opacity(0.15))
-                    .clipShape(Capsule())
-            }
-
-            Spacer()
-
-            if let trailing = trailingButton {
-                trailing
-            }
-        }
-    }
-
-    private func emptyState(_ text: String, icon: String) -> some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            Image(systemName: icon)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-            Text(text)
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.xxl)
-    }
+    // Section headers use the shared `SectionHeader` component.
+    // Empty states use the shared `EmptyStateView` component.
 }
 
 #endif

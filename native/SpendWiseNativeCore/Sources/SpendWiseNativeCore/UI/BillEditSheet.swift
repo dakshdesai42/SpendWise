@@ -128,12 +128,13 @@ public struct BillEditSheet: View {
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
             TextField("0.00", text: $amountText)
-                .font(.system(size: 28, weight: .bold, design: .rounded))
+                .font(SpendWiseFont.sectionAmount)
                 .foregroundStyle(SpendWiseColors.accentBlue)
                 #if os(iOS)
                 .keyboardType(.decimalPad)
                 #endif
                 .tint(SpendWiseColors.accentBlue)
+                .accessibilityLabel("Bill amount in \(currencyCode)")
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .background(SpendWiseColors.surface)
@@ -177,7 +178,7 @@ public struct BillEditSheet: View {
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) {
+            withAnimation(SpendWiseAnimation.springTight) {
                 selectedCategoryId = cat.id
                 selectedCategoryName = cat.name
             }
@@ -214,7 +215,7 @@ public struct BillEditSheet: View {
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) {
+            withAnimation(SpendWiseAnimation.springTight) {
                 selectedCategoryId = ""
                 selectedCategoryName = category
             }
@@ -258,7 +259,7 @@ public struct BillEditSheet: View {
                 ForEach(RecurringFrequency.allCases, id: \.self) { freq in
                     Button {
                         HapticFeedback.selection()
-                        withAnimation(.spring(response: 0.25)) {
+                        withAnimation(SpendWiseAnimation.springTight) {
                             frequency = freq
                         }
                     } label: {

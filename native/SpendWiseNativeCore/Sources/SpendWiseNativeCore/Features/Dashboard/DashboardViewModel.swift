@@ -42,6 +42,28 @@ public final class DashboardViewModel {
     @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
     @ObservationIgnored private var previousMonthExpenses: [Expense] = []
+
+    /// Gates for expensive derived sections. The host view toggles these when the corresponding
+    /// collapsible section is expanded, so we don't waste CPU computing insights the user cannot see.
+    /// Flipping false → true triggers an on-demand recompute of just that section.
+    @ObservationIgnored public var shouldComputeMerchantInsights: Bool = false {
+        didSet {
+            guard shouldComputeMerchantInsights, !oldValue, !currentMonthExpenses.isEmpty else { return }
+            merchantInsights = MerchantIntelligenceCalculator.calculate(
+                currentExpenses: currentMonthExpenses,
+                previousExpenses: previousMonthExpenses
+            )
+        }
+    }
+    @ObservationIgnored public var shouldComputeAvoidableSpend: Bool = false {
+        didSet {
+            guard shouldComputeAvoidableSpend, !oldValue, !currentMonthExpenses.isEmpty else { return }
+            avoidableSpendSummary = AvoidableSpendCalculator.calculate(
+                currentExpenses: currentMonthExpenses,
+                previousExpenses: previousMonthExpenses
+            )
+        }
+    }
     @ObservationIgnored private var loadRequestID = 0
     @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored private var lastSuccessfulMonth: String?
@@ -134,6 +156,7 @@ public final class DashboardViewModel {
         currencyCode: String = "USD"
     ) async throws {
         activeLoadTask?.cancel()
+        activeLoadTask = nil
         loadRequestID += 1
         let requestID = loadRequestID
         isLoading = true
@@ -156,11 +179,7 @@ public final class DashboardViewModel {
 
         do {
             var didHaveSupplementaryFailure = false
-            do {
-                try await recurringService.autoPost(userId: userId, month: month)
-            } catch {
-                didHaveSupplementaryFailure = true
-            }
+            scheduleRecurringAutoPost(userId: userId, month: month)
             async let loadedExpenses = expensesService.expenses(userId: userId, month: month)
             async let loadedRules = recurringService.recurringRules(userId: userId)
             async let loadedSkippedKeys = loadSkippedOccurrenceKeys(
@@ -352,16 +371,27 @@ public final class DashboardViewModel {
         return try await service.monthlyBudget(userId: userId, month: month)
     }
 
+    private func scheduleRecurringAutoPost(userId: String, month: String) {
+        let service = recurringService
+        Task(priority: .utility) {
+            do {
+                try await service.autoPost(userId: userId, month: month)
+            } catch {
+                // Keep dashboard data loading responsive; the next explicit refresh can retry.
+            }
+        }
+    }
+
     // MARK: - Bill Actions
 
-    public func markBillPaid(bill: UpcomingBill) async {
+    public func markBillPaid(bill: UpcomingBill, customAmount: Decimal? = nil) async {
         guard !isProcessingBillAction, !lastUserId.isEmpty else { return }
         isProcessingBillAction = true
         defer { isProcessingBillAction = false }
         errorMessage = nil
 
         do {
-            try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill)
+            try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill, customAmount: customAmount)
             do {
                 try await load(userId: lastUserId, month: lastMonth, currencyCode: lastCurrencyCode)
             } catch {
@@ -486,15 +516,23 @@ public final class DashboardViewModel {
             monthOverMonthInsights = []
         }
 
-        merchantInsights = MerchantIntelligenceCalculator.calculate(
-            currentExpenses: currentMonthExpenses,
-            previousExpenses: previousMonthExpenses
-        )
+        if shouldComputeMerchantInsights {
+            merchantInsights = MerchantIntelligenceCalculator.calculate(
+                currentExpenses: currentMonthExpenses,
+                previousExpenses: previousMonthExpenses
+            )
+        } else {
+            merchantInsights = []
+        }
 
-        avoidableSpendSummary = AvoidableSpendCalculator.calculate(
-            currentExpenses: currentMonthExpenses,
-            previousExpenses: previousMonthExpenses
-        )
+        if shouldComputeAvoidableSpend {
+            avoidableSpendSummary = AvoidableSpendCalculator.calculate(
+                currentExpenses: currentMonthExpenses,
+                previousExpenses: previousMonthExpenses
+            )
+        } else {
+            avoidableSpendSummary = nil
+        }
 
         WidgetDataWriter.writeSnapshot(
             expenses: currentMonthExpenses,

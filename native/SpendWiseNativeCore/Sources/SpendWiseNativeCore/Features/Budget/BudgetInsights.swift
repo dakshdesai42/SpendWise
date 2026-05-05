@@ -13,9 +13,20 @@ public struct BudgetInsights: Equatable, Sendable {
     public let daysElapsed: Int
     public let daysRemainingInclusive: Int
     public let totalDaysInMonth: Int
+    public let prediction: SpendingPrediction?
 
     public var isProjectedToOverspend: Bool {
         projectedOverage > .zero
+    }
+
+    /// Best-available projection: uses intelligent prediction if available, else linear.
+    public var bestProjectedSpend: Decimal {
+        prediction?.projectedMonthEndSpend ?? projectedMonthEndSpend
+    }
+
+    /// Best-available overage: uses intelligent prediction if available, else linear.
+    public var bestProjectedOverage: Decimal {
+        max(.zero, bestProjectedSpend - budget)
     }
 
     public init(
@@ -30,7 +41,8 @@ public struct BudgetInsights: Equatable, Sendable {
         averageDailySpend: Decimal,
         daysElapsed: Int,
         daysRemainingInclusive: Int,
-        totalDaysInMonth: Int
+        totalDaysInMonth: Int,
+        prediction: SpendingPrediction? = nil
     ) {
         self.month = month
         self.budget = budget
@@ -44,6 +56,7 @@ public struct BudgetInsights: Equatable, Sendable {
         self.daysElapsed = daysElapsed
         self.daysRemainingInclusive = daysRemainingInclusive
         self.totalDaysInMonth = totalDaysInMonth
+        self.prediction = prediction
     }
 }
 
@@ -53,7 +66,8 @@ public enum BudgetInsightsCalculator {
         budget: Decimal?,
         spent: Decimal,
         referenceDate: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        prediction: SpendingPrediction? = nil
     ) -> BudgetInsights? {
         guard let budget, budget > .zero else { return nil }
         guard let monthStart = MonthKeyNavigator.date(from: month, calendar: calendar),

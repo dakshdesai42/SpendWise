@@ -37,8 +37,8 @@ final class CategoryMigrationService {
         // Fetch all expenses that don't have categoryId set
         let snapshot = try await expensesRef.getDocuments()
 
-        let batch = db.batch()
-        var count = 0
+        var batch = db.batch()
+        var batchCount = 0
 
         for doc in snapshot.documents {
             let data = doc.data()
@@ -50,16 +50,18 @@ final class CategoryMigrationService {
 
             if let systemId = DefaultCategories.legacyNameToSystemId[normalized] {
                 batch.updateData(["categoryId": systemId], forDocument: doc.reference)
-                count += 1
+                batchCount += 1
             }
 
             // Commit in batches of 400 to stay under Firestore's 500 limit
-            if count > 0, count % 400 == 0 {
+            if batchCount >= 400 {
                 try await batch.commit()
+                batch = db.batch()
+                batchCount = 0
             }
         }
 
-        if count % 400 != 0 {
+        if batchCount > 0 {
             try await batch.commit()
         }
     }
@@ -69,8 +71,8 @@ final class CategoryMigrationService {
 
         let snapshot = try await rulesRef.getDocuments()
 
-        let batch = db.batch()
-        var count = 0
+        var batch = db.batch()
+        var batchCount = 0
 
         for doc in snapshot.documents {
             let data = doc.data()
@@ -81,15 +83,17 @@ final class CategoryMigrationService {
 
             if let systemId = DefaultCategories.legacyNameToSystemId[normalized] {
                 batch.updateData(["categoryId": systemId], forDocument: doc.reference)
-                count += 1
+                batchCount += 1
             }
 
-            if count > 0, count % 400 == 0 {
+            if batchCount >= 400 {
                 try await batch.commit()
+                batch = db.batch()
+                batchCount = 0
             }
         }
 
-        if count % 400 != 0 {
+        if batchCount > 0 {
             try await batch.commit()
         }
     }

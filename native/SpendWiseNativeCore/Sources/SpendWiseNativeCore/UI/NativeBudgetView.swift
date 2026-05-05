@@ -130,7 +130,7 @@ public struct NativeBudgetView: View {
                 .font(SpendWiseFont.title2)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
-                .animation(.spring(response: 0.3), value: viewModel.month)
+                .animation(SpendWiseAnimation.spring, value: viewModel.month)
                 .accessibilityLabel("Currently viewing \(formattedMonth)")
 
             Spacer()
@@ -167,44 +167,34 @@ public struct NativeBudgetView: View {
     // MARK: - Empty State
 
     private var emptyState: some View {
-        VStack(spacing: SpendWiseSpacing.lg) {
-            Image(systemName: "chart.pie")
-                .font(.system(size: 48, weight: .light))
-                .foregroundStyle(SpendWiseColors.textTertiary)
-
-            Text("No budget yet")
-                .font(SpendWiseFont.headline)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-
-            Text("Set a monthly budget to track\nyour spending by category")
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .multilineTextAlignment(.center)
-
-            Button {
+        EmptyStateView(
+            icon: "chart.pie",
+            title: "No budget yet",
+            message: "Set a monthly budget to track your spending by category.",
+            action: .init(title: "Set Budget", icon: "plus") {
                 HapticFeedback.medium()
                 showEditSheet = true
-            } label: {
-                Text("Set Budget")
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .glassEffect(.regular.tint(.blue).interactive(), in: .capsule)
             }
-            .buttonStyle(.plain)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 60)
+        )
     }
 
     // MARK: - Loading
 
     private var loadingState: some View {
-        VStack(spacing: SpendWiseSpacing.xl) {
-            SkeletonView.Card(height: 120, cornerRadius: SpendWiseRadius.xl)
-            ForEach(0..<3, id: \.self) { _ in
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+            // Hero card skeleton (overall budget + progress)
+            SkeletonView.BudgetProgressCard()
+
+            // Category breakdown skeleton
+            SkeletonView.SectionHeader()
+            ForEach(0..<5, id: \.self) { _ in
                 SkeletonView.BudgetRow()
+            }
+
+            // Action buttons skeleton
+            HStack(spacing: SpendWiseSpacing.md) {
+                SkeletonView.Bar(width: 100, height: 36)
+                SkeletonView.Bar(width: 100, height: 36)
             }
         }
         .padding(.top, SpendWiseSpacing.sm)
@@ -494,17 +484,10 @@ public struct NativeBudgetView: View {
     // MARK: - FAB
 
     private var fabButton: some View {
-        Button {
+        IconButton("pencil", size: .large, tint: .accent) {
             HapticFeedback.medium()
             showEditSheet = true
-        } label: {
-            Image(systemName: "pencil")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("Edit budget")
         .accessibilityHint("Opens the budget editor")
         .padding(.trailing, SpendWiseSpacing.xl)

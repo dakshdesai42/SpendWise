@@ -106,7 +106,11 @@ public struct NativeGoalsView: View {
     }
 
     private var loadingState: some View {
-        VStack(spacing: SpendWiseSpacing.md) {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+            // Section header skeleton
+            SkeletonView.SectionHeader()
+
+            // Goal card skeletons with staggered appearance
             ForEach(0..<3, id: \.self) { _ in
                 SkeletonView.GoalCard()
             }
@@ -324,37 +328,24 @@ public struct NativeGoalsView: View {
     // MARK: - Empty State
 
     private var emptyState: some View {
-        VStack(spacing: SpendWiseSpacing.lg) {
-            Image(systemName: "target")
-                .font(.system(size: 48, weight: .light))
-                .foregroundStyle(SpendWiseColors.textTertiary)
-            Text("No savings goals yet")
-                .font(SpendWiseFont.headline)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-            Text("Create a goal to start saving toward something meaningful.")
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 60)
+        EmptyStateView(
+            icon: "target",
+            title: "No savings goals yet",
+            message: "Create a goal to start saving toward something meaningful.",
+            action: .init(title: "Add Goal", icon: "plus") {
+                HapticFeedback.medium()
+                showAddSheet = true
+            }
+        )
     }
 
     // MARK: - FAB
 
     private var addGoalButton: some View {
-        Button {
+        IconButton("plus", size: .large, tint: .accent) {
             HapticFeedback.medium()
             showAddSheet = true
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue), in: .circle)
         }
-        .contentShape(Circle())
-        .buttonStyle(.plain)
         .accessibilityLabel("Add savings goal")
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)

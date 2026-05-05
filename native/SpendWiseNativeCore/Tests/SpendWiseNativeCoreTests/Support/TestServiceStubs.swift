@@ -117,7 +117,7 @@ struct RecurringServiceStub: RecurringService {
         try await autoPostHandler(userId, month)
     }
 
-    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+    func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal? = nil) async throws {
         try await markOccurrencePaidHandler(userId, bill)
     }
 
@@ -161,7 +161,7 @@ struct RecurringServiceWithSkipsStub: RecurringService, RecurringSkipService {
         try await autoPostHandler(userId, month)
     }
 
-    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+    func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal? = nil) async throws {
         try await markOccurrencePaidHandler(userId, bill)
     }
 

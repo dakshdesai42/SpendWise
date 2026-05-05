@@ -85,6 +85,23 @@ public actor OfflineExpenseMutationQueue {
     }
 
     public func enqueue(_ mutation: OfflineExpenseMutation) {
+        // Validate mutation before persisting
+        switch mutation.type {
+        case .add, .update:
+            guard mutation.expense != nil else {
+                print("[OfflineQueue] Rejected \(mutation.type) mutation: missing expense")
+                return
+            }
+        case .delete:
+            guard mutation.expenseId != nil else {
+                print("[OfflineQueue] Rejected delete mutation: missing expenseId")
+                return
+            }
+        }
+        guard !mutation.userId.isEmpty, !mutation.month.isEmpty else {
+            print("[OfflineQueue] Rejected mutation: empty userId or month")
+            return
+        }
         allMutations.append(mutation)
         persist()
     }

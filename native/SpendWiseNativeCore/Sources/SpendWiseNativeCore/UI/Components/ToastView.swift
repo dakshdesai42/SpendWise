@@ -39,13 +39,13 @@ public final class ToastManager {
 
     public func show(_ message: String, style: ToastStyle = .success) {
         dismissTask?.cancel()
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+        withAnimation(SpendWiseAnimation.spring) {
             current = Toast(message: message, style: style)
         }
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+            withAnimation(SpendWiseAnimation.spring) {
                 self?.current = nil
             }
         }
@@ -91,7 +91,7 @@ public struct ToastOverlay: View {
             Spacer()
         }
         .padding(.top, SpendWiseSpacing.sm)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: manager.current?.id)
+        .animation(SpendWiseAnimation.spring, value: manager.current?.id)
     }
 }
 #endif

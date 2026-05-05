@@ -193,14 +193,22 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         switch response.actionIdentifier {
         case BillReminderNotificationScheduler.markPaidActionIdentifier:
             guard let bill = payload.toUpcomingBill() else { return }
-            try? await FirebaseRecurringService().markOccurrencePaid(userId: payload.userId, bill: bill)
+            do {
+                try await FirebaseRecurringService().markOccurrencePaid(userId: payload.userId, bill: bill)
+            } catch {
+                print("[BillReminder] Failed to mark paid: \(error.localizedDescription)")
+            }
         case BillReminderNotificationScheduler.skipMonthActionIdentifier:
             guard let dueDate = payload.dueDate else { return }
-            try? await FirebaseRecurringService().skipOccurrence(
-                userId: payload.userId,
-                recurringRuleId: payload.recurringRuleId,
-                dueDate: dueDate
-            )
+            do {
+                try await FirebaseRecurringService().skipOccurrence(
+                    userId: payload.userId,
+                    recurringRuleId: payload.recurringRuleId,
+                    dueDate: dueDate
+                )
+            } catch {
+                print("[BillReminder] Failed to skip occurrence: \(error.localizedDescription)")
+            }
         case BillReminderNotificationScheduler.snoozeActionIdentifier:
             await BillReminderNotificationScheduler.shared.scheduleSnoozedReminder(for: payload)
         default:
@@ -1691,6 +1699,7 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var appLockErrorMessage: String?
     @State private var pendingEntryToast: PendingEntryToast?
     @State private var isPreparingInitialExperience = false
+    @State private var startupHydrationTask: Task<Void, Never>?
     @State private var lastBackgroundedAt: Date?
 
     private let monthKey: String
@@ -2407,10 +2416,13 @@ private struct SpendWiseNativePrototypeHostView: View {
     private func startBootstrap() async {
         isPreparingInitialExperience = true
         await startupCoordinator.start(month: monthKey)
-        await refreshBudgetAlertAuthorization()
-        await refreshBillReminderAuthorization()
-        await refreshLoadedData()
+        guard stateStore.phase == .ready, let snapshot = bootstrapper.snapshot else {
+            isPreparingInitialExperience = false
+            return
+        }
+        primeSession(from: snapshot)
         isPreparingInitialExperience = false
+        scheduleStartupHydration()
     }
 
     private func handleAuthChange(_ userId: String?) async {
@@ -2419,6 +2431,8 @@ private struct SpendWiseNativePrototypeHostView: View {
             activeUserId = nil
             activeProfile = nil
             activeProfilePhotoData = nil
+            startupHydrationTask?.cancel()
+            startupHydrationTask = nil
             shouldRequireUnlockOnActive = false
             isAppLocked = false
             appLockErrorMessage = nil
@@ -2433,37 +2447,58 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         isPreparingInitialExperience = true
         await startupCoordinator.start(month: monthKey)
-        await refreshBudgetAlertAuthorization()
-        await refreshBillReminderAuthorization()
-        await refreshLoadedData()
+        guard stateStore.phase == .ready, let snapshot = bootstrapper.snapshot else {
+            isPreparingInitialExperience = false
+            return
+        }
+        primeSession(from: snapshot)
         isPreparingInitialExperience = false
+        scheduleStartupHydration()
+    }
+
+    private func primeSession(from snapshot: StartupSnapshot) {
+        activeUserId = snapshot.userId
+        activeProfile = snapshot.profile
+        activeProfilePhotoData = nil
+    }
+
+    private func scheduleStartupHydration() {
+        startupHydrationTask?.cancel()
+        startupHydrationTask = Task {
+            await refreshLoadedData()
+        }
     }
 
     private func refreshLoadedData() async {
         guard let snapshot = bootstrapper.snapshot else { return }
         var didHavePartialFailure = false
-        activeUserId = snapshot.userId
-        do {
-            activeProfile = try await authService.loadProfile(userId: snapshot.userId)
-        } catch {
+        primeSession(from: snapshot)
+
+        async let budgetAuthorization: Void = refreshBudgetAlertAuthorization()
+        async let billAuthorization: Void = refreshBillReminderAuthorization()
+        async let pushRegistration: Void = {
+            await PushNotificationManager.shared.bindUser(snapshot.userId)
+            await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
+        }()
+        async let profileResult: Result<UserProfile, Error> = {
+            do {
+                return .success(try await authService.loadProfile(userId: snapshot.userId))
+            } catch {
+                return .failure(error)
+            }
+        }()
+        async let maintenanceHadFailure: Bool = prepareStartupMaintenance(userId: snapshot.userId)
+
+        switch await profileResult {
+        case .success(let profile):
+            activeProfile = profile
+        case .failure:
             activeProfile = snapshot.profile
             didHavePartialFailure = true
         }
         activeProfilePhotoData = nil
-        await PushNotificationManager.shared.bindUser(snapshot.userId)
-        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
-        do {
-            try await categoryService?.seedDefaultCategories(userId: snapshot.userId)
-        } catch {
-            didHavePartialFailure = true
-        }
-        do {
-            try await categoryMigration?.migrateIfNeeded(userId: snapshot.userId)
-        } catch {
-            didHavePartialFailure = true
-        }
-        // One-time: backfill merchant field from note for existing expenses
-        await MerchantMigration.runIfNeeded(userId: snapshot.userId)
+        didHavePartialFailure = didHavePartialFailure || (await maintenanceHadFailure)
+
         await categoryViewModel?.load(userId: snapshot.userId)
         if categoryViewModel?.errorMessage != nil {
             didHavePartialFailure = true
@@ -2475,39 +2510,75 @@ private struct SpendWiseNativePrototypeHostView: View {
             dashboardViewModel.userCategories = allCats
             CategoryIcon.userCategories = allCats
         }
-        do {
-            try await dashboardViewModel.load(
+
+        async let dashboardLoadSucceeded: Bool = {
+            do {
+                try await dashboardViewModel.load(
+                    userId: snapshot.userId,
+                    month: snapshot.month,
+                    currencyCode: activeProfile?.currency ?? "USD"
+                )
+                return true
+            } catch {
+                return false
+            }
+        }()
+        async let expensesLoadSucceeded: Bool = {
+            await expensesViewModel.load(
                 userId: snapshot.userId,
-                month: snapshot.month,
-                currencyCode: activeProfile?.currency ?? "USD"
+                month: snapshot.month
             )
-        } catch {
-            didHavePartialFailure = true
-        }
-        await expensesViewModel.load(
-            userId: snapshot.userId,
-            month: snapshot.month
+            return expensesViewModel.errorMessage == nil
+        }()
+        async let recurringLoadSucceeded: Bool = {
+            await recurringCenterViewModel.load(userId: snapshot.userId)
+            return recurringCenterViewModel.errorMessage == nil
+        }()
+        async let budgetLoadSucceeded: Bool = {
+            await budgetViewModel.load(userId: snapshot.userId)
+            return budgetViewModel.errorMessage == nil
+        }()
+        async let goalsLoadSucceeded: Bool = {
+            await goalsViewModel.load(userId: snapshot.userId)
+            return goalsViewModel.errorMessage == nil
+        }()
+
+        let loadResults = await (
+            dashboardLoadSucceeded,
+            expensesLoadSucceeded,
+            recurringLoadSucceeded,
+            budgetLoadSucceeded,
+            goalsLoadSucceeded
         )
-        if expensesViewModel.errorMessage != nil {
-            didHavePartialFailure = true
-        }
-        await recurringCenterViewModel.load(userId: snapshot.userId)
-        if recurringCenterViewModel.errorMessage != nil {
-            didHavePartialFailure = true
-        }
-        await budgetViewModel.load(userId: snapshot.userId)
-        if budgetViewModel.errorMessage != nil {
-            didHavePartialFailure = true
-        }
-        await goalsViewModel.load(userId: snapshot.userId)
-        if goalsViewModel.errorMessage != nil {
-            didHavePartialFailure = true
-        }
+        didHavePartialFailure = didHavePartialFailure
+            || !loadResults.0
+            || !loadResults.1
+            || !loadResults.2
+            || !loadResults.3
+            || !loadResults.4
+
+        _ = await (budgetAuthorization, billAuthorization, pushRegistration)
         await syncBudgetAlerts()
         await syncBillReminders()
         if didHavePartialFailure {
             toastManager.show("Some data couldn't refresh. Pull to retry from the affected screen.", style: .info)
         }
+    }
+
+    private func prepareStartupMaintenance(userId: String) async -> Bool {
+        var didFail = false
+        do {
+            try await categoryService?.seedDefaultCategories(userId: userId)
+        } catch {
+            didFail = true
+        }
+        do {
+            try await categoryMigration?.migrateIfNeeded(userId: userId)
+        } catch {
+            didFail = true
+        }
+        await MerchantMigration.runIfNeeded(userId: userId)
+        return didFail
     }
 
     private func submitNewEntry(
@@ -3597,7 +3668,7 @@ private final class NativePrototypeRecurringService: RecurringService, Recurring
         }
     }
 
-    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+    func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal?) async throws {
         await store.ensureSeedData(userId: userId)
         let month = MonthKeyFormatter.monthKey(for: bill.dueDate, calendar: calendar)
         let occurrenceKey = "\(bill.recurringRuleId):\(DayKeyFormatter.dayKey(for: bill.dueDate, calendar: calendar))"
@@ -3609,13 +3680,14 @@ private final class NativePrototypeRecurringService: RecurringService, Recurring
         )
         guard !alreadyExists else { return }
 
+        let postedAmount = customAmount ?? bill.amount
         let expense = Expense(
             id: UUID().uuidString,
             userId: userId,
             note: bill.note,
             category: bill.category,
-            amount: bill.amount,
-            amountHome: bill.amount,
+            amount: postedAmount,
+            amountHome: postedAmount,
             exchangeRate: Decimal(string: "1.0"),
             currency: bill.currency,
             date: bill.dueDate,

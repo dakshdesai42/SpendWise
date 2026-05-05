@@ -1,6 +1,9 @@
 import Foundation
 
 public enum MerchantIntelligenceCalculator {
+    /// Threshold (5%) used to classify trend direction. Hoisted to avoid re-parsing per merchant.
+    private static let trendThresholdFactor = Decimal(string: "0.05")!
+
     /// Ranks top merchants by total spend, frequency, and trend vs previous month.
     public static func calculate(
         currentExpenses: [Expense],
@@ -8,18 +11,30 @@ public enum MerchantIntelligenceCalculator {
         limit: Int = 5
     ) -> [MerchantInsight] {
         let currentByMerchant = groupByMerchant(currentExpenses)
-        let previousByMerchant = groupByMerchant(previousExpenses)
+        let previousTotals = previousTotalsByMerchant(previousExpenses)
 
         var insights: [MerchantInsight] = []
+        insights.reserveCapacity(currentByMerchant.count)
 
         for (merchant, expenses) in currentByMerchant {
-            let totalSpent = expenses.reduce(Decimal.zero) { $0 + $1.amount }
+            // Single pass: totals, counts, and category histogram in one traversal.
+            var totalSpent: Decimal = .zero
+            var categoryCounts: [String: Int] = [:]
+            var topCategory = "other"
+            var topCategoryCount = 0
+            for expense in expenses {
+                totalSpent += expense.amount
+                let next = categoryCounts[expense.category, default: 0] + 1
+                categoryCounts[expense.category] = next
+                if next > topCategoryCount {
+                    topCategoryCount = next
+                    topCategory = expense.category
+                }
+            }
             let count = expenses.count
             let average = count > 0 ? totalSpent / Decimal(count) : .zero
 
-            let previousTotal: Decimal? = previousByMerchant[merchant].map { group in
-                group.reduce(Decimal.zero) { $0 + $1.amount }
-            }
+            let previousTotal = previousTotals[merchant]
 
             let trend: MerchantInsight.Trend
             if let prev = previousTotal {
@@ -27,7 +42,7 @@ public enum MerchantIntelligenceCalculator {
                     trend = .new
                 } else {
                     let delta = totalSpent - prev
-                    let threshold = prev * Decimal(string: "0.05")!
+                    let threshold = prev * Self.trendThresholdFactor
                     if delta > threshold {
                         trend = .up
                     } else if delta < -threshold {
@@ -39,13 +54,6 @@ public enum MerchantIntelligenceCalculator {
             } else {
                 trend = .new
             }
-
-            // Find the most common category for this merchant
-            var categoryCounts: [String: Int] = [:]
-            for expense in expenses {
-                categoryCounts[expense.category, default: 0] += 1
-            }
-            let topCategory = categoryCounts.max(by: { $0.value < $1.value })?.key ?? "other"
 
             insights.append(MerchantInsight(
                 merchant: merchant,
@@ -71,5 +79,15 @@ public enum MerchantIntelligenceCalculator {
             groups[name, default: []].append(expense)
         }
         return groups
+    }
+
+    /// Previous-month total-by-merchant, avoiding the intermediate `[String: [Expense]]` map
+    /// plus a second `.reduce` pass. Materially faster when previous month is large.
+    private static func previousTotalsByMerchant(_ expenses: [Expense]) -> [String: Decimal] {
+        var totals: [String: Decimal] = [:]
+        for expense in expenses where expense.type == .expense {
+            totals[expense.cleanedMerchantName, default: .zero] += expense.amount
+        }
+        return totals
     }
 }

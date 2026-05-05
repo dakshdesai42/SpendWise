@@ -86,9 +86,6 @@ public enum AvoidableSpendCalculator {
             }
         }
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-
         let totalWeeks = max(1, (calendar.dateComponents([.day], from: startOfFirstWeek, to: latest).day ?? 0) / 7 + 1)
 
         return (0..<totalWeeks).map { weekIndex in

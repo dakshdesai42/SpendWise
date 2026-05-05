@@ -31,7 +31,7 @@ public struct BudgetProgressBar: View {
                     RoundedRectangle(cornerRadius: height / 2, style: .continuous)
                         .fill(barColor)
                         .frame(width: geometry.size.width * clampedProgress, height: height)
-                        .animation(.spring(response: 0.6, dampingFraction: 0.8), value: clampedProgress)
+                        .animation(SpendWiseAnimation.springSlow, value: clampedProgress)
                 }
             }
             .frame(height: height)

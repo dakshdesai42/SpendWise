@@ -105,7 +105,11 @@ actor PushNotificationManager {
             nudgesEnabled: userDefaults.bool(forKey: nudgesEnabledDefaultsKey)
         )
 
-        try? await deviceStore.upsertDeviceRegistration(userId: boundUserId, record: record)
+        do {
+            try await deviceStore.upsertDeviceRegistration(userId: boundUserId, record: record)
+        } catch {
+            print("[PushNotificationManager] Failed to upsert device registration: \(error.localizedDescription)")
+        }
     }
 
     private func authorizationStatusString(_ status: UNAuthorizationStatus) -> String {

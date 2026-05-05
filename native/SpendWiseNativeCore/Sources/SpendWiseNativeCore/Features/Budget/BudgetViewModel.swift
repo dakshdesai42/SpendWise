@@ -146,44 +146,48 @@ public final class BudgetViewModel {
         let requestID = loadRequestID
         let didChangeMonth = lastSuccessfulMonth != nil && lastSuccessfulMonth != month
         isLoading = true
-        defer {
-            if requestID == loadRequestID {
-                isLoading = false
-            }
-        }
         errorMessage = nil
         lastUserId = userId
 
-        do {
-            let loaded = try await budgetService.loadBudget(userId: userId, month: month)
-            guard requestID == loadRequestID else { return }
-            // Migrate legacy name-keyed budget rows to canonical keys so they
-            // align with `CategoryResolver.key(for:)` used by the spending calculator.
-            if var data = loaded {
-                data = migrateBudgetKeys(data)
-                budget = data
-            } else {
-                budget = loaded
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if requestID == self.loadRequestID {
+                    self.isLoading = false
+                }
             }
 
-            if let expensesService {
-                let expenses = try await expensesService.expenses(userId: userId, month: month)
-                guard requestID == loadRequestID else { return }
-                currentMonthExpenses = expenses
-                refreshSpendingDerivedState()
-            } else {
-                currentMonthExpenses = []
-                refreshSpendingDerivedState()
+            do {
+                let loaded = try await self.budgetService.loadBudget(userId: userId, month: self.month)
+                guard requestID == self.loadRequestID else { return }
+                if var data = loaded {
+                    data = self.migrateBudgetKeys(data)
+                    self.budget = data
+                } else {
+                    self.budget = loaded
+                }
+
+                if let expensesService = self.expensesService {
+                    let expenses = try await expensesService.expenses(userId: userId, month: self.month)
+                    guard requestID == self.loadRequestID else { return }
+                    self.currentMonthExpenses = expenses
+                    self.refreshSpendingDerivedState()
+                } else {
+                    self.currentMonthExpenses = []
+                    self.refreshSpendingDerivedState()
+                }
+                self.recalculateInsights()
+                self.lastSuccessfulMonth = self.month
+            } catch {
+                guard requestID == self.loadRequestID else { return }
+                if didChangeMonth {
+                    self.clearMonthScopedState()
+                }
+                self.errorMessage = error.localizedDescription
             }
-            recalculateInsights()
-            lastSuccessfulMonth = month
-        } catch {
-            guard requestID == loadRequestID else { return }
-            if didChangeMonth {
-                clearMonthScopedState()
-            }
-            errorMessage = error.localizedDescription
         }
+        activeLoadTask = task
+        await task.value
     }
 
     /// Translates legacy name-keyed budget rows (e.g. "food") to canonical keys
@@ -236,7 +240,10 @@ public final class BudgetViewModel {
 
     public func addCategory() {
         let usedNames = Set(editCategories.map { $0.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
-        let nextAvailable = availableCategories.first { !usedNames.contains($0) } ?? ""
+        guard let nextAvailable = availableCategories.first(where: { !usedNames.contains($0) }) else {
+            errorMessage = "All categories are already in your budget."
+            return
+        }
         editCategories.append(BudgetCategoryRow(name: nextAvailable, amount: ""))
     }
 
@@ -281,8 +288,13 @@ public final class BudgetViewModel {
         errorMessage = nil
 
         let currency = budget?.currency ?? "USD"
+        let overall = categories.values.reduce(Decimal.zero, +)
+        guard overall > 0, !overall.isNaN else {
+            errorMessage = Strings.Budget.enterValidAmounts
+            return false
+        }
         let newBudget = BudgetData(
-            overall: categories.values.reduce(Decimal.zero, +),
+            overall: overall,
             categories: categories,
             currency: currency
         )

@@ -7,7 +7,7 @@ public enum RecurringFrequency: String, Codable, Equatable, Sendable {
     case yearly
 }
 
-public struct RecurringRule: Equatable, Codable, Identifiable {
+public struct RecurringRule: Equatable, Codable, Identifiable, Sendable {
     public let id: String
     public var userId: String
     public var note: String

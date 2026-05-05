@@ -240,9 +240,12 @@ public struct EntryComposerSheet: View {
 
             TextField("0.00", text: $amountText)
                 .focused($focusedField, equals: .amount)
-                .font(.system(size: 52, weight: .bold, design: .rounded))
+                .font(SpendWiseFont.heroAmount)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.5)
+                .lineLimit(1)
+                .accessibilityLabel("Amount in \(currencyCode)")
                 #if os(iOS)
                 .keyboardType(.decimalPad)
                 #endif
@@ -260,7 +263,7 @@ public struct EntryComposerSheet: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, SpendWiseSpacing.lg)
-        .animation(.easeInOut(duration: 0.15), value: amountText)
+        .animation(SpendWiseAnimation.snappy, value: amountText)
     }
 
     // MARK: - Merchant Section
@@ -348,7 +351,7 @@ public struct EntryComposerSheet: View {
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) {
+            withAnimation(SpendWiseAnimation.springTight) {
                 selectedCategoryId = cat.id
                 selectedCategoryName = cat.name
             }
@@ -379,7 +382,7 @@ public struct EntryComposerSheet: View {
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) {
+            withAnimation(SpendWiseAnimation.springTight) {
                 selectedCategoryId = cat.id
                 selectedCategoryName = cat.name
             }
@@ -415,7 +418,7 @@ public struct EntryComposerSheet: View {
 
         return Button {
             HapticFeedback.selection()
-            withAnimation(.spring(response: 0.25)) {
+            withAnimation(SpendWiseAnimation.springTight) {
                 selectedCategoryId = ""
                 selectedCategoryName = category
             }
@@ -529,7 +532,7 @@ public struct EntryComposerSheet: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
-            .animation(.easeInOut(duration: 0.18), value: isRecurring)
+            .animation(SpendWiseAnimation.snappy, value: isRecurring)
         }
     }
 
@@ -596,7 +599,7 @@ public struct EntryComposerSheet: View {
         VStack(spacing: SpendWiseSpacing.lg) {
             if mode == .quick && editingExpense == nil {
                 Button {
-                    withAnimation(.spring(response: 0.3)) {
+                    withAnimation(SpendWiseAnimation.spring) {
                         showMoreDetails.toggle()
                     }
                 } label: {

@@ -31,7 +31,7 @@ public struct MonthlyTrendChart: View {
         HStack(spacing: 0) {
             ForEach(TrendTab.allCases, id: \.self) { tab in
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(SpendWiseAnimation.quick) {
                         selectedTab = tab
                         selectedMonth = nil
                     }
@@ -110,7 +110,7 @@ public struct MonthlyTrendChart: View {
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
-            .animation(.easeInOut(duration: 0.15), value: selectedMonth)
+            .animation(SpendWiseAnimation.snappy, value: selectedMonth)
 
             Chart(trends) { point in
                 let value = NSDecimalNumber(decimal: valueFor(point)).doubleValue

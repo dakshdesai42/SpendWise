@@ -81,14 +81,15 @@ public struct SavingsGoalSheet: View {
 
                     HStack(spacing: 4) {
                         Text(CurrencyFormatter.symbol(for: currencyCode))
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .font(SpendWiseFont.sectionAmount)
                             .foregroundStyle(SpendWiseColors.textTertiary)
                         TextField("0", text: $amountText)
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .font(SpendWiseFont.sectionAmount)
                             .foregroundStyle(SpendWiseColors.textPrimary)
                             #if os(iOS)
                             .keyboardType(.decimalPad)
                             #endif
+                            .accessibilityLabel("Goal target amount in \(currencyCode)")
                     }
                     .padding(SpendWiseSpacing.md)
                     .background(SpendWiseColors.surface)

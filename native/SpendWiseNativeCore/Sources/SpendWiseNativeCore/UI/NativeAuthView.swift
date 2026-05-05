@@ -68,7 +68,7 @@ public struct NativeAuthView: View {
                         currencyPicker
                     }
                 }
-                .animation(.spring(response: 0.35, dampingFraction: 0.9), value: viewModel.mode)
+                .animation(SpendWiseAnimation.spring, value: viewModel.mode)
 
                 // Status messages
                 if let info = viewModel.infoMessage {
@@ -124,7 +124,7 @@ public struct NativeAuthView: View {
 
     private func modeButton(_ title: String, mode: AuthFlowMode) -> some View {
         Button {
-            withAnimation(.spring(response: 0.3)) { viewModel.mode = mode }
+            withAnimation(SpendWiseAnimation.spring) { viewModel.mode = mode }
         } label: {
             Text(title)
                 .font(SpendWiseFont.callout)

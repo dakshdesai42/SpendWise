@@ -91,49 +91,13 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
             let docRef = expensesRef.document(docId)
 
             _ = try await db.runTransaction { tx, errorPointer in
+                let existing: DocumentSnapshot
                 do {
-                    let existing = try tx.getDocument(docRef)
-                    if existing.exists { return nil }
-
-                    var docData: [String: Any] = [
-                        "amount": FirestoreHelpers.toFirestoreNumber(bill.amount),
-                        "category": bill.category,
-                        "note": bill.note,
-                        "date": Timestamp(date: bill.dueDate),
-                        "month": month,
-                        "type": "expense",
-                        "currency": bill.currency,
-                        "isRecurring": true,
-                        "recurringId": bill.recurringRuleId,
-                        "recurringOccurrenceKey": occurrenceKey,
-                        "createdAt": FieldValue.serverTimestamp(),
-                    ]
-                    if let catId = bill.categoryId {
-                        docData["categoryId"] = catId
-                    }
-                    tx.setData(docData, forDocument: docRef)
-
-                    return nil
+                    existing = try tx.getDocument(docRef)
                 } catch {
                     errorPointer?.pointee = error as NSError
                     return nil
                 }
-            }
-        }
-    }
-
-    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
-        let calendar = Calendar.current
-        let month = MonthKeyFormatter.monthKey(for: bill.dueDate, calendar: calendar)
-        let dayKey = DayKeyFormatter.dayKey(for: bill.dueDate, calendar: calendar)
-        let occurrenceKey = "\(bill.recurringRuleId):\(dayKey)"
-        let expensesRef = db.collection("users").document(userId).collection("expenses")
-        let docId = "rec_\(bill.recurringRuleId)_\(dayKey)"
-        let docRef = expensesRef.document(docId)
-
-        _ = try await db.runTransaction { tx, errorPointer in
-            do {
-                let existing = try tx.getDocument(docRef)
                 if existing.exists { return nil }
 
                 var docData: [String: Any] = [
@@ -155,10 +119,49 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                 tx.setData(docData, forDocument: docRef)
 
                 return nil
+            }
+        }
+    }
+
+    func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal? = nil) async throws {
+        let calendar = Calendar.current
+        let month = MonthKeyFormatter.monthKey(for: bill.dueDate, calendar: calendar)
+        let dayKey = DayKeyFormatter.dayKey(for: bill.dueDate, calendar: calendar)
+        let occurrenceKey = "\(bill.recurringRuleId):\(dayKey)"
+        let expensesRef = db.collection("users").document(userId).collection("expenses")
+        let docId = "rec_\(bill.recurringRuleId)_\(dayKey)"
+        let docRef = expensesRef.document(docId)
+        let paidAmount = customAmount ?? bill.amount
+
+        _ = try await db.runTransaction { tx, errorPointer in
+            let existing: DocumentSnapshot
+            do {
+                existing = try tx.getDocument(docRef)
             } catch {
                 errorPointer?.pointee = error as NSError
                 return nil
             }
+            if existing.exists { return nil }
+
+            var docData: [String: Any] = [
+                "amount": FirestoreHelpers.toFirestoreNumber(paidAmount),
+                "category": bill.category,
+                "note": bill.note,
+                "date": Timestamp(date: bill.dueDate),
+                "month": month,
+                "type": "expense",
+                "currency": bill.currency,
+                "isRecurring": true,
+                "recurringId": bill.recurringRuleId,
+                "recurringOccurrenceKey": occurrenceKey,
+                "createdAt": FieldValue.serverTimestamp(),
+            ]
+            if let catId = bill.categoryId {
+                docData["categoryId"] = catId
+            }
+            tx.setData(docData, forDocument: docRef)
+
+            return nil
         }
 
         let skipDocId = "\(bill.recurringRuleId)_\(dayKey)"

@@ -161,19 +161,25 @@ public final class CategoryViewModel {
         let moved = subset.remove(at: fromIndex)
         subset.insert(moved, at: toIndex)
 
+        // Snapshot previous state so we can roll back on failure.
+        let previousCategories = categories
+
+        // Optimistically update local state.
         for (i, cat) in subset.enumerated() {
             if let idx = categories.firstIndex(where: { $0.id == cat.id }) {
                 categories[idx].sortOrder = i
             }
         }
 
-        // Persist each changed sort order
+        // Persist each changed sort order.
         for (i, cat) in subset.enumerated() {
             var updated = cat
             updated.sortOrder = i
             do {
                 try await categoryService.updateCategory(updated)
             } catch {
+                // Roll back to previous state on failure.
+                categories = previousCategories
                 errorMessage = "Failed to save category order. Please try again."
                 return
             }

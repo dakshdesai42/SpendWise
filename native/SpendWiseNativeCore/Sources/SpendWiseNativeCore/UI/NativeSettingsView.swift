@@ -26,6 +26,7 @@ public struct NativeSettingsView: View {
     private let onPhotoSelected: ((Data) async throws -> String)?
     private let onPhotoPreviewChange: ((Data?) -> Void)?
     private let onManageCategories: (() -> Void)?
+    private let onShowHeatmap: (() -> Void)?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isUploadingPhoto = false
     @State private var showCurrencyPicker = false
@@ -55,7 +56,8 @@ public struct NativeSettingsView: View {
         onCurrencyChange: @escaping (String) -> Void = { _ in },
         onPhotoSelected: ((Data) async throws -> String)? = nil,
         onPhotoPreviewChange: ((Data?) -> Void)? = nil,
-        onManageCategories: (() -> Void)? = nil
+        onManageCategories: (() -> Void)? = nil,
+        onShowHeatmap: (() -> Void)? = nil
     ) {
         self.budgetAlerts = budgetAlerts
         self.billReminders = billReminders
@@ -76,6 +78,7 @@ public struct NativeSettingsView: View {
         self.onPhotoSelected = onPhotoSelected
         self.onPhotoPreviewChange = onPhotoPreviewChange
         self.onManageCategories = onManageCategories
+        self.onShowHeatmap = onShowHeatmap
     }
 
     public var body: some View {
@@ -109,8 +112,14 @@ public struct NativeSettingsView: View {
                 sectionLabel("Preferences")
             }
 
-            // MARK: Budget Alerts
+            // MARK: Notifications
+            // Budget alerts + bill reminders were previously two separate top-level
+            // Settings sections. They share the "nudge me about my money" mental
+            // model, so they live under one Notifications header now, with a thin
+            // in-section subhead separating the budget vs bills groups.
             Section {
+                subgroupHeader("Budget alerts")
+
                 alertToggle(
                     title: "Enable notifications",
                     subtitle: "Get helpful nudges when you're close to the limit.",
@@ -147,12 +156,9 @@ public struct NativeSettingsView: View {
                     label: budgetAlerts.authorizationStatus.label,
                     message: budgetAlerts.statusMessage
                 )
-            } header: {
-                sectionLabel("Budget Alerts")
-            }
 
-            // MARK: Bill Reminders
-            Section {
+                subgroupHeader("Bill reminders")
+
                 alertToggle(
                     title: "Enable bill reminders",
                     subtitle: "Get notified when bills are coming due.",
@@ -192,7 +198,7 @@ public struct NativeSettingsView: View {
                     message: billReminders.statusMessage
                 )
             } header: {
-                sectionLabel("Bill Reminders")
+                sectionLabel("Notifications")
             }
 
             // MARK: Security
@@ -278,8 +284,14 @@ public struct NativeSettingsView: View {
                 }
             }
 
-            // MARK: Advanced
+            // MARK: Data & Tools
+            // Heatmap used to live under "Preferences" — but it's a report, not a
+            // setting, so it sits here with Refresh Data as the "tools & data
+            // controls" group.
             Section {
+                if onShowHeatmap != nil {
+                    heatmapRow
+                }
                 Button(action: onRefresh) {
                     settingsRow(
                         icon: "arrow.clockwise",
@@ -288,6 +300,26 @@ public struct NativeSettingsView: View {
                         subtitle: "Sync latest data from the server",
                         showChevron: false
                     )
+                }
+                .buttonStyle(.plain)
+            } header: {
+                sectionLabel("Data & Tools")
+            }
+
+            // MARK: Account Actions
+            // Sign Out and Delete Account are both destructive account-scoped
+            // operations. Keeping them side-by-side (with Delete clearly
+            // distinguished by tint) signals the destructive zone more
+            // honestly than burying Delete under "Advanced".
+            Section {
+                Button(action: onSignOut) {
+                    HStack {
+                        Spacer()
+                        Text("Sign Out")
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.accentOrange)
+                        Spacer()
+                    }
                 }
                 .buttonStyle(.plain)
 
@@ -305,21 +337,7 @@ public struct NativeSettingsView: View {
                     .buttonStyle(.plain)
                 }
             } header: {
-                sectionLabel("Advanced")
-            }
-
-            // MARK: Sign Out
-            Section {
-                Button(action: onSignOut) {
-                    HStack {
-                        Spacer()
-                        Text("Sign Out")
-                            .font(SpendWiseFont.callout)
-                            .foregroundStyle(SpendWiseColors.accentOrange)
-                        Spacer()
-                    }
-                }
-                .buttonStyle(.plain)
+                sectionLabel("Account Actions")
             }
 
             // MARK: Footer
@@ -450,6 +468,19 @@ public struct NativeSettingsView: View {
                 iconColor: SpendWiseColors.accentCyan,
                 title: "Categories",
                 subtitle: "Add, edit, or archive categories",
+                showChevron: true
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var heatmapRow: some View {
+        Button { onShowHeatmap?() } label: {
+            settingsRow(
+                icon: "calendar.day.timeline.leading",
+                iconColor: SpendWiseColors.accentOrange,
+                title: "Spending Heatmap",
+                subtitle: "Visualize daily spending intensity",
                 showChevron: true
             )
         }
@@ -697,6 +728,17 @@ public struct NativeSettingsView: View {
             .font(SpendWiseFont.label)
             .foregroundStyle(SpendWiseColors.textSecondary)
             .tracking(1)
+    }
+
+    /// Thin in-section header, used inside the merged Notifications section to
+    /// distinguish the "Budget alerts" vs "Bill reminders" subgroups without
+    /// having to split them into separate top-level Sections again.
+    private func subgroupHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(SpendWiseFont.label)
+            .foregroundStyle(SpendWiseColors.textTertiary)
+            .tracking(0.8)
+            .padding(.top, 4)
     }
 
     private func alertToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {

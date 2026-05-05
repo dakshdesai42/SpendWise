@@ -39,11 +39,11 @@ enum FirestoreHelpers {
         NSDecimalNumber(decimal: roundToTwo(decimal)).doubleValue
     }
 
-    /// Rounds a Decimal to 2 decimal places using banker's rounding.
+    /// Rounds a Decimal to 2 decimal places using standard (half-up) rounding.
     private static func roundToTwo(_ value: Decimal) -> Decimal {
         var result = Decimal()
         var mutable = value
-        NSDecimalRound(&result, &mutable, 2, .bankers)
+        NSDecimalRound(&result, &mutable, 2, .plain)
         return result
     }
 

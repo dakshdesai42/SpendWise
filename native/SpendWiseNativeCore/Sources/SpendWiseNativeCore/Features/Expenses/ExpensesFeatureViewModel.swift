@@ -10,31 +10,40 @@ public final class ExpensesFeatureViewModel {
     public private(set) var summary: MonthlySummary = .empty
     public private(set) var upcomingBills: [UpcomingBill] = []
 
+    private var isBatchingFilterUpdates = false
+
     public var filter: ExpensesFilter = .all {
-        didSet { applyFilter() }
+        didSet { if !isBatchingFilterUpdates { applyFilter() } }
     }
     public var searchQuery: String = "" {
-        didSet { applyFilter() }
+        didSet { if !isBatchingFilterUpdates { applyFilter() } }
     }
     public var minimumAmountText: String = "" {
-        didSet { applyFilter() }
+        didSet { if !isBatchingFilterUpdates { applyFilter() } }
     }
     public var maximumAmountText: String = "" {
-        didSet { applyFilter() }
+        didSet { if !isBatchingFilterUpdates { applyFilter() } }
     }
     public private(set) var filteredExpenses: [Expense] = []
 
     // MARK: - Layered Filters (used by progressive UI)
 
     public var typeFilter: ExpensesTypeFilter = .all {
-        didSet { syncLegacyFilter(); applyFilter() }
+        didSet {
+            isBatchingFilterUpdates = true
+            syncLegacyFilter()
+            isBatchingFilterUpdates = false
+            applyFilter()
+        }
     }
 
     public var advancedFilter: AdvancedExpensesFilter = .empty {
         didSet {
+            isBatchingFilterUpdates = true
             minimumAmountText = advancedFilter.minimumAmountText
             maximumAmountText = advancedFilter.maximumAmountText
             syncLegacyFilter()
+            isBatchingFilterUpdates = false
             applyFilter()
         }
     }
@@ -127,29 +136,19 @@ public final class ExpensesFeatureViewModel {
         let didChangeMonth = previousSuccessfulMonth != nil && previousSuccessfulMonth != month
 
         isLoading = true
-        defer {
-            if requestID == loadRequestID {
-                isLoading = false
-            }
-        }
         errorMessage = nil
         syncMessage = nil
 
         let flushedOfflineChanges = await flushPendingMutations(userId: userId)
         let initialPendingCount = await offlineQueue.pendingCount(userId: userId)
-        guard requestID == loadRequestID else { return }
+        guard requestID == loadRequestID else { isLoading = false; return }
         pendingOfflineMutations = initialPendingCount
         if flushedOfflineChanges > 0 {
             syncMessage = "Synced \(flushedOfflineChanges) offline \(flushedOfflineChanges == 1 ? "change" : "changes")."
         }
 
         do {
-            var didHaveRecurringSyncFailure = false
-            do {
-                try await recurringService.autoPost(userId: userId, month: month)
-            } catch {
-                didHaveRecurringSyncFailure = true
-            }
+            scheduleRecurringAutoPost(userId: userId, month: month)
 
             async let loadedExpenses = expensesService.expenses(userId: userId, month: month)
             async let loadedRules = recurringService.recurringRules(userId: userId)
@@ -162,7 +161,7 @@ public final class ExpensesFeatureViewModel {
             let nextExpenses = try await loadedExpenses
             let nextRules = try await loadedRules
             let nextSkippedKeys = try await skippedKeys
-            guard requestID == loadRequestID else { return }
+            guard requestID == loadRequestID else { isLoading = false; return }
 
             let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
             let mergedExpenses = applyOfflineMutations(
@@ -183,15 +182,15 @@ public final class ExpensesFeatureViewModel {
             applyFilter()
             lastSuccessfulMonth = month
             let refreshedPendingCount = await offlineQueue.pendingCount(userId: userId)
-            guard requestID == loadRequestID else { return }
+            guard requestID == loadRequestID else { isLoading = false; return }
             pendingOfflineMutations = refreshedPendingCount
+            isLoading = false
             if pendingOfflineMutations > 0 {
                 syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
-            } else if didHaveRecurringSyncFailure {
-                syncMessage = "Some recurring activity couldn't sync yet. Pull to retry."
             }
         } catch {
-            guard requestID == loadRequestID else { return }
+            guard requestID == loadRequestID else { isLoading = false; return }
+            isLoading = false
             if isLikelyOfflineError(error) {
                 let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
                 if !pendingMutations.isEmpty {
@@ -219,6 +218,17 @@ public final class ExpensesFeatureViewModel {
                     clearMonthScopedState()
                 }
                 errorMessage = Self.userFacingMessage(from: error)
+            }
+        }
+    }
+
+    private func scheduleRecurringAutoPost(userId: String, month: String) {
+        let service = recurringService
+        Task(priority: .utility) {
+            do {
+                try await service.autoPost(userId: userId, month: month)
+            } catch {
+                // Non-critical sync should not block opening the activity feed.
             }
         }
     }
@@ -463,10 +473,21 @@ public final class ExpensesFeatureViewModel {
             return
         }
 
-        if let index = expenses.firstIndex(where: { $0.id == normalized.id }) {
-            expenses[index] = normalized
+        // Maintain date-descending order incrementally: O(log n) position find + single insert/move
+        // instead of a full O(n log n) re-sort on every mutation. Invariant: `expenses` is always
+        // sorted descending after this method returns, so `recalculateDerivedState` can skip resort.
+        if let existingIndex = expenses.firstIndex(where: { $0.id == normalized.id }) {
+            let existing = expenses[existingIndex]
+            if existing.date == normalized.date {
+                // Order unchanged; in-place replace.
+                expenses[existingIndex] = normalized
+            } else {
+                // Date changed; remove and reinsert at the correct position.
+                expenses.remove(at: existingIndex)
+                insertSorted(normalized)
+            }
         } else {
-            expenses.append(normalized)
+            insertSorted(normalized)
         }
         recalculateDerivedState()
     }
@@ -478,8 +499,33 @@ public final class ExpensesFeatureViewModel {
         }
     }
 
+    /// Binary-search insert that preserves date-descending order (tie-break by `id` descending
+    /// to match `sortByDateDescending`).
+    private func insertSorted(_ expense: Expense) {
+        var lo = 0
+        var hi = expenses.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let pivot = expenses[mid]
+            // Descending: new element goes before pivot if its key is "greater".
+            let newIsGreater: Bool
+            if expense.date == pivot.date {
+                newIsGreater = expense.id > pivot.id
+            } else {
+                newIsGreater = expense.date > pivot.date
+            }
+            if newIsGreater {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        expenses.insert(expense, at: lo)
+    }
+
     private func recalculateDerivedState() {
-        expenses = sortByDateDescending(expenses)
+        // `expenses` is kept sorted incrementally by `mergeOrAppend` / `insertSorted`, so we
+        // avoid the O(n log n) full sort on every mutation.
         summary = ExpenseSummaryCalculator.summarize(expenses)
         applyFilter()
     }
@@ -525,6 +571,7 @@ public final class ExpensesFeatureViewModel {
             month: expense.month ?? MonthKeyFormatter.monthKey(for: normalizedDate, calendar: calendar),
             type: expense.type,
             isRecurring: expense.isRecurring,
+            isAvoidable: expense.isAvoidable,
             recurringId: expense.recurringId,
             recurringOccurrenceKey: expense.recurringOccurrenceKey
         )
@@ -554,6 +601,17 @@ public final class ExpensesFeatureViewModel {
     }
 
     private static func userFacingMessage(from error: Error) -> String {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost:
+                return Strings.Sync.offlineNotice
+            case NSURLErrorTimedOut:
+                return "Request timed out. Please try again."
+            default:
+                return "Network error. Check your connection and try again."
+            }
+        }
         if let localized = error as? LocalizedError,
            let description = localized.errorDescription,
            !description.isEmpty {
@@ -563,7 +621,7 @@ public final class ExpensesFeatureViewModel {
         if !fallback.isEmpty {
             return fallback
         }
-        return "Operation failed."
+        return "Something went wrong. Please try again."
     }
 
     private func matchesPrimaryFilter(_ expense: Expense) -> Bool {

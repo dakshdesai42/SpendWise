@@ -265,14 +265,14 @@ public final class RecurringCenterViewModel {
 
     // MARK: - Bill Actions
 
-    public func markBillPaid(bill: UpcomingBill) async {
+    public func markBillPaid(bill: UpcomingBill, customAmount: Decimal? = nil) async {
         guard !isMutating, !lastUserId.isEmpty else { return }
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
 
         do {
-            try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill)
+            try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill, customAmount: customAmount)
             AnalyticsTracker.shared.track(.billMarkedPaid(ruleId: bill.recurringRuleId))
             await reloadBills(userId: lastUserId)
             await onBillActionCompleted?()
@@ -354,7 +354,7 @@ public final class RecurringCenterViewModel {
     private func monthlyEquivalent(amount: Decimal, frequency: RecurringFrequency) -> Decimal {
         switch frequency {
         case .daily: return amount * 30
-        case .weekly: return amount * (Decimal(string: "4.33") ?? Decimal(sign: .plus, exponent: -2, significand: 433))
+        case .weekly: return amount * Decimal(string: "4.33")!
         case .monthly: return amount
         case .yearly: return amount / 12
         }

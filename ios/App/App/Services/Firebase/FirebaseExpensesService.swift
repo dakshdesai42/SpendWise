@@ -81,7 +81,11 @@ final class FirebaseExpensesService: ExpensesService {
         try await expensesRef(expense.userId)
             .document(expense.id)
             .setData(docData)
-        try await updateMonthlySummary(userId: expense.userId, month: month)
+        // The monthly summary is a denormalized aggregate used for dashboards; no caller
+        // reads it back on the critical path of this mutation, so rebuild it in the
+        // background to return latency to the user immediately. If it fails, the next
+        // mutation will heal it.
+        scheduleSummaryRebuild(userId: expense.userId, month: month)
     }
 
     func updateExpense(_ expense: Expense) async throws {
@@ -104,29 +108,53 @@ final class FirebaseExpensesService: ExpensesService {
         docData["merchant"] = (expense.merchant?.isEmpty == false ? expense.merchant : nil) ?? FieldValue.delete()
         docData["recurringId"] = expense.recurringId ?? FieldValue.delete()
         docData["recurringOccurrenceKey"] = expense.recurringOccurrenceKey ?? FieldValue.delete()
-
-        if let amountHome = expense.amountHome {
-            docData["amountHome"] = FirestoreHelpers.toFirestoreNumber(amountHome)
-        }
-        if let exchangeRate = expense.exchangeRate {
-            docData["exchangeRate"] = FirestoreHelpers.toFirestoreNumber(exchangeRate)
-        }
+        docData["amountHome"] = expense.amountHome.map { FirestoreHelpers.toFirestoreNumber($0) } ?? FieldValue.delete()
+        docData["exchangeRate"] = expense.exchangeRate.map { FirestoreHelpers.toFirestoreNumber($0) } ?? FieldValue.delete()
 
         try await expensesRef(expense.userId)
             .document(expense.id)
             .updateData(docData)
 
-        try await updateMonthlySummary(userId: expense.userId, month: month)
+        scheduleSummaryRebuild(userId: expense.userId, month: month)
     }
 
     func deleteExpense(userId: String, expenseId: String, month: String) async throws {
         try await expensesRef(userId).document(expenseId).delete()
-        try await updateMonthlySummary(userId: userId, month: month)
+        scheduleSummaryRebuild(userId: userId, month: month)
     }
+
+    /// Fire-and-forget rebuild of the monthly summary. Coalesces rapid-fire mutations on the
+    /// same (user, month) by cancelling any pending rebuild and scheduling a fresh one.
+    private func scheduleSummaryRebuild(userId: String, month: String) {
+        Self.summaryRebuildQueue.async {
+            let key = "\(userId)|\(month)"
+            Self.pendingSummaryTasks[key]?.cancel()
+            let task = Task.detached { [weak self] in
+                // Small coalescing delay so a burst of mutations collapses into one rebuild.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if Task.isCancelled { return }
+                do {
+                    try await self?.updateMonthlySummary(userId: userId, month: month)
+                } catch {
+                    // Summary is eventually-consistent; next mutation will retry.
+                }
+            }
+            Self.pendingSummaryTasks[key] = task
+        }
+    }
+
+    /// Serializes access to `pendingSummaryTasks` so cancellation is race-free.
+    private static let summaryRebuildQueue = DispatchQueue(label: "FirebaseExpensesService.summaryRebuild")
+    nonisolated(unsafe) private static var pendingSummaryTasks: [String: Task<Void, Never>] = [:]
 
     /// Updates the monthly summary. Pass `cachedExpenses` to skip refetching from Firestore.
     func updateMonthlySummary(userId: String, month: String, cachedExpenses: [Expense]? = nil) async throws {
-        let allExpenses = cachedExpenses ?? (try await expenses(userId: userId, month: month))
+        let allExpenses: [Expense]
+        if let cached = cachedExpenses {
+            allExpenses = cached
+        } else {
+            allExpenses = try await expenses(userId: userId, month: month)
+        }
         let spendingExpenses = allExpenses.filter { $0.type != .income }
         let incomeExpenses = allExpenses.filter { $0.type == .income }
 

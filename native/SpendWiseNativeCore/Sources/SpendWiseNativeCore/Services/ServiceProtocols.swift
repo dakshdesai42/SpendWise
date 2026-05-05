@@ -54,7 +54,7 @@ public protocol ExpensesService {
 public protocol RecurringService {
     func recurringRules(userId: String) async throws -> [RecurringRule]
     func autoPost(userId: String, month: String) async throws
-    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws
+    func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal?) async throws
     func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws
     func deleteRecurringRule(userId: String, ruleId: String) async throws
     func createRecurringRule(userId: String, rule: RecurringRule) async throws

@@ -33,11 +33,45 @@ public struct NativeExpensesView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            mainContent
-            fabButton
+        // Wrapping in a NavigationStack so `.searchable()` renders the system
+        // search field in the nav-bar area (sticky, keyboard-integrated) instead
+        // of the old inline TextField that pushed content below the fold.
+        NavigationStack {
+            ZStack(alignment: .bottomTrailing) {
+                mainContent
+                fabButton
+            }
+            .background(SpendWiseColors.background.ignoresSafeArea())
+            .navigationTitle("Activity")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            #endif
+            #if os(iOS)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search merchants, notes, or dates"
+            )
+            #else
+            .searchable(
+                text: $searchText,
+                placement: .automatic,
+                prompt: "Search merchants, notes, or dates"
+            )
+            #endif
+            .onChange(of: searchText) { _, newValue in
+                searchDebounceTask?.cancel()
+                searchDebounceTask = Task {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled else { return }
+                    viewModel.searchQuery = newValue
+                }
+            }
+            .onAppear { searchText = viewModel.searchQuery }
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .tint(SpendWiseColors.accentBlue)
         .sheet(isPresented: $showFilterSheet) {
             advancedFilterSheet
                 .presentationDetents([.medium])
@@ -81,8 +115,9 @@ public struct NativeExpensesView: View {
             // Row 5 (conditional): Compact summary
             Section {
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                    // `searchField` removed — the system `.searchable()` modifier
+                    // on the NavigationStack now owns this.
                     monthSelector
-                    searchField
                     typeAndFiltersRow
                     activeFilterChips
                     compactSummary
@@ -159,7 +194,7 @@ public struct NativeExpensesView: View {
                 .font(SpendWiseFont.title2)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
-                .animation(.spring(response: 0.3), value: viewModel.month)
+                .animation(SpendWiseAnimation.spring, value: viewModel.month)
                 .accessibilityLabel("Currently viewing \(formattedMonth)")
 
             Spacer()
@@ -200,57 +235,8 @@ public struct NativeExpensesView: View {
         }
     }
 
-    // MARK: - Search Field
-
-    private var searchField: some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SpendWiseColors.textTertiary)
-
-            TextField(
-                "Search merchants, notes, or dates",
-                text: $searchText
-            )
-            .font(SpendWiseFont.callout)
-            .foregroundStyle(SpendWiseColors.textPrimary)
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            #endif
-            .tint(SpendWiseColors.accentBlue)
-            .onChange(of: searchText) { _, newValue in
-                searchDebounceTask?.cancel()
-                searchDebounceTask = Task {
-                    try? await Task.sleep(nanoseconds: 250_000_000) // 250ms
-                    guard !Task.isCancelled else { return }
-                    viewModel.searchQuery = newValue
-                }
-            }
-            .onAppear { searchText = viewModel.searchQuery }
-
-            if !searchText.isEmpty {
-                Button {
-                    HapticFeedback.selection()
-                    searchText = ""
-                    viewModel.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, SpendWiseSpacing.md)
-        .padding(.vertical, 12)
-        .background(SpendWiseColors.surface)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 1)
-        )
-    }
+    // Inline search field removed — replaced by the system `.searchable()`
+    // modifier attached to the NavigationStack in `body`.
 
     // MARK: - Type Switch + Filters Button
 
@@ -399,110 +385,50 @@ public struct NativeExpensesView: View {
         .overlay(Capsule().strokeBorder(SpendWiseColors.accentBlue.opacity(0.2), lineWidth: 0.5))
     }
 
-    // MARK: - Compact Summary
+    // MARK: - Summary Hero
+    //
+    // A single SummaryBand shared with Dashboard / Bills / Heatmap so every
+    // screen establishes its hero the same way. Primary metric switches
+    // between spending and income based on the type filter; secondary slots
+    // show count + the opposite side (income-when-viewing-expenses, etc.).
 
-    @ViewBuilder
     private var compactSummary: some View {
         let stats = filteredSummary
+        let isIncomeFilter = viewModel.typeFilter == .income
         let hasFilters = viewModel.hasActiveFilters
 
-        if hasFilters {
-            // Show full summary when filters are active
-            fullSummaryCard(stats)
-        } else {
-            // One-line summary for default browsing
-            onLineSummary(stats)
+        let primaryAmount = isIncomeFilter ? stats.income : stats.total
+        let primaryCount = isIncomeFilter ? stats.incomeCount : stats.count
+        let primaryLabel: String = {
+            if hasFilters { return isIncomeFilter ? "Filtered income" : "Filtered spend" }
+            return isIncomeFilter ? "Income this view" : "Spent this view"
+        }()
+
+        let countLabel = isIncomeFilter
+            ? (primaryCount == 1 ? "entry" : "entries")
+            : (primaryCount == 1 ? "expense" : "expenses")
+
+        var secondary: [SummaryBand.Metric] = [
+            .init(label: countLabel.capitalized, value: "\(primaryCount)")
+        ]
+        if !isIncomeFilter && stats.income > .zero {
+            secondary.append(.init(
+                label: "Income",
+                value: "+\(CurrencyFormatter.format(stats.income, currencyCode: currencyCode))",
+                tint: SpendWiseColors.accentGreen
+            ))
         }
-    }
 
-    private func onLineSummary(_ stats: FilteredStats) -> some View {
-        HStack(spacing: SpendWiseSpacing.md) {
-            HStack(spacing: 4) {
-                Text("\(stats.count) expense\(stats.count == 1 ? "" : "s")")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                Text(CurrencyFormatter.format(stats.total, currencyCode: currencyCode))
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .contentTransition(.numericText())
-            }
-            if stats.income > .zero {
-                Spacer()
-                HStack(spacing: 4) {
-                    Text("\(stats.incomeCount) income")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    Text("+\(CurrencyFormatter.format(stats.income, currencyCode: currencyCode))")
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.accentGreen)
-                        .contentTransition(.numericText())
-                }
-            } else {
-                Spacer()
-            }
-        }
-        .padding(.horizontal, SpendWiseSpacing.md)
-        .padding(.vertical, SpendWiseSpacing.sm)
-        .background(SpendWiseColors.surface)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: viewModel.typeFilter)
-    }
-
-    private func fullSummaryCard(_ stats: FilteredStats) -> some View {
-        let isIncomeFilter = viewModel.typeFilter == .income
-        let displayAmount = isIncomeFilter ? stats.income : stats.total
-        let displayCount = isIncomeFilter ? stats.incomeCount : stats.count
-        let countLabel = isIncomeFilter ? (displayCount == 1 ? "entry" : "entries") : (displayCount == 1 ? "expense" : "expenses")
-
-        return GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-            VStack(spacing: SpendWiseSpacing.md) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(viewModel.hasActiveFilters
-                            ? "\(viewModel.filteredExpenses.count) of \(viewModel.expenses.count) \(countLabel)"
-                            : "\(viewModel.filteredExpenses.count) \(countLabel)")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                            .tracking(1)
-                        Text(CurrencyFormatter.format(displayAmount, currencyCode: currencyCode))
-                            .font(SpendWiseFont.largeTitle(34))
-                            .foregroundStyle(isIncomeFilter ? SpendWiseColors.accentGreen : SpendWiseColors.textPrimary)
-                            .contentTransition(.numericText())
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text("\(displayCount)")
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .foregroundStyle(isIncomeFilter ? SpendWiseColors.accentGreen : SpendWiseColors.accentBlue)
-                            .contentTransition(.numericText())
-                        Text(countLabel)
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                    }
-                }
-
-                if !isIncomeFilter && stats.income > .zero {
-                    HStack(spacing: SpendWiseSpacing.sm) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(SpendWiseColors.accentGreen)
-                        Text("Income")
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                        Spacer()
-                        Text("+\(CurrencyFormatter.format(stats.income, currencyCode: currencyCode))")
-                            .font(SpendWiseFont.callout)
-                            .foregroundStyle(SpendWiseColors.accentGreen)
-                            .contentTransition(.numericText())
-                    }
-                    .padding(.horizontal, SpendWiseSpacing.md)
-                    .padding(.vertical, SpendWiseSpacing.sm)
-                    .background(SpendWiseColors.accentGreen.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                }
-            }
-        }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: viewModel.typeFilter)
+        return SummaryBand(
+            primary: .init(
+                label: primaryLabel,
+                value: CurrencyFormatter.format(primaryAmount, currencyCode: currencyCode),
+                tint: isIncomeFilter ? SpendWiseColors.accentGreen : SpendWiseColors.textPrimary
+            ),
+            secondary: secondary,
+            accentTint: isIncomeFilter ? SpendWiseColors.accentGreen : SpendWiseColors.accentBlue
+        )
+        .animation(SpendWiseAnimation.spring, value: viewModel.typeFilter)
     }
 
     private struct FilteredStats {
@@ -730,8 +656,32 @@ public struct NativeExpensesView: View {
     // MARK: - Loading State
 
     private var loadingState: some View {
-        VStack(spacing: SpendWiseSpacing.xl) {
-            ForEach(0..<4, id: \.self) { _ in
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+            // Summary card skeleton
+            SkeletonView.Card(height: 56, cornerRadius: SpendWiseRadius.md)
+
+            // Date group header skeleton
+            HStack {
+                SkeletonView.Bar(width: 80, height: 12)
+                Spacer()
+                SkeletonView.Bar(width: 50, height: 12)
+            }
+            .padding(.top, SpendWiseSpacing.sm)
+
+            // Expense rows skeleton (mimics grouped-by-day layout)
+            ForEach(0..<3, id: \.self) { _ in
+                SkeletonView.ExpenseRow()
+            }
+
+            // Second date group
+            HStack {
+                SkeletonView.Bar(width: 90, height: 12)
+                Spacer()
+                SkeletonView.Bar(width: 50, height: 12)
+            }
+            .padding(.top, SpendWiseSpacing.sm)
+
+            ForEach(3..<5, id: \.self) { _ in
                 SkeletonView.ExpenseRow()
             }
         }
@@ -874,12 +824,12 @@ public struct NativeExpensesView: View {
         let dayTotal = groupDayTotal(for: title)
         return HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(SpendWiseFont.caption)
                 .foregroundStyle(SpendWiseColors.textSecondary)
             Spacer()
             if let total = dayTotal {
                 Text(CurrencyFormatter.format(total, currencyCode: currencyCode))
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
         }
@@ -918,7 +868,7 @@ public struct NativeExpensesView: View {
             VStack(alignment: .leading, spacing: 3) {
                 // Merchant name — primary emphasis
                 Text(expense.cleanedMerchantName)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(SpendWiseFont.callout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .lineLimit(1)
 
@@ -1033,18 +983,10 @@ public struct NativeExpensesView: View {
     // MARK: - FAB
 
     private var fabButton: some View {
-        Button {
+        IconButton("plus", size: .large, tint: .accent) {
             HapticFeedback.medium()
             onAddExpense?()
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue), in: .circle)
         }
-        .contentShape(Circle())
-        .buttonStyle(.plain)
         .accessibilityLabel("Add expense")
         .padding(.trailing, SpendWiseSpacing.xl)
         .padding(.bottom, SpendWiseSpacing.xxl)

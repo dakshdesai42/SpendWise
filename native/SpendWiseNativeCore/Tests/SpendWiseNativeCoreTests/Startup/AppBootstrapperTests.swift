@@ -31,7 +31,7 @@ struct AppBootstrapperTests {
     }
 
     @Test
-    func authenticatedUserTransitionsToReadyWithSnapshot() async {
+    func authenticatedUserTransitionsToReadyWithSessionSnapshot() async {
         let state = AppStateStore()
         let profile = UserProfile(
             id: "u1",
@@ -40,52 +40,40 @@ struct AppBootstrapperTests {
             currency: "USD"
         )
 
-        let sampleExpense = Expense(
-            id: "e1",
-            userId: "u1",
-            note: "Coffee",
-            category: "food",
-            amount: Decimal(string: "5.50")!,
-            currency: "USD",
-            date: Date(),
-            type: .expense
-        )
-
-        let recurringRule = RecurringRule(
-            id: "r1",
-            userId: "u1",
-            note: "Rent",
-            amount: Decimal(string: "950")!,
-            category: "rent",
-            currency: "USD",
-            frequency: .monthly,
-            startDate: Date()
-        )
-
         let bootstrapper = AppBootstrapper(
             stateStore: state,
             authService: AuthServiceStub(
                 currentUserIdHandler: { "u1" },
                 loadProfileHandler: { _ in profile }
             ),
-            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [sampleExpense] }),
-            recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [recurringRule] }),
-            budgetService: BudgetServiceStub(budgetHandler: { _, _ in Decimal(string: "1200")! }),
-            goalsService: GoalsServiceStub(goalsHandler: { _ in 3 })
+            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in
+                Issue.record("Startup should not block on expenses")
+                return []
+            }),
+            recurringService: RecurringServiceStub(recurringRulesHandler: { _ in
+                Issue.record("Startup should not block on recurring rules")
+                return []
+            }),
+            budgetService: BudgetServiceStub(budgetHandler: { _, _ in
+                Issue.record("Startup should not block on budget")
+                return nil
+            }),
+            goalsService: GoalsServiceStub(goalsHandler: { _ in
+                Issue.record("Startup should not block on goals")
+                return 0
+            })
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
 
         #expect(state.phase == .ready)
         #expect(bootstrapper.snapshot?.userId == "u1")
-        #expect(bootstrapper.snapshot?.expensesCount == 1)
-        #expect(bootstrapper.snapshot?.recurringCount == 1)
-        #expect(bootstrapper.snapshot?.activeGoalsCount == 3)
-        #expect(bootstrapper.snapshot?.monthlyBudget == Decimal(string: "1200")!)
+        #expect(bootstrapper.snapshot?.profile == profile)
+        #expect(bootstrapper.snapshot?.month == "2026-03")
     }
 
     @Test
-    func serviceFailureTransitionsToErrorPhase() async {
+    func profileFailureTransitionsToErrorPhase() async {
         let state = AppStateStore()
 
         let bootstrapper = AppBootstrapper(
@@ -93,12 +81,10 @@ struct AppBootstrapperTests {
             authService: AuthServiceStub(
                 currentUserIdHandler: { "u1" },
                 loadProfileHandler: { _ in
-                    UserProfile(id: "u1", displayName: "Daksh", email: "daksh@example.com", currency: "USD")
+                    throw StubError.forced
                 }
             ),
-            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in
-                throw StubError.forced
-            }),
+            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 })
@@ -116,7 +102,7 @@ struct AppBootstrapperTests {
     }
 
     @Test
-    func nonCoreStartupFailuresStillReachReady() async {
+    func nonCoreStartupServicesAreDeferred() async {
         let state = AppStateStore()
         let profile = UserProfile(
             id: "u1",
@@ -134,17 +120,20 @@ struct AppBootstrapperTests {
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
             recurringService: RecurringServiceStub(
                 recurringRulesHandler: { _ in
-                    throw StubError.forced
+                    Issue.record("Startup should defer recurring rules")
+                    return []
                 },
                 autoPostHandler: { _, _ in
-                    throw StubError.forced
+                    Issue.record("Startup should defer recurring auto-post")
                 }
             ),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in
-                throw StubError.forced
+                Issue.record("Startup should defer budget")
+                return nil
             }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in
-                throw StubError.forced
+                Issue.record("Startup should defer goals")
+                return 0
             })
         )
 

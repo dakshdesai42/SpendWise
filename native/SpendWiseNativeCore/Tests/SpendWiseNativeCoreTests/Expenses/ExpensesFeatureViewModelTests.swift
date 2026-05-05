@@ -636,7 +636,7 @@ private struct InMemoryRecurringService: RecurringService, RecurringSkipService 
         _ = month
     }
 
-    func markOccurrencePaid(userId: String, bill: UpcomingBill) async throws {
+    func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal? = nil) async throws {
         _ = userId
         _ = bill
     }

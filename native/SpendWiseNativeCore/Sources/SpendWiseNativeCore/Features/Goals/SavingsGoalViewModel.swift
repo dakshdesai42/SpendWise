@@ -100,6 +100,9 @@ public final class SavingsGoalViewModel {
             AnalyticsTracker.shared.track(.goalContribution(goalId: goalId, amount: amount))
             if let index = goals.firstIndex(where: { $0.id == goalId }) {
                 goals[index].currentSaved += amount
+            } else {
+                // Goal not in local array — reload to stay in sync.
+                await load(userId: userId)
             }
             return true
         } catch {

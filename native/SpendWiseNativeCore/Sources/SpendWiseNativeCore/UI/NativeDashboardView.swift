@@ -23,10 +23,13 @@ public struct NativeDashboardView: View {
     private let onGoalsTap: (() -> Void)?
     private let onBillsTap: (() -> Void)?
 
-    @State private var showAddMenu = false
     @State private var showAllCategories = false
     @State private var displayMonth: String
     @State private var monthLoadTask: Task<Void, Never>?
+    // Progressive-disclosure: heavy / lower-priority sections default to collapsed
+    // so the scroll doesn't fatigue users who only want the top-line summary.
+    @AppStorage("dashboard.showMerchantIntelligence") private var showMerchantIntelligence: Bool = false
+    @AppStorage("dashboard.showAvoidableSpend") private var showAvoidableSpend: Bool = false
 
     private let profileAvatarSize: CGFloat = 48
 
@@ -122,6 +125,18 @@ public struct NativeDashboardView: View {
         .sheet(isPresented: $showAllCategories) {
             allCategoriesSheet
         }
+        .onAppear {
+            // Sync initial gate state so the ViewModel skips expensive insight
+            // calculations for sections the user has collapsed.
+            viewModel.shouldComputeMerchantInsights = showMerchantIntelligence
+            viewModel.shouldComputeAvoidableSpend = showAvoidableSpend
+        }
+        .onChange(of: showMerchantIntelligence) { _, newValue in
+            viewModel.shouldComputeMerchantInsights = newValue
+        }
+        .onChange(of: showAvoidableSpend) { _, newValue in
+            viewModel.shouldComputeAvoidableSpend = newValue
+        }
     }
 
     private var hasDashboardContent: Bool {
@@ -137,11 +152,21 @@ public struct NativeDashboardView: View {
     }
 
     private var dashboardLoadingState: some View {
-        VStack(spacing: SpendWiseSpacing.md) {
-            SkeletonView.Card(height: 140, cornerRadius: SpendWiseRadius.xl)
-            SkeletonView.Card(height: 96)
-            SkeletonView.Card(height: 96)
+        // The full skeleton scaffold that used to live here made "preparing your
+        // dashboard" feel slow — a wall of placeholders tricks the eye into
+        // thinking the app is still working long after the hero has resolved.
+        // A tiny centered indicator keeps the screen honest: it shows something
+        // is happening without painting a fake page.
+        VStack(spacing: SpendWiseSpacing.sm) {
+            ProgressView()
+                .controlSize(.regular)
+                .tint(SpendWiseColors.accentBlue)
+            Text("Loading…")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.xxxl)
     }
 
     private var dashboardLoadingBanner: some View {
@@ -245,9 +270,11 @@ public struct NativeDashboardView: View {
                     .tracking(1)
 
                 Text(CurrencyFormatter.format(viewModel.totalSpent, currencyCode: profile?.currency ?? "USD"))
-                    .font(.system(size: 56, weight: .bold, design: .rounded))
+                    .font(SpendWiseFont.heroAmount)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .contentTransition(.numericText())
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
                     .padding(.vertical, SpendWiseSpacing.sm)
             }
             .frame(maxWidth: .infinity)
@@ -305,20 +332,10 @@ public struct NativeDashboardView: View {
     // MARK: - Floating Add Button
 
     private var addFAB: some View {
-        Button {
-            HapticFeedback.medium()
-            showAddMenu = true
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue), in: .circle)
-        }
-        .contentShape(Circle())
-        .buttonStyle(.plain)
-        .accessibilityLabel("Add new entry")
-        .confirmationDialog("Add new entry", isPresented: $showAddMenu, titleVisibility: .hidden) {
+        // Using a SwiftUI `Menu` instead of `.confirmationDialog` — dialog is for
+        // destructive / confirming choices; this is "pick an action" which should
+        // feel like a native popover anchored to the FAB.
+        Menu {
             Button {
                 HapticFeedback.medium()
                 onAddExpense?(.expense)
@@ -332,9 +349,18 @@ public struct NativeDashboardView: View {
             } label: {
                 Label("Add Income", systemImage: "arrow.down.circle")
             }
-
-            Button("Cancel", role: .cancel) { }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .glassEffect(.regular.tint(.blue), in: .circle)
         }
+        .menuOrder(.fixed)
+        .contentShape(Circle())
+        .accessibilityLabel("Add new entry")
+        .accessibilityHint("Opens a menu to add an expense or income")
+        .simultaneousGesture(TapGesture().onEnded { HapticFeedback.medium() })
     }
 
     private var profileAvatar: some View {
@@ -395,39 +421,28 @@ public struct NativeDashboardView: View {
 
     private var monthNavigator: some View {
         HStack(spacing: SpendWiseSpacing.sm) {
-            Button {
+            IconButton("chevron.left", size: .small) {
                 HapticFeedback.selection()
                 navigateMonth(by: -1)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("Previous month")
             .accessibilityHint("Shows spending for the previous month")
 
             Text(displayMonthLabel)
-                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .font(SpendWiseFont.headline)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
                 .frame(minWidth: 148)
                 .accessibilityLabel("Currently viewing \(displayMonthLabel)")
 
-            Button {
+            IconButton(
+                "chevron.right",
+                size: .small,
+                isEnabled: !isDisplayingCurrentMonth
+            ) {
                 HapticFeedback.selection()
                 navigateMonth(by: 1)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isDisplayingCurrentMonth ? SpendWiseColors.textTertiary.opacity(0.3) : SpendWiseColors.textSecondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(isDisplayingCurrentMonth)
             .accessibilityLabel("Next month")
             .accessibilityHint(isDisplayingCurrentMonth ? "Already showing the current month" : "Shows spending for the next month")
         }
@@ -458,7 +473,7 @@ public struct NativeDashboardView: View {
         guard let newMonth else { return }
         let current = MonthKeyFormatter.monthKey(for: Date())
         if newMonth > current { return }
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(SpendWiseAnimation.quick) {
             displayMonth = newMonth
         }
         guard !userId.isEmpty else { return }
@@ -506,7 +521,7 @@ public struct NativeDashboardView: View {
             priorityBanner(
                 icon: "clock.badge.exclamationmark.fill",
                 tint: SpendWiseColors.accentOrange,
-                headline: "\(nextBill.cleanedMerchantName) due \(nextBill.dueDate < Date() ? "today" : "tomorrow")",
+                headline: "\(nextBill.cleanedMerchantName) due \(Calendar.current.isDateInToday(nextBill.dueDate) ? "today" : "tomorrow")",
                 subline: "\(CurrencyFormatter.format(nextBill.amount, currencyCode: nextBill.currency)) — mark paid or skip."
             )
         }
@@ -559,7 +574,7 @@ public struct NativeDashboardView: View {
                 let remaining = budget - viewModel.budgetSpent
                 HStack {
                     Text(remaining >= .zero ? "\(CurrencyFormatter.format(remaining, currencyCode: profile?.currency ?? "USD")) remaining" : "\(CurrencyFormatter.format(-remaining, currencyCode: profile?.currency ?? "USD")) over budget")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .font(SpendWiseFont.amount)
                         .foregroundStyle(remaining >= .zero ? SpendWiseColors.accentGreen : SpendWiseColors.accentRed)
                     Spacer()
                 }
@@ -1145,17 +1160,20 @@ public struct NativeDashboardView: View {
         let currencyCode = profile?.currency ?? "USD"
 
         return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Top Merchants")
+            collapsibleSectionHeader("Top Merchants", isExpanded: $showMerchantIntelligence)
 
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(spacing: SpendWiseSpacing.md) {
-                    ForEach(viewModel.merchantInsights) { merchant in
-                        merchantRow(merchant, currencyCode: currencyCode)
-                        if merchant.id != viewModel.merchantInsights.last?.id {
-                            Divider().overlay(Color.white.opacity(0.06))
+            if showMerchantIntelligence {
+                GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                    VStack(spacing: SpendWiseSpacing.md) {
+                        ForEach(viewModel.merchantInsights) { merchant in
+                            merchantRow(merchant, currencyCode: currencyCode)
+                            if merchant.id != viewModel.merchantInsights.last?.id {
+                                Divider().overlay(Color.white.opacity(0.06))
+                            }
                         }
                     }
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -1230,16 +1248,28 @@ public struct NativeDashboardView: View {
         }
 
         return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            sectionHeader("Avoidable Spending")
+            collapsibleSectionHeader("Avoidable Spending", isExpanded: $showAvoidableSpend)
 
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
-                    // Header stats
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(CurrencyFormatter.format(summary.totalAvoidable, currencyCode: currencyCode))
-                                .font(.system(size: 28, weight: .bold, design: .rounded))
-                                .foregroundStyle(SpendWiseColors.accentOrange)
+            if showAvoidableSpend {
+                avoidableSpendCard(summary, currencyCode: currencyCode, trendColor: trendColor)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private func avoidableSpendCard(
+        _ summary: AvoidableSpendSummary,
+        currencyCode: String,
+        trendColor: Color
+    ) -> some View {
+        GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                // Header stats
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(CurrencyFormatter.format(summary.totalAvoidable, currencyCode: currencyCode))
+                            .font(SpendWiseFont.sectionAmount)
+                            .foregroundStyle(SpendWiseColors.accentOrange)
                             Text("\(summary.avoidableCount) avoidable expense\(summary.avoidableCount == 1 ? "" : "s")")
                                 .font(SpendWiseFont.caption)
                                 .foregroundStyle(SpendWiseColors.textSecondary)
@@ -1325,14 +1355,23 @@ public struct NativeDashboardView: View {
                 }
             }
         }
-    }
 
     // MARK: - Helpers
 
+    // Section headers delegate to the shared `SectionHeader` component so
+    // typography and accessibility stay consistent with the rest of the app.
     private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(SpendWiseFont.subheadline)
-            .foregroundStyle(SpendWiseColors.textPrimary)
+        SectionHeader(title)
+    }
+
+    /// Tappable section header with a chevron disclosure indicator. Used for
+    /// lower-priority Dashboard sections that are collapsed by default so the
+    /// scroll isn't overwhelming on first use.
+    private func collapsibleSectionHeader(
+        _ title: String,
+        isExpanded: Binding<Bool>
+    ) -> some View {
+        SectionHeader(title, trailing: .chevron(isExpanded))
     }
 
     private func billDateString(_ date: Date) -> String {

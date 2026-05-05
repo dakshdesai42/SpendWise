@@ -28,10 +28,13 @@ public struct NativePlanView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            segmentedControl
-                .padding(.horizontal, SpendWiseSpacing.xl)
-                .padding(.top, SpendWiseSpacing.md)
-                .padding(.bottom, SpendWiseSpacing.sm)
+            SegmentedControl(
+                selection: $selectedSegment,
+                segments: Segment.allCases.map { .init(id: $0, label: $0.rawValue) }
+            )
+            .padding(.horizontal, SpendWiseSpacing.xl)
+            .padding(.top, SpendWiseSpacing.md)
+            .padding(.bottom, SpendWiseSpacing.sm)
 
             switch selectedSegment {
             case .budget:
@@ -43,38 +46,6 @@ public struct NativePlanView: View {
             }
         }
         .background(SpendWiseColors.background.ignoresSafeArea())
-        .animation(.easeInOut(duration: 0.2), value: selectedSegment)
-    }
-
-    private var segmentedControl: some View {
-        HStack(spacing: 0) {
-            ForEach(Segment.allCases, id: \.self) { segment in
-                Button {
-                    HapticFeedback.selection()
-                    selectedSegment = segment
-                } label: {
-                    Text(segment.rawValue)
-                        .font(SpendWiseFont.subheadline)
-                        .foregroundStyle(selectedSegment == segment ? .white : SpendWiseColors.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            selectedSegment == segment
-                                ? SpendWiseColors.accentBlue.opacity(0.25)
-                                : Color.clear
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(SpendWiseColors.surface)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-        )
     }
 }
 #endif
