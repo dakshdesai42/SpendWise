@@ -1,11 +1,32 @@
 #if canImport(SwiftUI)
 import SwiftUI
+#if canImport(AuthenticationServices) && canImport(CryptoKit)
+import AuthenticationServices
+import CryptoKit
+import Security
+#endif
 
 public struct NativeAuthView: View {
     @Bindable private var viewModel: AuthFlowViewModel
+    /// Hide the Apple button in builds where the Sign in with Apple
+    /// entitlement isn't provisioned (e.g. free-team test builds) — a button
+    /// that errors at the token exchange is worse than no button.
+    private let showsAppleSignIn: Bool
 
-    public init(viewModel: AuthFlowViewModel) {
+    /// Raw nonce for the in-flight Sign in with Apple request. Apple receives
+    /// its SHA-256; Firebase later verifies the raw value against the token.
+    @State private var appleSignInNonce: String?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // The front door's entrance: the coin drops, the name settles, the
+    // form fades up — one slow, confident arrival. 0 = nothing, 1 = logo,
+    // 2 = wordmark + tagline, 3 = everything.
+    @State private var entrancePhase = 0
+
+    public init(viewModel: AuthFlowViewModel, showsAppleSignIn: Bool = true) {
         self.viewModel = viewModel
+        self.showsAppleSignIn = showsAppleSignIn
     }
 
     public var body: some View {
@@ -13,32 +34,44 @@ public struct NativeAuthView: View {
             VStack(spacing: SpendWiseSpacing.xxl) {
                 Spacer(minLength: 40)
 
-                // Branding
+                // Branding — the coin mark inside the theme's glow, dropping
+                // in slowly. Launch -> auth reads as one surface waking up.
                 VStack(spacing: SpendWiseSpacing.sm) {
                     ZStack {
                         Circle()
                             .fill(
-                                LinearGradient(
-                                    colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentCyan],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
+                                RadialGradient(
+                                    colors: [SpendWiseColors.accentBlue.opacity(0.28), .clear],
+                                    center: .center,
+                                    startRadius: 12,
+                                    endRadius: 110
                                 )
                             )
-                            .frame(width: 64, height: 64)
-                        Image(systemName: "dollarsign.circle.fill")
-                            .font(.system(size: 32, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .frame(width: 220, height: 220)
+                            .opacity(entrancePhase >= 1 ? 1 : 0)
+
+                        Image(systemName: "dollarsign.circle")
+                            .font(SpendWiseFont.scaled(size: 64, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                            .offset(y: entrancePhase >= 1 ? 0 : -36)
+                            .opacity(entrancePhase >= 1 ? 1 : 0)
                     }
+                    .frame(height: 130)
 
                     Text("SpendWise")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .font(SpendWiseFont.scaled(size: 32, weight: .bold, design: .rounded))
                         .foregroundStyle(SpendWiseColors.textPrimary)
+                        .opacity(entrancePhase >= 2 ? 1 : 0)
+                        .offset(y: entrancePhase >= 2 ? 0 : 8)
 
-                    Text("Track smarter. Spend wiser.")
+                    Text("Know where it goes.")
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(SpendWiseColors.textSecondary)
+                        .opacity(entrancePhase >= 2 ? 1 : 0)
                 }
                 .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("SpendWise. Know where it goes.")
 
                 // Mode toggle
                 HStack(spacing: 0) {
@@ -47,28 +80,38 @@ public struct NativeAuthView: View {
                 }
                 .background(SpendWiseColors.surface)
                 .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                .opacity(entrancePhase >= 3 ? 1 : 0)
+                .offset(y: entrancePhase >= 3 ? 0 : 10)
 
                 // Form fields
                 VStack(spacing: SpendWiseSpacing.lg) {
                     if viewModel.mode == .signUp {
                         authField("Display Name", text: $viewModel.displayName, icon: "person.fill")
+                            .textContentType(.name)
                     }
 
                     authField("Email", text: $viewModel.email, icon: "envelope.fill")
-                        .textContentType(.emailAddress)
+                        .textContentType(viewModel.mode == .signUp ? .username : .emailAddress)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         #endif
 
+                    // `.newPassword` on sign-up lets iCloud Keychain OFFER a
+                    // strong generated password; `.password` on sign-in lets
+                    // it FILL the saved one. Without these, autofill never
+                    // engages at all.
                     authField("Password", text: $viewModel.password, icon: "lock.fill", secure: true)
+                        .textContentType(viewModel.mode == .signUp ? .newPassword : .password)
 
                     if viewModel.mode == .signUp {
                         currencyPicker
                     }
                 }
                 .animation(SpendWiseAnimation.spring, value: viewModel.mode)
+                .opacity(entrancePhase >= 3 ? 1 : 0)
+                .offset(y: entrancePhase >= 3 ? 0 : 10)
 
                 // Status messages
                 if let info = viewModel.infoMessage {
@@ -79,26 +122,23 @@ public struct NativeAuthView: View {
                 }
 
                 // Submit
-                Button {
+                PrimaryButton(
+                    viewModel.mode == .signIn ? "Sign In" : "Create Account",
+                    isLoading: viewModel.isSubmitting
+                ) {
                     Task { _ = await viewModel.submit() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if viewModel.isSubmitting {
-                            ProgressView()
-                                .tint(.white)
-                                .controlSize(.small)
-                        }
-                        Text(viewModel.mode == .signIn ? "Sign In" : "Create Account")
-                            .font(SpendWiseFont.subheadline)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                    .background(SpendWiseColors.accentBlue)
-                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isSubmitting)
+                .opacity(entrancePhase >= 3 ? 1 : 0)
+
+                #if canImport(AuthenticationServices) && canImport(CryptoKit)
+                if showsAppleSignIn {
+                    Group {
+                        orDivider
+                        appleSignInButton
+                    }
+                    .opacity(entrancePhase >= 3 ? 1 : 0)
+                }
+                #endif
 
                 // Forgot password
                 if viewModel.mode == .signIn {
@@ -109,16 +149,118 @@ public struct NativeAuthView: View {
                             .font(SpendWiseFont.callout)
                             .foregroundStyle(SpendWiseColors.accentBlue)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.spendWiseTappable)
                     .disabled(viewModel.isSubmitting)
+                    .opacity(entrancePhase >= 3 ? 1 : 0)
                 }
 
                 Spacer(minLength: 40)
             }
             .padding(.horizontal, SpendWiseSpacing.xxl)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
+        .onAppear { runEntrance() }
     }
+
+    /// The slow logo drop. Reduce Motion (or a re-appearance) shows the
+    /// finished screen immediately.
+    private func runEntrance() {
+        guard entrancePhase < 3 else { return }
+        if reduceMotion {
+            entrancePhase = 3
+            return
+        }
+        withAnimation(.spring(response: 0.9, dampingFraction: 0.82).delay(0.15)) {
+            entrancePhase = 1
+        }
+        withAnimation(SpendWiseMotionGrammar.arrive.delay(0.65)) {
+            entrancePhase = 2
+        }
+        withAnimation(SpendWiseMotionGrammar.arrive.delay(0.95)) {
+            entrancePhase = 3
+        }
+    }
+
+    // MARK: - Sign in with Apple
+
+    #if canImport(AuthenticationServices) && canImport(CryptoKit)
+    private var orDivider: some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            Rectangle()
+                .fill(SpendWiseColors.separator)
+                .frame(height: 1)
+            Text("or")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+            Rectangle()
+                .fill(SpendWiseColors.separator)
+                .frame(height: 1)
+        }
+    }
+
+    private var appleSignInButton: some View {
+        SignInWithAppleButton(.signIn) { request in
+            // Fresh nonce per request: Apple gets the SHA-256, the raw value
+            // travels with the credential to the auth service for replay
+            // protection.
+            let nonce = AppleAuthSupport.randomNonce()
+            appleSignInNonce = nonce
+            request.requestedScopes = [.fullName, .email]
+            request.nonce = AppleAuthSupport.sha256(nonce)
+        } onCompletion: { result in
+            handleAppleSignInCompletion(result)
+        }
+        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+        .frame(height: 50)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
+        .disabled(viewModel.isSubmitting)
+        .opacity(viewModel.isSubmitting ? 0.5 : 1)
+        .accessibilityLabel("Sign in with Apple")
+    }
+
+    private func handleAppleSignInCompletion(_ result: Result<ASAuthorization, Error>) {
+        switch result {
+        case .success(let authorization):
+            guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                  let tokenData = credential.identityToken,
+                  let idToken = String(data: tokenData, encoding: .utf8),
+                  let rawNonce = appleSignInNonce else {
+                viewModel.reportAppleSignInFailure(NSError(
+                    domain: "NativeAuthView",
+                    code: 400,
+                    userInfo: [NSLocalizedDescriptionKey: "Apple didn't return a valid credential. Try again."]
+                ))
+                return
+            }
+            appleSignInNonce = nil
+
+            // Only provided on the first-ever authorization.
+            let displayName = credential.fullName.flatMap { name -> String? in
+                let formatted = PersonNameComponentsFormatter().string(from: name)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return formatted.isEmpty ? nil : formatted
+            }
+
+            Task {
+                _ = await viewModel.completeAppleSignIn(
+                    idToken: idToken,
+                    rawNonce: rawNonce,
+                    displayName: displayName,
+                    email: credential.email
+                )
+            }
+
+        case .failure(let error):
+            appleSignInNonce = nil
+            // Backing out of the system sheet isn't an error worth showing.
+            if let authError = error as? ASAuthorizationError, authError.code == .canceled {
+                return
+            }
+            viewModel.reportAppleSignInFailure(error)
+        }
+    }
+
+    #endif
 
     // MARK: - Components
 
@@ -134,13 +276,13 @@ public struct NativeAuthView: View {
                 .background(viewModel.mode == mode ? SpendWiseColors.accentBlue : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
     }
 
     private func authField(_ placeholder: String, text: Binding<String>, icon: String, secure: Bool = false) -> some View {
         HStack(spacing: SpendWiseSpacing.md) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .medium))
+                .font(SpendWiseFont.scaled(size: 14, weight: .medium))
                 .foregroundStyle(SpendWiseColors.textTertiary)
                 .frame(width: 20)
 
@@ -184,7 +326,7 @@ public struct NativeAuthView: View {
         } label: {
             HStack(spacing: SpendWiseSpacing.md) {
                 Image(systemName: "banknote.fill")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 14, weight: .medium))
                     .foregroundStyle(SpendWiseColors.textTertiary)
                     .frame(width: 20)
 
@@ -201,7 +343,7 @@ public struct NativeAuthView: View {
                 Spacer()
 
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 12, weight: .medium))
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
             .padding(.horizontal, SpendWiseSpacing.lg)
@@ -218,7 +360,7 @@ public struct NativeAuthView: View {
     private func statusBanner(text: String, icon: String, color: Color) -> some View {
         HStack(spacing: SpendWiseSpacing.sm) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
+                .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                 .foregroundStyle(color)
             Text(text)
                 .font(SpendWiseFont.caption)

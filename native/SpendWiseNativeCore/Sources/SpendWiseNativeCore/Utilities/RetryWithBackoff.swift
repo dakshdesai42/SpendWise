@@ -11,6 +11,32 @@ public func retryWithBackoff<T: Sendable>(
     shouldRetry: @Sendable (Error) -> Bool = isTransientError,
     operation: @Sendable () async throws -> T
 ) async throws -> T {
+    // Every retried write reports in-flight status to the shared strip —
+    // the app-wide "Syncing…" treatment costs callers nothing.
+    await SyncStatusCenter.shared.beginWrite()
+    do {
+        let result = try await retryLoop(
+            maxAttempts: maxAttempts,
+            initialDelay: initialDelay,
+            multiplier: multiplier,
+            shouldRetry: shouldRetry,
+            operation: operation
+        )
+        await SyncStatusCenter.shared.endWrite()
+        return result
+    } catch {
+        await SyncStatusCenter.shared.endWrite()
+        throw error
+    }
+}
+
+private func retryLoop<T: Sendable>(
+    maxAttempts: Int,
+    initialDelay: TimeInterval,
+    multiplier: Double,
+    shouldRetry: @Sendable (Error) -> Bool,
+    operation: @Sendable () async throws -> T
+) async throws -> T {
     var lastError: Error?
     var delay = initialDelay
 

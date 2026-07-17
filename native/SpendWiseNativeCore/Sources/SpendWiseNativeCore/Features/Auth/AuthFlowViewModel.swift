@@ -60,6 +60,46 @@ public final class AuthFlowViewModel {
         }
     }
 
+    /// Completes Sign in with Apple after the system sheet returns a
+    /// credential. The view extracts the token/nonce; this exchanges it for a
+    /// session through the auth service.
+    @discardableResult
+    public func completeAppleSignIn(
+        idToken: String,
+        rawNonce: String,
+        displayName: String?,
+        email: String?
+    ) async -> Bool {
+        guard !isSubmitting else { return false }
+        errorMessage = nil
+        infoMessage = nil
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        do {
+            let userId = try await authService.signInWithApple(
+                idToken: idToken,
+                rawNonce: rawNonce,
+                displayName: displayName,
+                email: email
+            )
+            signedInUserId = userId
+            infoMessage = "Signed in with Apple."
+            return true
+        } catch {
+            signedInUserId = nil
+            errorMessage = Self.userFacingMessage(from: error)
+            return false
+        }
+    }
+
+    /// Surfaces a Sign in with Apple failure from the system sheet.
+    /// Cancellation should not be routed here — staying silent when the user
+    /// backs out is the expected behavior.
+    public func reportAppleSignInFailure(_ error: Error) {
+        errorMessage = Self.userFacingMessage(from: error)
+    }
+
     @discardableResult
     public func sendPasswordReset() async -> Bool {
         guard !isSubmitting else { return false }
@@ -130,17 +170,29 @@ public final class AuthFlowViewModel {
     }
 
     private static func userFacingMessage(from error: Error) -> String {
+        // Some system/Firebase errors (e.g. keychain failures) put the useful
+        // detail in the failure reason, not the description — append it so
+        // the banner is actionable instead of generic.
+        let failureReason = ((error as NSError).userInfo[NSLocalizedFailureReasonErrorKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var message: String?
         if let localized = error as? LocalizedError,
            let description = localized.errorDescription,
            !description.isEmpty {
-            return description
+            message = description
+        } else {
+            let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallback.isEmpty { message = fallback }
         }
 
-        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !fallback.isEmpty {
-            return fallback
+        if var message {
+            if let failureReason, !failureReason.isEmpty, !message.contains(failureReason) {
+                message += " (\(failureReason))"
+            }
+            return message
         }
-        return "Authentication request failed."
+        return "SpendWise could not finish sign-in. Check your details and try again."
     }
 }
 

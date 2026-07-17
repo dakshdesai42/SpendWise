@@ -70,7 +70,7 @@ public struct SegmentedControl<Value: Hashable>: View {
                     }
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
         .accessibilityLabel(segment.label)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }

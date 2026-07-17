@@ -48,10 +48,10 @@ public struct ScreenErrorState: View {
     public var body: some View {
         VStack(spacing: SpendWiseSpacing.lg) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 40))
+                .font(SpendWiseFont.scaled(size: 40))
                 .foregroundStyle(SpendWiseColors.accentOrange)
 
-            Text("Something went wrong")
+            Text(Strings.Auth.somethingWentWrong)
                 .font(SpendWiseFont.title2)
                 .foregroundStyle(SpendWiseColors.textPrimary)
 
@@ -61,7 +61,7 @@ public struct ScreenErrorState: View {
                 .multilineTextAlignment(.center)
 
             if let retry {
-                PrimaryButton("Try Again", icon: "arrow.clockwise", isLoading: isRetrying) {
+                PrimaryButton(Strings.Common.tryAgain, icon: "arrow.clockwise", isLoading: isRetrying) {
                     guard !isRetrying else { return }
                     isRetrying = true
                     Task {
@@ -148,9 +148,12 @@ public struct EmptyStateView: View {
     private let message: String?
     private let action: Action?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasArrived = false
+
     public init(
         icon: String,
-        iconTint: Color = SpendWiseColors.textTertiary,
+        iconTint: Color = SpendWiseColors.accentBlue,
         title: String,
         message: String? = nil,
         action: Action? = nil
@@ -164,20 +167,41 @@ public struct EmptyStateView: View {
 
     public var body: some View {
         VStack(spacing: SpendWiseSpacing.md) {
+            // The glow circle: a soft radial halo behind a tinted icon —
+            // the same light language as the theme's money glow, so an
+            // empty screen still feels like this app.
             ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [iconTint.opacity(0.22), .clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 72
+                        )
+                    )
+                    .frame(width: 144, height: 144)
+
                 Circle()
                     .fill(iconTint.opacity(0.12))
                     .frame(width: 72, height: 72)
+                    .overlay(
+                        Circle().strokeBorder(iconTint.opacity(0.25), lineWidth: 0.8)
+                    )
+
                 Image(systemName: icon)
-                    .font(.system(size: 28, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 28, weight: .medium))
                     .foregroundStyle(iconTint)
             }
-            .padding(.bottom, SpendWiseSpacing.xs)
+            .frame(height: 110)
+            .scaleEffect(hasArrived ? 1 : 0.7)
+            .opacity(hasArrived ? 1 : 0)
 
             Text(title)
-                .font(SpendWiseFont.headline)
+                .font(SpendWiseFont.title2)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .multilineTextAlignment(.center)
+                .opacity(hasArrived ? 1 : 0)
 
             if let message {
                 Text(message)
@@ -185,6 +209,7 @@ public struct EmptyStateView: View {
                     .foregroundStyle(SpendWiseColors.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
+                    .opacity(hasArrived ? 1 : 0)
             }
 
             if let action {
@@ -193,11 +218,21 @@ public struct EmptyStateView: View {
                 }
                 .frame(maxWidth: 220)
                 .padding(.top, SpendWiseSpacing.sm)
+                .opacity(hasArrived ? 1 : 0)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, SpendWiseSpacing.xxxl)
         .padding(.horizontal, SpendWiseSpacing.xl)
+        .onAppear {
+            if reduceMotion {
+                hasArrived = true
+            } else {
+                withAnimation(SpendWiseMotionGrammar.arrive.delay(0.05)) {
+                    hasArrived = true
+                }
+            }
+        }
     }
 }
 
@@ -246,7 +281,7 @@ public struct ScreenStatusBanner: View {
                         .tint(style.tint)
                 } else {
                     Image(systemName: style.icon)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
                         .foregroundStyle(style.tint)
                 }
             }
@@ -289,7 +324,7 @@ public struct DataFreshnessText: View {
         if let date {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(SpendWiseFont.scaled(size: 10, weight: .semibold))
                     .foregroundStyle(SpendWiseColors.accentGreen)
                 Text("\(prefix) \(Self.formatter.localizedString(for: date, relativeTo: Date()))")
                     .font(SpendWiseFont.label)

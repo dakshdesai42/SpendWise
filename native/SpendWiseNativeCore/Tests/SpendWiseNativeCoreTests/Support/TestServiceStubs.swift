@@ -21,6 +21,7 @@ struct AuthServiceStub: AuthActionService {
     var signInHandler: (String, String) async throws -> String = { _, _ in "user-1" }
     var signUpHandler: (String, String, String, String) async throws -> String = { _, _, _, _ in "user-1" }
     var sendPasswordResetHandler: (String) async throws -> Void = { _ in }
+    var signInWithAppleHandler: (String, String, String?, String?) async throws -> String = { _, _, _, _ in "user-1" }
     var updateCurrencyHandler: (String, String) async throws -> Void = { _, _ in }
     var updatePasswordHandler: (String, String) async throws -> Void = { _, _ in }
     var deleteAccountHandler: (String, String) async throws -> Void = { _, _ in }
@@ -74,16 +75,33 @@ struct AuthServiceStub: AuthActionService {
     func sendPasswordReset(email: String) async throws {
         try await sendPasswordResetHandler(email)
     }
+
+    func signInWithApple(
+        idToken: String,
+        rawNonce: String,
+        displayName: String?,
+        email: String?
+    ) async throws -> String {
+        try await signInWithAppleHandler(idToken, rawNonce, displayName, email)
+    }
 }
 
 struct ExpensesServiceStub: ExpensesService {
     var expensesHandler: (String, String) async throws -> [Expense]
+    var monthlySummaryHandler: ((String, String) async throws -> MonthlySummary)?
     var addExpenseHandler: (Expense) async throws -> Void = { _ in }
     var updateExpenseHandler: (Expense) async throws -> Void = { _ in }
     var deleteExpenseHandler: (String, String, String) async throws -> Void = { _, _, _ in }
 
     func expenses(userId: String, month: String) async throws -> [Expense] {
         try await expensesHandler(userId, month)
+    }
+
+    func monthlySummary(userId: String, month: String) async throws -> MonthlySummary {
+        if let monthlySummaryHandler {
+            return try await monthlySummaryHandler(userId, month)
+        }
+        return ExpenseSummaryCalculator.summarize(try await expenses(userId: userId, month: month))
     }
 
     func addExpense(_ expense: Expense) async throws {

@@ -12,8 +12,46 @@ public enum CategoryIcon {
 
     /// Shared category entities set by the host so all display layers can resolve
     /// canonical keys to custom icons/colors without threading entities everywhere.
-    /// Written on MainActor during app startup and category edits; read from views.
-    nonisolated(unsafe) public static var userCategories: [SpendCategory] = []
+    ///
+    /// Lock-protected: written on MainActor, but read from any context that
+    /// formats category labels (notification schedulers, widget snapshot
+    /// writing). An unsynchronized Dictionary read during a write is
+    /// undefined behavior that surfaces as *random* crashes — never trade
+    /// this lock away for speed; lookups are O(1) anyway.
+    public static var userCategories: [SpendCategory] {
+        get {
+            registryLock.lock()
+            defer { registryLock.unlock() }
+            return _userCategories
+        }
+        set {
+            registryLock.lock()
+            defer { registryLock.unlock() }
+            _userCategories = newValue
+            rebuildIndexLocked()
+        }
+    }
+
+    nonisolated(unsafe) private static var _userCategories: [SpendCategory] = []
+    /// O(1) lookup index over `userCategories` (by id and by normalized name).
+    nonisolated(unsafe) private static var entityIndex: [String: SpendCategory] = [:]
+    private static let registryLock = NSLock()
+
+    /// Caller must hold `registryLock`.
+    private static func rebuildIndexLocked() {
+        var index: [String: SpendCategory] = [:]
+        // Insert names first so IDs win collisions (IDs are exact identity).
+        for category in _userCategories {
+            let normalizedName = category.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !normalizedName.isEmpty {
+                index[normalizedName] = category
+            }
+        }
+        for category in _userCategories {
+            index[category.id] = category
+        }
+        entityIndex = index
+    }
 
     /// Returns display info from a `SpendCategory` entity (user-customized icon/color).
     public static func info(for category: SpendCategory) -> Info {
@@ -36,16 +74,13 @@ public enum CategoryIcon {
     }
 
     /// Resolves a canonical key or name to a user category entity.
+    /// Indexed: exact ID hit first, then normalized-name hit.
     private static func resolveEntity(for key: String) -> SpendCategory? {
-        // Match by ID (e.g. "system_food" or custom UUID)
-        if let cat = userCategories.first(where: { $0.id == key }) {
-            return cat
-        }
-        // Match by normalized name
+        registryLock.lock()
+        defer { registryLock.unlock() }
+        if let byId = entityIndex[key] { return byId }
         let normalized = key.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        return userCategories.first(where: {
-            $0.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalized
-        })
+        return entityIndex[normalized]
     }
 
     /// Returns the hex color string for a category key if a user entity exists.
@@ -120,14 +155,95 @@ public struct CategoryIconView: View {
 
     public var body: some View {
         let info = CategoryIcon.info(for: category)
-        ZStack {
-            Circle()
-                .fill(info.color.opacity(0.15))
+        SpendWiseIconContainer(size: size, accent: info.color, style: .category) {
             Image(systemName: info.symbol)
-                .font(.system(size: size * 0.42, weight: .semibold))
+                .font(SpendWiseFont.scaled(size: size * 0.4, weight: .bold))
                 .foregroundStyle(info.color)
         }
+    }
+}
+
+public struct SpendWiseIconContainer<Content: View>: View {
+    public enum Style {
+        case category
+        case brandLogo
+    }
+
+    private let size: CGFloat
+    private let accent: Color
+    private let style: Style
+    private let content: Content
+
+    public init(
+        size: CGFloat,
+        accent: Color,
+        style: Style = .category,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.size = size
+        self.accent = accent
+        self.style = style
+        self.content = content()
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        ZStack {
+            shape
+                .fill(baseFill)
+
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: gradientColors,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            shape
+                .strokeBorder(SpendWiseColors.iconHairline, lineWidth: 0.6)
+
+            shape
+                .strokeBorder(accent.opacity(0.22), lineWidth: 1)
+                .blendMode(.screen)
+
+            content
+        }
         .frame(width: size, height: size)
+        .clipShape(shape)
+        .shadow(color: accent.opacity(style == .brandLogo ? 0.10 : 0.16), radius: max(2, size * 0.12), y: max(1, size * 0.05))
+    }
+
+    private var cornerRadius: CGFloat {
+        min(SpendWiseRadius.md, size * 0.32)
+    }
+
+    private var baseFill: Color {
+        switch style {
+        case .category:
+            return SpendWiseColors.surfaceHover
+        case .brandLogo:
+            return Color.white.opacity(0.96)
+        }
+    }
+
+    private var gradientColors: [Color] {
+        switch style {
+        case .category:
+            return [
+                accent.opacity(0.24),
+                accent.opacity(0.10),
+                Color.white.opacity(0.03)
+            ]
+        case .brandLogo:
+            return [
+                accent.opacity(0.10),
+                Color.white.opacity(0.08),
+                Color.black.opacity(0.04)
+            ]
+        }
     }
 }
 #endif

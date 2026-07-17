@@ -9,6 +9,8 @@ public struct NativeGoalsView: View {
     @State private var contributionGoal: SavingsGoal?
     @State private var deleteConfirmGoalId: String?
     @State private var editingGoal: SavingsGoal?
+    /// FUSION: one goal unfolds at a time; the rest stay lean.
+    @State private var expandedGoalId: String?
 
     public init(
         viewModel: SavingsGoalViewModel,
@@ -22,14 +24,8 @@ public struct NativeGoalsView: View {
 
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
-                HStack {
-                    Text("Savings Goals")
-                        .font(SpendWiseFont.title)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Spacer()
-                }
-                DataFreshnessText(date: viewModel.lastUpdatedAt)
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                goalsHero
 
                 if viewModel.isLoading && viewModel.goals.isEmpty {
                     loadingState
@@ -62,7 +58,7 @@ public struct NativeGoalsView: View {
             HapticFeedback.light()
             await viewModel.load(userId: userId)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
         .overlay(alignment: .bottomTrailing) {
             addGoalButton
         }
@@ -135,155 +131,185 @@ public struct NativeGoalsView: View {
 
     // MARK: - Goal Card
 
+    /// FUSION lean card: icon · name · thin bar · "to go" column. Tap
+    /// unfolds deadline, pace, the saved-of-target line, and actions —
+    /// your own progress deserves an unfold, not a bureaucratic page.
     private func goalCard(_ goal: SavingsGoal) -> some View {
         let progressColor = goal.progress >= 0.75 ? SpendWiseColors.accentGreen : goal.progress >= 0.4 ? SpendWiseColors.accentBlue : SpendWiseColors.accentOrange
+        let isExpanded = expandedGoalId == goal.id
 
         return GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                // Header
-                HStack(spacing: SpendWiseSpacing.md) {
-                    ZStack {
-                        Circle()
-                            .fill(progressColor.opacity(0.15))
-                            .frame(width: 40, height: 40)
-                        Image(systemName: goal.icon)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(progressColor)
+                Button {
+                    HapticFeedback.light()
+                    withAnimation(SpendWiseAnimation.snappy) {
+                        expandedGoalId = isExpanded ? nil : goal.id
                     }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(goal.name)
-                            .font(SpendWiseFont.headline)
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                        if goal.isCompleted {
-                            Text("Goal reached!")
-                                .font(SpendWiseFont.caption)
-                                .foregroundStyle(SpendWiseColors.accentGreen)
-                        } else if let deadline = goal.deadline {
-                            let daysLeft = Calendar.current.dateComponents([.day], from: Date(), to: deadline).day ?? 0
-                            Text(daysLeft > 0 ? "\(daysLeft) days left" : "Past deadline")
-                                .font(SpendWiseFont.caption)
-                                .foregroundStyle(daysLeft < 30 ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
+                } label: {
+                    HStack(spacing: SpendWiseSpacing.md) {
+                        ZStack {
+                            Circle()
+                                .fill(progressColor.opacity(0.15))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: goal.icon)
+                                .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
+                                .foregroundStyle(progressColor)
                         }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(goal.name)
+                                .font(SpendWiseFont.callout.weight(.semibold))
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                                .lineLimit(1)
+                            BudgetProgressBar(progress: goal.progress, height: 5, tint: progressColor)
+                        }
+
+                        Spacer(minLength: SpendWiseSpacing.md)
+
+                        MoneyStatusColumn(
+                            label: goal.isCompleted ? "reached" : "to go",
+                            amount: goal.isCompleted ? nil : goal.remainingAmount,
+                            currencyCode: currencyCode,
+                            tint: progressColor
+                        )
                     }
-
-                    Spacer()
-
-                    Text("\(Int(goal.progress * 100))%")
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-                        .foregroundStyle(progressColor)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.spendWiseTappable)
+                .accessibilityHint(isExpanded ? "Hides goal details" : "Shows goal details and actions")
 
-                // Progress bar
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(0.08))
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(progressColor)
-                            .frame(width: geometry.size.width * goal.progress)
-                    }
-                }
-                .frame(height: 8)
-
-                // Amount details
-                HStack {
-                    Text(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode))
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Text("of \(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode))")
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    Spacer()
-                    Text("\(CurrencyFormatter.format(goal.remainingAmount, currencyCode: currencyCode)) to go")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                }
-
-                // Savings pace (when deadline is set)
-                if !goal.isCompleted, let perDay = goal.requiredPerDay, let perMonth = goal.requiredPerMonth {
-                    HStack(spacing: 0) {
-                        Image(systemName: "calendar.badge.clock")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(SpendWiseColors.accentOrange)
-                            .padding(.trailing, SpendWiseSpacing.sm)
-                        Text("\(CurrencyFormatter.format(perDay, currencyCode: currencyCode))/day")
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                        Text("  ·  ")
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                        Text("\(CurrencyFormatter.format(perMonth, currencyCode: currencyCode))/mo")
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                    }
-                    .padding(.horizontal, SpendWiseSpacing.md)
-                    .padding(.vertical, SpendWiseSpacing.sm)
-                    .background(SpendWiseColors.accentOrange.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                }
-
-                // Actions
-                HStack(spacing: SpendWiseSpacing.md) {
-                    if !goal.isCompleted {
-                        Button {
-                            HapticFeedback.medium()
-                            contributionGoal = goal
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                Text("Add Savings")
-                                    .font(SpendWiseFont.caption)
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                        // Percent + deadline, one quiet line.
+                        HStack(spacing: 6) {
+                            Text("\(Int(goal.progress * 100))% saved")
+                                .foregroundStyle(progressColor)
+                            if goal.isCompleted {
+                                Text("· goal reached")
+                                    .foregroundStyle(SpendWiseColors.accentGreen)
+                            } else if let deadline = goal.deadline {
+                                let daysLeft = Calendar.current.dateComponents([.day], from: Date(), to: deadline).day ?? 0
+                                Text(daysLeft > 0 ? "· \(daysLeft) days left" : "· past deadline")
+                                    .foregroundStyle(daysLeft < 30 ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
                             }
-                            .foregroundStyle(SpendWiseColors.accentBlue)
-                            .padding(.horizontal, SpendWiseSpacing.md)
-                            .padding(.vertical, SpendWiseSpacing.sm)
-                            .background(SpendWiseColors.accentBlue.opacity(0.1))
-                            .clipShape(Capsule())
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add savings to \(goal.name)")
-                        .accessibilityHint("Opens a sheet to contribute toward this goal")
-                    }
+                        .font(SpendWiseFont.caption)
 
-                    Button {
-                        editingGoal = goal
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("Edit")
+                        HStack {
+                            Text(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode))
+                                .font(SpendWiseFont.moneyCallout)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                            Text("of \(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode))")
                                 .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                            Spacer()
                         }
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                        .padding(.horizontal, SpendWiseSpacing.md)
-                        .padding(.vertical, SpendWiseSpacing.sm)
-                        .background(SpendWiseColors.surface)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Edit \(goal.name)")
 
-                    Spacer()
+                        if !goal.isCompleted, let perDay = goal.requiredPerDay, let perMonth = goal.requiredPerMonth {
+                            HStack(spacing: 6) {
+                                Image(systemName: "calendar.badge.clock")
+                                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
+                                    .foregroundStyle(SpendWiseColors.accentOrange)
+                                Text("\(CurrencyFormatter.format(perDay, currencyCode: currencyCode))/day · \(CurrencyFormatter.format(perMonth, currencyCode: currencyCode))/mo to make it")
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textSecondary)
+                            }
+                        }
 
-                    Button {
-                        deleteConfirmGoalId = goal.id
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(SpendWiseColors.textTertiary)
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            if !goal.isCompleted {
+                                Button {
+                                    HapticFeedback.medium()
+                                    contributionGoal = goal
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
+                                        Text("Add Savings")
+                                            .font(SpendWiseFont.caption)
+                                    }
+                                    .foregroundStyle(SpendWiseColors.accentBlue)
+                                    .padding(.horizontal, SpendWiseSpacing.md)
+                                    .padding(.vertical, SpendWiseSpacing.sm)
+                                    .background(SpendWiseColors.blueSelectedSurface)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.spendWiseTappable)
+                                .accessibilityLabel("Add savings to \(goal.name)")
+                            }
+
+                            Button {
+                                editingGoal = goal
+                            } label: {
+                                Text("Edit")
+                                    .font(SpendWiseFont.caption)
+                                    .foregroundStyle(SpendWiseColors.textSecondary)
+                                    .padding(.horizontal, SpendWiseSpacing.md)
+                                    .padding(.vertical, SpendWiseSpacing.sm)
+                                    .background(SpendWiseColors.surface)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.spendWiseTappable)
+                            .accessibilityLabel("Edit \(goal.name)")
+
+                            Spacer()
+
+                            Button {
+                                deleteConfirmGoalId = goal.id
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                            }
+                            .buttonStyle(.spendWiseTappable)
+                            .accessibilityLabel("Delete \(goal.name)")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Delete \(goal.name)")
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(goal.name), \(Int(goal.progress * 100)) percent complete, \(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode)) of \(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode)), \(CurrencyFormatter.format(goal.remainingAmount, currencyCode: currencyCode)) to go")
+        .accessibilityLabel("\(goal.name), \(Int(goal.progress * 100)) percent complete, \(CurrencyFormatter.format(goal.remainingAmount, currencyCode: currencyCode)) to go")
     }
 
     // MARK: - Empty State
+
+    /// The tab's one statement, in the app's centered grammar: how much
+    /// of the dream is already real.
+    @ViewBuilder
+    private var goalsHero: some View {
+        let active = viewModel.goals.filter { $0.isActive }
+        if !active.isEmpty {
+            let saved = active.reduce(Decimal.zero) { $0 + $1.currentSaved }
+            let target = active.reduce(Decimal.zero) { $0 + $1.targetAmount }
+            let completed = active.filter(\.isCompleted).count
+
+            VStack(spacing: 6) {
+                Text("SAVED SO FAR")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .tracking(1.2)
+
+                Text(CurrencyFormatter.format(saved, currencyCode: currencyCode))
+                    .font(SpendWiseFont.heroAmountCompact)
+                    .foregroundStyle(SpendWiseColors.accentGreen)
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+
+                Text(completed > 0
+                     ? "of \(CurrencyFormatter.format(target, currencyCode: currencyCode)) · \(completed) goal\(completed == 1 ? "" : "s") reached"
+                     : "of \(CurrencyFormatter.format(target, currencyCode: currencyCode)) across \(active.count) goal\(active.count == 1 ? "" : "s")")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, SpendWiseSpacing.md)
+            .accessibilityElement(children: .combine)
+        }
+    }
 
     private var emptyState: some View {
         EmptyStateView(

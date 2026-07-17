@@ -92,6 +92,7 @@ public actor BudgetAlertNotificationScheduler {
         guard !userDefaults.bool(forKey: sentKey) else { return }
 
         let content = UNMutableNotificationContent()
+        content.userInfo["route"] = "budget"
         content.title = title
         content.body = body
         content.sound = .default

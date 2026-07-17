@@ -57,7 +57,13 @@ public struct BillEditSheet: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: SpendWiseSpacing.xxl) {
+                VStack(spacing: SpendWiseLayout.sectionGap) {
+                    SheetHero(
+                        icon: "calendar.badge.clock",
+                        tint: SpendWiseColors.accentCyan,
+                        title: editingRule != nil ? "Edit Bill" : "New Bill",
+                        subtitle: "SpendWise reminds you before it's due."
+                    )
                     billNameSection
                     amountSection
                     categorySection
@@ -71,7 +77,7 @@ public struct BillEditSheet: View {
                 }
                 .padding(SpendWiseSpacing.xl)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .spendWiseScreenBackground()
             .navigationTitle(editingRule != nil ? "Edit Bill" : "New Bill")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -85,7 +91,6 @@ public struct BillEditSheet: View {
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             #endif
         }
     }
@@ -94,10 +99,7 @@ public struct BillEditSheet: View {
 
     private var billNameSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("BILL NAME")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
+            SheetSectionLabel("Bill Name")
             TextField("e.g. Netflix, Rent, Gym", text: $billName)
                 .font(SpendWiseFont.body)
                 .foregroundStyle(SpendWiseColors.textPrimary)
@@ -118,10 +120,7 @@ public struct BillEditSheet: View {
     private var amountSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("AMOUNT")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .tracking(1)
+                SheetSectionLabel("Amount")
                 Spacer()
                 Text(currencyCode)
                     .font(SpendWiseFont.caption)
@@ -150,10 +149,7 @@ public struct BillEditSheet: View {
 
     private var categorySection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            Text("CATEGORY")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
+            SheetSectionLabel("Category")
 
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3),
@@ -189,11 +185,11 @@ public struct BillEditSheet: View {
                         .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
                         .frame(width: 40, height: 40)
                     Image(systemName: info.symbol)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                         .foregroundStyle(info.color)
                 }
                 Text(info.label)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 10, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
                     .lineLimit(1)
             }
@@ -206,7 +202,7 @@ public struct BillEditSheet: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
     }
 
     private func categoryButtonLegacy(_ category: String) -> some View {
@@ -226,11 +222,11 @@ public struct BillEditSheet: View {
                         .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
                         .frame(width: 40, height: 40)
                     Image(systemName: info.symbol)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                         .foregroundStyle(info.color)
                 }
                 Text(info.label)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 10, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
                     .lineLimit(1)
             }
@@ -243,17 +239,14 @@ public struct BillEditSheet: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
     }
 
     // MARK: - Frequency
 
     private var frequencySection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("FREQUENCY")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
+            SheetSectionLabel("Frequency")
 
             HStack(spacing: 0) {
                 ForEach(RecurringFrequency.allCases, id: \.self) { freq in
@@ -275,7 +268,7 @@ public struct BillEditSheet: View {
                             )
                             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.spendWiseTappable)
                 }
             }
             .padding(3)
@@ -292,10 +285,7 @@ public struct BillEditSheet: View {
 
     private var dueDateSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("NEXT DUE DATE")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
+            SheetSectionLabel("Next Due Date")
             DatePicker("", selection: $nextDueDate, displayedComponents: .date)
                 .datePickerStyle(.compact)
                 .labelsHidden()
@@ -349,26 +339,12 @@ public struct BillEditSheet: View {
     // MARK: - Save
 
     private var saveButton: some View {
-        Button {
+        PrimaryButton(
+            editingRule != nil ? "Save Changes" : "Save Bill",
+            isLoading: isSubmitting
+        ) {
             Task { await save() }
-        } label: {
-            HStack(spacing: 8) {
-                if isSubmitting {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                }
-                Text(editingRule != nil ? "Save Changes" : "Save Bill")
-                    .font(SpendWiseFont.subheadline)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background(SpendWiseColors.accentBlue)
-            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .disabled(isSubmitting)
         .padding(.top, SpendWiseSpacing.sm)
     }
 
@@ -407,7 +383,7 @@ public struct BillEditSheet: View {
         } else {
             HapticFeedback.error()
             if errorMessage == nil {
-                errorMessage = "Failed to save. Please try again."
+                errorMessage = "That bill did not save. Check the details and try again."
             }
         }
     }

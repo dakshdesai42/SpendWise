@@ -180,7 +180,7 @@ public final class CategoryViewModel {
             } catch {
                 // Roll back to previous state on failure.
                 categories = previousCategories
-                errorMessage = "Failed to save category order. Please try again."
+                errorMessage = Strings.Categories.failedToSaveOrder
                 return
             }
         }

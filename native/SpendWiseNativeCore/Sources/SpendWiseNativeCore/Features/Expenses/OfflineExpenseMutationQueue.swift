@@ -91,17 +91,23 @@ public actor OfflineExpenseMutationQueue {
         switch mutation.type {
         case .add, .update:
             guard mutation.expense != nil else {
+                #if DEBUG
                 print("[OfflineQueue] Rejected \(mutation.type) mutation: missing expense")
+                #endif
                 return
             }
         case .delete:
             guard mutation.expenseId != nil else {
+                #if DEBUG
                 print("[OfflineQueue] Rejected delete mutation: missing expenseId")
+                #endif
                 return
             }
         }
         guard !mutation.userId.isEmpty, !mutation.month.isEmpty else {
+            #if DEBUG
             print("[OfflineQueue] Rejected mutation: empty userId or month")
+            #endif
             return
         }
         allMutations.append(mutation)

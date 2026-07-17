@@ -1,6 +1,18 @@
 import Foundation
 import Observation
 
+public struct DailySpend: Identifiable, Equatable, Sendable {
+    public let date: Date
+    public let total: Decimal
+
+    public var id: Date { date }
+
+    public init(date: Date, total: Decimal) {
+        self.date = date
+        self.total = total
+    }
+}
+
 public struct MonthlyTrendPoint: Identifiable, Equatable {
     public var id: String { month }
     public let month: String
@@ -24,12 +36,34 @@ public final class DashboardViewModel {
     public private(set) var totalIncome: Decimal = 0
     public private(set) var transactionCount: Int = 0
     public private(set) var upcomingBills: [UpcomingBill] = []
+
+    /// PERSONAL CASHFLOW MEMORY: "after known bills and goals, you can
+    /// safely spend ₹X until payday." Computed from state this VM already
+    /// carries + the on-device cashflow profile. nil until a budget exists.
+    public var cashflowVerdict: CashflowVerdict? {
+        guard let budget = monthlyBudget, budget > 0 else { return nil }
+        let reserve = activeGoals
+            .filter { !$0.isCompleted && $0.deadline != nil }
+            .compactMap(\.requiredPerDay)
+            .reduce(Decimal.zero, +)
+        return CashflowCalculator.verdict(
+            profile: CashflowMemoryStore.shared.profile,
+            budgetRemaining: budget - budgetSpent,
+            upcomingBills: upcomingBills,
+            goalDailyReserve: reserve
+        )
+    }
     public private(set) var upcomingBillsTotal: Decimal = 0
     public private(set) var monthlyBudget: Decimal?
     public private(set) var budgetInsights: BudgetInsights?
     public private(set) var monthlyRecap: MonthlyRecap?
     public private(set) var categoryBreakdown: [(category: String, amount: Decimal)] = []
     public private(set) var recentExpenses: [Expense] = []
+    /// Everything logged today (expenses only) — Home's "Today" diary.
+    public private(set) var todayExpenses: [Expense] = []
+    /// Spending per day for the trailing 7 days (oldest first). Spans the
+    /// month boundary using the previous month's expenses when needed.
+    public private(set) var lastSevenDays: [DailySpend] = []
     public private(set) var monthlyTrends: [MonthlyTrendPoint] = []
     public private(set) var monthOverMonthInsights: [MonthOverMonthInsight] = []
     public private(set) var merchantInsights: [MerchantInsight] = []
@@ -66,6 +100,9 @@ public final class DashboardViewModel {
         }
     }
     @ObservationIgnored private var loadRequestID = 0
+    /// Perf funnel: home_load_time_ms fires once per session, on the first
+    /// successful load only (later loads are refreshes, not "opening Home").
+    @ObservationIgnored private var hasTrackedFirstLoadTime = false
     @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored private var lastSuccessfulMonth: String?
 
@@ -160,6 +197,7 @@ public final class DashboardViewModel {
         activeLoadTask = nil
         loadRequestID += 1
         let requestID = loadRequestID
+        let loadStartedAt = Date()
         isLoading = true
         errorMessage = nil
         defer {
@@ -177,6 +215,17 @@ public final class DashboardViewModel {
         lastUserId = userId
         lastMonth = month
         lastCurrencyCode = currencyCode
+
+        // LAUNCH SPEED: on a cold start, paint Home from the last saved
+        // snapshot instantly — real content, milliseconds, no spinner-first
+        // frame. The network load below then refreshes it in place (and the
+        // sync strip is already honest about that).
+        if currentMonthExpenses.isEmpty,
+           let cached = DashboardSnapshotCache.load(userId: userId, month: month) {
+            monthlyBudget = cached.monthlyBudget
+            currentMonthExpenses = cached.expenses
+            refreshCurrentMonthDerivedState(referenceDate: referenceDate, currencyCode: cached.currencyCode)
+        }
 
         do {
             var didHaveSupplementaryFailure = false
@@ -270,16 +319,36 @@ public final class DashboardViewModel {
             }
 
             if didHaveSupplementaryFailure {
-                errorMessage = "Home is showing the latest core totals. Some supporting sections need another refresh."
+                errorMessage = Strings.Dashboard.partialRefreshFailed
             }
+            // Previous-month expenses just arrived — refresh the 7-day strip
+            // so its window is correct across the month boundary.
+            recomputeLastSevenDays(referenceDate: referenceDate)
             lastSuccessfulMonth = month
+            DashboardSnapshotCache.save(
+                userId: userId,
+                month: month,
+                currencyCode: currencyCode,
+                expenses: currentMonthExpenses,
+                monthlyBudget: monthlyBudget
+            )
             lastUpdatedAt = Date()
+
+            if !hasTrackedFirstLoadTime {
+                hasTrackedFirstLoadTime = true
+                let ms = Int(Date().timeIntervalSince(loadStartedAt) * 1000)
+                AnalyticsTracker.shared.track(.homeLoadTime(ms: ms))
+            }
 
             // Write snapshot for home screen widget
             WidgetDataWriter.writeSnapshot(
                 expenses: currentMonthExpenses,
                 monthlyBudget: monthlyBudget,
-                currencyCode: currencyCode
+                currencyCode: currencyCode,
+                safeToSpendToday: budgetInsights?.safeToSpendToday,
+                upcomingBills: upcomingBills,
+                weekBars: lastSevenDays.map(\.total),
+                momPercentChange: monthOverMonthTotalPercent
             )
         } catch {
             guard requestID == loadRequestID else { return }
@@ -304,25 +373,27 @@ public final class DashboardViewModel {
         let shortFormatter = DateFormatter()
         shortFormatter.dateFormat = "MMM"
 
-        // Load all 6 months in parallel and surface failure instead of quietly zeroing them out.
+        // Load compact monthly aggregates instead of six full months of raw
+        // expense documents. Home only needs totals for this chart; raw rows
+        // are reserved for the current/previous month sections that need them.
         let service = expensesService
-        let loadedData = await withTaskGroup(of: (String, Result<[Expense], Error>).self) { group in
+        let loadedData = await withTaskGroup(of: (String, Result<MonthlySummary, Error>).self) { group in
             for m in months {
                 group.addTask {
                     do {
-                        let expenses = try await service.expenses(userId: userId, month: m)
-                        return (m, .success(expenses))
+                        let summary = try await service.monthlySummary(userId: userId, month: m)
+                        return (m, .success(summary))
                     } catch {
                         return (m, .failure(error))
                     }
                 }
             }
-            var results: [String: [Expense]] = [:]
+            var results: [String: MonthlySummary] = [:]
             var hadFailure = false
             for await (month, result) in group {
                 switch result {
-                case .success(let expenses):
-                    results[month] = expenses
+                case .success(let summary):
+                    results[month] = summary
                 case .failure:
                     hadFailure = true
                 }
@@ -330,27 +401,26 @@ public final class DashboardViewModel {
             return (results, hadFailure)
         }
 
-        let (expensesByMonth, hadFailure) = loadedData
+        let (summariesByMonth, hadFailure) = loadedData
         guard !hadFailure else {
             return ([], true)
         }
 
         var points: [MonthlyTrendPoint] = []
         for m in months {
-            let expenses = expensesByMonth[m] ?? []
-            let spending = expenses.filter { $0.type == .expense }.reduce(Decimal.zero) {
-                $0 + $1.amount
-            }
-            let income = expenses.filter { $0.type == .income }.reduce(Decimal.zero) {
-                $0 + $1.amount
-            }
+            let summary = summariesByMonth[m] ?? .empty
             let label: String
             if let date = MonthKeyNavigator.date(from: m, calendar: calendar) {
                 label = shortFormatter.string(from: date)
             } else {
                 label = m
             }
-            points.append(MonthlyTrendPoint(month: m, label: label, spending: spending, income: income))
+            points.append(MonthlyTrendPoint(
+                month: m,
+                label: label,
+                spending: summary.totalSpentHome,
+                income: summary.totalIncome
+            ))
         }
         return (points, false)
     }
@@ -430,6 +500,45 @@ public final class DashboardViewModel {
 
     // MARK: - Category Lookup
 
+    public func endOfDayReviewSnapshot(
+        referenceDate: Date = Date(),
+        currencyCode: String? = nil
+    ) -> EndOfDayReviewSnapshot {
+        let calendar = Calendar.current
+        let todayExpenses = currentMonthExpenses.filter {
+            $0.type == .expense && calendar.isDate($0.date, inSameDayAs: referenceDate)
+        }
+
+        let total = todayExpenses.reduce(Decimal.zero) { $0 + $1.amount }
+        let categoryTotals = todayExpenses.reduce(into: [String: Decimal]()) { totals, expense in
+            totals[expense.category, default: Decimal.zero] += expense.amount
+        }
+        let merchantTotals = todayExpenses.reduce(into: [String: Decimal]()) { totals, expense in
+            totals[expense.cleanedMerchantName, default: Decimal.zero] += expense.amount
+        }
+
+        let topCategoryName = categoryTotals
+            .max { $0.value < $1.value }
+            .map { categoryDisplayName(for: $0.key) }
+        let topMerchantName = merchantTotals
+            .max { $0.value < $1.value }
+            .map { $0.key }
+        let uncategorizedCount = todayExpenses.filter {
+            let category = $0.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return category.isEmpty || category == "other"
+        }.count
+
+        return EndOfDayReviewSnapshot(
+            expenseCount: todayExpenses.count,
+            totalSpent: total,
+            currencyCode: currencyCode ?? lastCurrencyCode,
+            topCategoryName: topCategoryName,
+            topMerchantName: topMerchantName,
+            uncategorizedCount: uncategorizedCount,
+            possibleSplitCount: todayExpenses.filter(isPossibleSplitCandidate).count
+        )
+    }
+
     /// Resolves a category key (system ID or name) to a display name using the
     /// user's actual category entities. Falls back to `CategoryIcon.info` for
     /// legacy/string lookups when no entity match is found.
@@ -444,6 +553,29 @@ public final class DashboardViewModel {
         }
         // Fall back to the static icon mapper
         return CategoryIcon.info(for: key).label
+    }
+
+    private func isPossibleSplitCandidate(_ expense: Expense) -> Bool {
+        let category = expense.category.lowercased()
+        let merchant = expense.cleanedMerchantName.lowercased()
+        let note = expense.note.lowercased()
+        let combined = "\(merchant) \(note)"
+
+        if expense.isRecurring { return false }
+        if ["subscription", "health", "education"].contains(category) { return false }
+
+        let socialCategories: Set<String> = [
+            "food", "dining", "restaurant", "transport", "travel",
+            "entertainment", "rent", "shopping"
+        ]
+        if socialCategories.contains(category) { return true }
+
+        let socialSignals = [
+            "dinner", "lunch", "brunch", "cafe", "coffee", "pizza",
+            "restaurant", "bar", "uber", "lyft", "taxi", "cab", "hotel",
+            "airbnb", "tickets", "movie", "groceries", "party"
+        ]
+        return socialSignals.contains { combined.contains($0) }
     }
 
     private func handleExpenseMutation(_ event: ExpenseMutationEvent) {
@@ -508,6 +640,11 @@ public final class DashboardViewModel {
                 .sorted { $0.date > $1.date }
                 .prefix(5)
         )
+        let calendar = Calendar.current
+        todayExpenses = currentMonthExpenses
+            .filter { $0.type == .expense && calendar.isDateInToday($0.date) }
+            .sorted { $0.date > $1.date }
+        recomputeLastSevenDays(referenceDate: referenceDate)
 
         if previousMonthKey != nil {
             monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
@@ -539,8 +676,42 @@ public final class DashboardViewModel {
         WidgetDataWriter.writeSnapshot(
             expenses: currentMonthExpenses,
             monthlyBudget: monthlyBudget,
-            currencyCode: currencyCode
+            currencyCode: currencyCode,
+            safeToSpendToday: budgetInsights?.safeToSpendToday,
+            upcomingBills: upcomingBills,
+            weekBars: lastSevenDays.map(\.total),
+            momPercentChange: monthOverMonthTotalPercent
         )
+    }
+
+    /// Total spend this month vs last, as a signed percent (-12 = 12% less).
+    private var monthOverMonthTotalPercent: Double? {
+        guard monthlyTrends.count >= 2,
+              let last = monthlyTrends.last else { return nil }
+        let previous = monthlyTrends[monthlyTrends.count - 2]
+        guard previous.spending > 0 else { return nil }
+        let ratio = NSDecimalNumber(decimal: last.spending).doubleValue
+            / NSDecimalNumber(decimal: previous.spending).doubleValue
+        return (ratio - 1) * 100
+    }
+
+    /// Trailing 7-day spend, ending at `referenceDate`. Uses both the
+    /// current and previous month's expenses so the window is accurate in
+    /// the first week of a month.
+    private func recomputeLastSevenDays(referenceDate: Date) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: referenceDate)
+
+        var totals: [Date: Decimal] = [:]
+        for expense in currentMonthExpenses + previousMonthExpenses where expense.type == .expense {
+            let day = calendar.startOfDay(for: expense.date)
+            totals[day, default: .zero] += expense.amount
+        }
+
+        lastSevenDays = (0..<7).reversed().compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            return DailySpend(date: day, total: totals[day] ?? .zero)
+        }
     }
 
     private func clearMonthScopedState() {
@@ -553,6 +724,7 @@ public final class DashboardViewModel {
         monthlyRecap = nil
         categoryBreakdown = []
         recentExpenses = []
+        lastSevenDays = []
         monthlyTrends = []
         monthOverMonthInsights = []
         merchantInsights = []
@@ -589,7 +761,7 @@ public final class DashboardViewModel {
         if !fallback.isEmpty {
             return fallback
         }
-        return "Something went wrong."
+        return "Home is showing saved data. Pull to refresh when the connection settles."
     }
 
     private func merge(_ expense: Expense, into expenses: inout [Expense], forMonth targetMonth: String?) -> Bool {

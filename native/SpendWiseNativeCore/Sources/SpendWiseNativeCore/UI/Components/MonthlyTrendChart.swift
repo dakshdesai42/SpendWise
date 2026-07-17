@@ -12,6 +12,7 @@ public struct MonthlyTrendChart: View {
     private let currencyCode: String
     @State private var selectedTab: TrendTab = .spending
     @State private var selectedMonth: String?
+    @State private var tabMotionDirection = 1
 
     public init(trends: [MonthlyTrendPoint], currencyCode: String = "USD") {
         self.trends = trends
@@ -28,60 +29,66 @@ public struct MonthlyTrendChart: View {
     // MARK: - Tab Picker
 
     private var tabPicker: some View {
-        HStack(spacing: 0) {
-            ForEach(TrendTab.allCases, id: \.self) { tab in
-                Button {
-                    withAnimation(SpendWiseAnimation.quick) {
-                        selectedTab = tab
-                        selectedMonth = nil
-                    }
-                    HapticFeedback.light()
-                } label: {
-                    Text(tab.rawValue)
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(selectedTab == tab ? .white : SpendWiseColors.textTertiary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                        .background(
-                            selectedTab == tab
-                                ? accentColor(for: tab).opacity(0.2)
-                                : Color.clear
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
+        SegmentedControl(
+            selection: trendTabSelection,
+            segments: TrendTab.allCases.map { .init(id: $0, label: $0.rawValue) }
+        )
+    }
+
+    private var trendTabSelection: Binding<TrendTab> {
+        Binding(
+            get: { selectedTab },
+            set: { selectTrendTab($0) }
+        )
+    }
+
+    private func selectTrendTab(_ tab: TrendTab) {
+        guard tab != selectedTab else { return }
+        tabMotionDirection = tab == .income ? 1 : -1
+        withAnimation(SpendWiseAnimation.spring) {
+            selectedTab = tab
+            selectedMonth = nil
         }
-        .padding(4)
-        .background(SpendWiseColors.surfaceHover)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm + 3, style: .continuous))
     }
 
     // MARK: - Chart Content
 
     @ViewBuilder
     private var chartContent: some View {
-        switch selectedTab {
-        case .spending:
-            trendChart(
-                valueFor: { $0.spending },
-                color: SpendWiseColors.accentBlue,
-                total: trends.reduce(Decimal.zero) { $0 + $1.spending },
-                label: "Total Spent",
-                comparisonFor: { $0.income },
-                comparisonColor: SpendWiseColors.accentGreen
-            )
-        case .income:
-            trendChart(
-                valueFor: { $0.income },
-                color: SpendWiseColors.accentGreen,
-                total: trends.reduce(Decimal.zero) { $0 + $1.income },
-                label: "Total Earned",
-                comparisonFor: { $0.spending },
-                comparisonColor: SpendWiseColors.accentBlue
-            )
+        Group {
+            switch selectedTab {
+            case .spending:
+                trendChart(
+                    valueFor: { $0.spending },
+                    color: SpendWiseColors.accentBlue,
+                    total: trends.reduce(Decimal.zero) { $0 + $1.spending },
+                    label: "Total Spent",
+                    comparisonFor: { $0.income },
+                    comparisonColor: SpendWiseColors.accentGreen
+                )
+            case .income:
+                trendChart(
+                    valueFor: { $0.income },
+                    color: SpendWiseColors.accentGreen,
+                    total: trends.reduce(Decimal.zero) { $0 + $1.income },
+                    label: "Total Earned",
+                    comparisonFor: { $0.spending },
+                    comparisonColor: SpendWiseColors.accentBlue
+                )
+            }
         }
+        .id(selectedTab)
+        .transition(tabContentTransition)
+        .animation(SpendWiseAnimation.spring, value: selectedTab)
+    }
+
+    private var tabContentTransition: AnyTransition {
+        let insertion: Edge = tabMotionDirection >= 0 ? .trailing : .leading
+        let removal: Edge = tabMotionDirection >= 0 ? .leading : .trailing
+        return .asymmetric(
+            insertion: .move(edge: insertion).combined(with: .opacity),
+            removal: .move(edge: removal).combined(with: .opacity)
+        )
     }
 
     private var currentMonthKey: String {
@@ -197,7 +204,7 @@ public struct MonthlyTrendChart: View {
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                     AxisGridLine()
-                        .foregroundStyle(Color.white.opacity(0.06))
+                        .foregroundStyle(SpendWiseColors.separator)
                     AxisValueLabel {
                         if let doubleVal = value.as(Double.self) {
                             Text(shortCurrency(doubleVal))
@@ -241,13 +248,6 @@ public struct MonthlyTrendChart: View {
     }
 
     // MARK: - Helpers
-
-    private func accentColor(for tab: TrendTab) -> Color {
-        switch tab {
-        case .spending: SpendWiseColors.accentBlue
-        case .income: SpendWiseColors.accentGreen
-        }
-    }
 
     private func shortCurrency(_ value: Double) -> String {
         let symbol = CurrencyFormatter.symbol(for: currencyCode)

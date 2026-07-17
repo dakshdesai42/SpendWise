@@ -12,21 +12,21 @@ final class FirebaseAuthService: AuthActionService {
     }
 
     func loadProfile(userId: String) async throws -> UserProfile {
+        // This runs on the app-startup critical path: one Firestore read,
+        // nothing else. The auth-email reconciliation below used to block
+        // startup with a user.reload() round trip (plus a write when the
+        // email changed) — it now runs in the background instead.
         let doc = try await db.collection("users").document(userId).getDocument()
         guard let data = doc.data() else {
             throw NSError(domain: "FirebaseAuthService", code: 404,
                           userInfo: [NSLocalizedDescriptionKey: "Profile not found."])
         }
-        let liveEmail = try? await currentEmailFromAuthIfAvailable(userId: userId)
         let storedEmail = (data["email"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        if let liveEmail, !liveEmail.isEmpty, liveEmail != storedEmail {
-            try? await db.collection("users").document(userId).setData([
-                "email": liveEmail,
-                "updatedAt": FieldValue.serverTimestamp(),
-            ], merge: true)
-        }
+
+        reconcileAuthEmailInBackground(userId: userId, storedEmail: storedEmail)
+
         // Backward compatibility: try "currency" first, fall back to legacy fields
         let currency = data["currency"] as? String
                      ?? data["hostCurrency"] as? String
@@ -35,10 +35,42 @@ final class FirebaseAuthService: AuthActionService {
         return UserProfile(
             id: userId,
             displayName: data["displayName"] as? String ?? "User",
-            email: liveEmail ?? data["email"] as? String ?? "",
+            email: data["email"] as? String ?? "",
             currency: currency,
-            photoURL: data["photoURL"] as? String
+            photoURL: data["photoURL"] as? String,
+            currentStreak: (data["currentStreak"] as? NSNumber)?.intValue ?? 0,
+            longestStreak: (data["longestStreak"] as? NSNumber)?.intValue ?? 0,
+            lastLogDate: FirestoreHelpers.toDate(data["lastLogDate"])
         )
+    }
+
+    /// Persists the logging streak — the fields have lived on the user doc
+    /// since signup; this is what finally writes to them.
+    func updateStreak(userId: String, streak: StreakState) async throws {
+        var payload: [String: Any] = [
+            "currentStreak": streak.currentStreak,
+            "longestStreak": streak.longestStreak,
+            "updatedAt": FieldValue.serverTimestamp(),
+        ]
+        if let lastLogDate = streak.lastLogDate {
+            payload["lastLogDate"] = Timestamp(date: lastLogDate)
+        }
+        try await db.collection("users").document(userId).setData(payload, merge: true)
+    }
+
+    /// Keeps the Firestore copy of the email in sync with Firebase Auth
+    /// (e.g. after a verified email change) without blocking startup.
+    /// Best-effort: failures are ignored and retried on the next launch.
+    private func reconcileAuthEmailInBackground(userId: String, storedEmail: String) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard let liveEmail = try? await self.currentEmailFromAuthIfAvailable(userId: userId),
+                  !liveEmail.isEmpty, liveEmail != storedEmail else { return }
+            try? await self.db.collection("users").document(userId).setData([
+                "email": liveEmail,
+                "updatedAt": FieldValue.serverTimestamp(),
+            ], merge: true)
+        }
     }
 
     func updateProfile(
@@ -103,7 +135,12 @@ final class FirebaseAuthService: AuthActionService {
                 displayName: cleanDisplayName,
                 email: isEmailChangeRequested ? currentEmail : cleanEmail,
                 currency: currency,
-                photoURL: photoURL
+                photoURL: photoURL,
+                // Carry the streak through so a profile edit never zeroes
+                // the in-memory chip.
+                currentStreak: (existingData["currentStreak"] as? NSNumber)?.intValue ?? 0,
+                longestStreak: (existingData["longestStreak"] as? NSNumber)?.intValue ?? 0,
+                lastLogDate: FirestoreHelpers.toDate(existingData["lastLogDate"])
             ),
             pendingEmailVerificationAddress: isEmailChangeRequested ? cleanEmail : nil
         )
@@ -155,6 +192,42 @@ final class FirebaseAuthService: AuthActionService {
         try await deleteUser(user)
     }
 
+    func deleteAccount(userId: String, credential: AccountDeletionCredential) async throws {
+        switch credential {
+        case .password(let currentPassword):
+            try await deleteAccount(userId: userId, currentPassword: currentPassword)
+
+        case .apple(let idToken, let rawNonce, let authorizationCode):
+            let user = try currentUser(expectedUserId: userId)
+            // Firebase requires a recent sign-in for destructive operations;
+            // the fresh Apple authorization from the delete sheet provides it.
+            let oauthCredential = OAuthProvider.credential(
+                providerID: .apple,
+                idToken: idToken,
+                rawNonce: rawNonce
+            )
+            _ = try await user.reauthenticate(with: oauthCredential)
+
+            // Apple requires revoking Sign in with Apple tokens when the
+            // account is deleted. Best-effort: revocation failing shouldn't
+            // strand the user with a half-deleted account.
+            if let authorizationCode, !authorizationCode.isEmpty {
+                try? await Auth.auth().revokeToken(withAuthorizationCode: authorizationCode)
+            }
+
+            try await deleteUserData(userId: userId)
+            try await deleteUser(user)
+        }
+    }
+
+    /// True when the signed-in user can only prove identity via Apple
+    /// (no password provider on the account).
+    var currentAccountIsAppleOnly: Bool {
+        guard let providers = Auth.auth().currentUser?.providerData else { return false }
+        let ids = providers.map(\.providerID)
+        return ids.contains("apple.com") && !ids.contains("password")
+    }
+
     func signOut() async throws {
         try Auth.auth().signOut()
     }
@@ -191,6 +264,66 @@ final class FirebaseAuthService: AuthActionService {
 
     func sendPasswordReset(email: String) async throws {
         try await Auth.auth().sendPasswordReset(withEmail: email)
+    }
+
+    func signInWithApple(
+        idToken: String,
+        rawNonce: String,
+        displayName: String?,
+        email: String?
+    ) async throws -> String {
+        let credential = OAuthProvider.credential(
+            providerID: .apple,
+            idToken: idToken,
+            rawNonce: rawNonce
+        )
+        let result = try await Auth.auth().signIn(with: credential)
+        let user = result.user
+        let uid = user.uid
+
+        // Apple only shares name/email on the FIRST authorization — persist
+        // them now or lose them. Prefer what Apple gave us, fall back to
+        // whatever Firebase already has.
+        let resolvedName = displayName
+            ?? user.displayName
+            ?? "SpendWise User"
+        let resolvedEmail = (email ?? user.email ?? "").lowercased()
+
+        if user.displayName == nil, displayName != nil {
+            let changeRequest = user.createProfileChangeRequest()
+            changeRequest.displayName = resolvedName
+            try? await changeRequest.commitChanges()
+        }
+
+        // First-time Apple users have no Firestore profile yet — bootstrap
+        // one exactly like the email sign-up path so the rest of the app
+        // (currency, streaks, onboarding) behaves identically.
+        let userRef = db.collection("users").document(uid)
+        let existing = try await userRef.getDocument()
+        if !existing.exists {
+            let defaultCurrency = Locale.current.currency?.identifier ?? "USD"
+            try await userRef.setData([
+                "displayName": resolvedName,
+                "email": resolvedEmail,
+                "currency": defaultCurrency,
+                "currentStreak": 0,
+                "longestStreak": 0,
+                "lastLogDate": NSNull(),
+                "achievements": [String](),
+                "hasSeenOnboarding": false,
+                "createdAt": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp(),
+            ])
+        } else if displayName != nil || email != nil {
+            // Re-authorization that still carried identity info — keep the
+            // profile fresh without clobbering unrelated fields.
+            var update: [String: Any] = ["updatedAt": FieldValue.serverTimestamp()]
+            if let displayName { update["displayName"] = displayName }
+            if !resolvedEmail.isEmpty { update["email"] = resolvedEmail }
+            try await userRef.setData(update, merge: true)
+        }
+
+        return uid
     }
 
     private func currentUser(expectedUserId: String? = nil) throws -> User {
@@ -288,7 +421,9 @@ final class FirebaseAuthService: AuthActionService {
         let userRef = db.collection("users").document(userId)
         try await deleteProfilePhotoIfPresent(userId: userId)
         try await deletePlaidArtifactsIfPresent(userRef: userRef)
-        for collection in [
+        // Subcollections are independent — delete them concurrently instead
+        // of serially (was ~11 sequential round-trip chains).
+        let collections = [
             "expenses",
             "recurringExpenses",
             "recurringSkips",
@@ -299,8 +434,26 @@ final class FirebaseAuthService: AuthActionService {
             "devices",
             "notificationQueue",
             "bankConnections",
-        ] {
-            try await deleteCollection(userRef.collection(collection))
+            "friends",
+        ]
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for collection in collections {
+                group.addTask { [self] in
+                    try await deleteCollection(userRef.collection(collection))
+                }
+            }
+            // Split data lives in ROOT collections (not under users/{uid}), so
+            // it isn't covered above. Delete everything this user authored —
+            // the rules permit deleting your own `createdBy` docs — so account
+            // deletion leaves none of their data behind. (Co-participants' views
+            // of these shared records go away too, which is the correct
+            // consequence of the user erasing their data.)
+            for rootCollection in ["splitExpenses", "settlements", "splitGroups"] {
+                group.addTask { [self] in
+                    try await deleteQuery(db.collection(rootCollection).whereField("createdBy", isEqualTo: userId))
+                }
+            }
+            try await group.waitForAll()
         }
         try await userRef.delete()
     }
@@ -338,8 +491,14 @@ final class FirebaseAuthService: AuthActionService {
     }
 
     private func deleteCollection(_ collection: CollectionReference, batchSize: Int = 200) async throws {
+        try await deleteQuery(collection, batchSize: batchSize)
+    }
+
+    /// Batch-deletes every document matched by a query (used for both whole
+    /// subcollections and `createdBy`-filtered root collections).
+    private func deleteQuery(_ query: Query, batchSize: Int = 200) async throws {
         while true {
-            let snapshot = try await collection.limit(to: batchSize).getDocuments()
+            let snapshot = try await query.limit(to: batchSize).getDocuments()
             let documents = snapshot.documents
             guard !documents.isEmpty else { return }
 

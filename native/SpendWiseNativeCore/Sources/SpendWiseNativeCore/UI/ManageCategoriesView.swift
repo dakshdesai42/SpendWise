@@ -48,7 +48,7 @@ public struct ManageCategoriesView: View {
             .padding(.horizontal, SpendWiseSpacing.xl)
             .padding(.top, SpendWiseSpacing.sm)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
         .sheet(item: $editingCategory) { cat in
             CategoryEditSheet(type: cat.type, editingCategory: cat) { name, icon, colorHex in
                 await viewModel.updateCategory(categoryId: cat.id, name: name, icon: icon, colorHex: colorHex)
@@ -94,14 +94,14 @@ public struct ManageCategoriesView: View {
             } label: {
                 HStack(spacing: SpendWiseSpacing.sm) {
                     Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                     Text("Add Category")
                         .font(SpendWiseFont.callout)
                 }
                 .foregroundStyle(SpendWiseColors.accentBlue)
                 .padding(.vertical, SpendWiseSpacing.sm)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.spendWiseTappable)
         }
     }
 
@@ -116,30 +116,27 @@ public struct ManageCategoriesView: View {
                         Task { await viewModel.reorder(userId: userId, type: type, fromIndex: index, toIndex: index - 1) }
                     } label: {
                         Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(SpendWiseFont.scaled(size: 10, weight: .bold))
                             .foregroundStyle(index > 0 ? SpendWiseColors.textSecondary : SpendWiseColors.textTertiary.opacity(0.3))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.spendWiseTappable)
                     .disabled(index == 0)
 
                     Button {
                         Task { await viewModel.reorder(userId: userId, type: type, fromIndex: index, toIndex: index + 1) }
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(SpendWiseFont.scaled(size: 10, weight: .bold))
                             .foregroundStyle(index < count - 1 ? SpendWiseColors.textSecondary : SpendWiseColors.textTertiary.opacity(0.3))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.spendWiseTappable)
                     .disabled(index >= count - 1)
                 }
                 .frame(width: 20)
 
-                ZStack {
-                    Circle()
-                        .fill(Color(hex: cat.colorHex).opacity(0.15))
-                        .frame(width: 40, height: 40)
+                SpendWiseIconContainer(size: 40, accent: Color(hex: cat.colorHex), style: .category) {
                     Image(systemName: cat.icon)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                         .foregroundStyle(Color(hex: cat.colorHex))
                 }
 
@@ -160,19 +157,19 @@ public struct ManageCategoriesView: View {
                     editingCategory = cat
                 } label: {
                     Image(systemName: "pencil")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(SpendWiseFont.scaled(size: 14, weight: .medium))
                         .foregroundStyle(SpendWiseColors.textSecondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.spendWiseTappable)
 
                 Button {
                     archiveConfirmId = cat.id
                 } label: {
                     Image(systemName: "archivebox")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(SpendWiseFont.scaled(size: 14, weight: .medium))
                         .foregroundStyle(SpendWiseColors.textTertiary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.spendWiseTappable)
             }
         }
     }
@@ -189,11 +186,11 @@ public struct ManageCategoriesView: View {
                         .font(SpendWiseFont.headline)
                         .foregroundStyle(SpendWiseColors.textSecondary)
                     Image(systemName: showArchived ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.textTertiary)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.spendWiseTappable)
 
             if showArchived {
                 ForEach(viewModel.archivedCategories) { cat in
@@ -204,7 +201,7 @@ public struct ManageCategoriesView: View {
                                     .fill(Color(hex: cat.colorHex).opacity(0.08))
                                     .frame(width: 40, height: 40)
                                 Image(systemName: cat.icon)
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                                     .foregroundStyle(Color(hex: cat.colorHex).opacity(0.5))
                             }
 
@@ -222,10 +219,10 @@ public struct ManageCategoriesView: View {
                                     .foregroundStyle(SpendWiseColors.accentBlue)
                                     .padding(.horizontal, SpendWiseSpacing.md)
                                     .padding(.vertical, SpendWiseSpacing.sm)
-                                    .background(SpendWiseColors.accentBlue.opacity(0.1))
+                                    .background(SpendWiseColors.blueSelectedSurface)
                                     .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.spendWiseTappable)
                         }
                     }
                 }

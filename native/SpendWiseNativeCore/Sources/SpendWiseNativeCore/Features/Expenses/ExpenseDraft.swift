@@ -1,5 +1,13 @@
 import Foundation
 
+public enum MerchantCleanup {
+    public static func cleanedDisplayName(for merchant: String) -> String {
+        let trimmed = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return MerchantIdentityResolver.identity(forMerchant: trimmed)?.displayName ?? trimmed
+    }
+}
+
 public struct ExpenseDraft: Equatable, Sendable {
     public var amount: Decimal
     public var amountHome: Decimal?

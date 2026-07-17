@@ -8,6 +8,9 @@ public struct BudgetEditSheet: View {
     @State private var overallText: String = "0.00"
     @State private var isSaving = false
     @State private var errorMessage: String?
+    /// Which row the keypad is editing. One keypad, many rows.
+    @State private var selectedRowId: UUID?
+    @State private var engine = AmountKeypadEngine()
 
     private let currencyCode: String
     private let availableCategories: [String]
@@ -39,20 +42,34 @@ public struct BudgetEditSheet: View {
     public var body: some View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                    SheetHero(
+                        icon: "chart.pie.fill",
+                        tint: SpendWiseColors.accentBlue,
+                        title: "Monthly Budget",
+                        subtitle: "One overall limit, split across the categories you care about."
+                    )
                     totalCard
                     if let error = errorMessage {
                         errorBanner(error)
                     }
                     categoriesSection
                     addCategoryButton
-                    saveButton
                 }
                 .padding(.horizontal, SpendWiseSpacing.xl)
                 .padding(.top, SpendWiseSpacing.md)
                 .padding(.bottom, 40)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MoneySheetDock(
+                    accent: SpendWiseColors.accentBlue,
+                    keypadVisible: selectedRowId != nil,
+                    onKey: { key in handleKeypad(key) }
+                ) {
+                    saveButton
+                }
+            }
+            .spendWiseScreenBackground()
             .navigationTitle("Edit Budget")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -69,7 +86,6 @@ public struct BudgetEditSheet: View {
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             #endif
         }
         .onAppear { recalculateOverall() }
@@ -80,12 +96,9 @@ public struct BudgetEditSheet: View {
     private var totalCard: some View {
         GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("TOTAL BUDGET")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .tracking(1)
+                SheetSectionLabel("Total Budget")
                 Text(overallText)
-                    .font(SpendWiseFont.largeTitle(34))
+                    .font(SpendWiseFont.heroAmountCompact)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .contentTransition(.numericText())
                 Text("Auto-calculated from categories")
@@ -99,13 +112,15 @@ public struct BudgetEditSheet: View {
 
     private var categoriesSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            Text("CATEGORIES")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
+            SheetSectionLabel("Categories")
 
-            ForEach(categoryRows) { row in
-                editCategoryRow(row)
+            VStack(spacing: 0) {
+                ForEach(Array(categoryRows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 {
+                        Divider().overlay(SpendWiseColors.separator)
+                    }
+                    editCategoryRow(row)
+                }
             }
 
             if categoryRows.isEmpty {
@@ -137,70 +152,79 @@ public struct BudgetEditSheet: View {
                         .font(SpendWiseFont.callout)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 10, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.textTertiary)
                 }
             }
 
             Spacer()
 
-            TextField("0.00", text: Binding(
-                get: { row.amount },
-                set: { setCategoryAmount(id: row.id, amount: $0) }
-            ))
-            .font(SpendWiseFont.amount)
-            .foregroundStyle(SpendWiseColors.textPrimary)
-            .multilineTextAlignment(.trailing)
-            #if os(iOS)
-            .keyboardType(.decimalPad)
-            #endif
-            .tint(SpendWiseColors.accentBlue)
-            .frame(width: 100)
+            Button {
+                HapticFeedback.selection()
+                withAnimation(SpendWiseAnimation.standard) {
+                    selectRow(row)
+                }
+            } label: {
+                Text(rowDisplayAmount(row))
+                    .font(SpendWiseFont.amount)
+                    .foregroundStyle(
+                        row.amount.isEmpty && selectedRowId != row.id
+                            ? SpendWiseColors.textTertiary
+                            : SpendWiseColors.textPrimary
+                    )
+                    .contentTransition(.numericText())
+                    .frame(minWidth: 84, alignment: .trailing)
+                    .padding(.horizontal, SpendWiseSpacing.sm)
+                    .padding(.vertical, 6)
+                    .background(
+                        selectedRowId == row.id
+                            ? SpendWiseColors.accentBlue.opacity(0.1)
+                            : Color.clear
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                            .strokeBorder(
+                                selectedRowId == row.id
+                                    ? SpendWiseColors.accentBlue.opacity(0.5)
+                                    : SpendWiseColors.surfaceBorder,
+                                lineWidth: selectedRowId == row.id ? 1.2 : 0.5
+                            )
+                    )
+            }
+            .buttonStyle(.spendWiseTappable)
+            .accessibilityLabel("\(displayName(row.name)) budget: \(row.amount.isEmpty ? "not set" : row.amount). Tap to edit with keypad.")
 
             Button {
                 HapticFeedback.light()
                 removeCategory(id: row.id)
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 18))
+                    .font(SpendWiseFont.scaled(size: 18))
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.spendWiseTappable)
         }
         .padding(.vertical, SpendWiseSpacing.md)
-        .padding(.horizontal, SpendWiseSpacing.lg)
-        .glassEffect(.regular, in: .rect(cornerRadius: SpendWiseRadius.md))
     }
 
     // MARK: - Add Category
 
     private var addCategoryButton: some View {
-        Button {
-            HapticFeedback.light()
+        SecondaryButton("Add Category", icon: "plus") {
             let usedNames = Set(categoryRows.map { $0.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
             let nextAvailable = availableCategories.first { !usedNames.contains($0) } ?? ""
             categoryRows.append(BudgetCategoryRow(name: nextAvailable, amount: ""))
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                Text("Add Category")
-                    .font(SpendWiseFont.callout)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .glassEffect(.regular.tint(.blue).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
         }
-        .buttonStyle(.plain)
         .disabled(categoryRows.count >= availableCategories.count)
     }
 
     // MARK: - Save
 
     private var saveButton: some View {
-        Button {
-            HapticFeedback.medium()
+        PrimaryButton("Save Budget", isLoading: isSaving) {
+            commitSelectedRow()
+            selectedRowId = nil
             Task {
                 isSaving = true
                 defer { isSaving = false }
@@ -226,27 +250,11 @@ public struct BudgetEditSheet: View {
                 } else {
                     HapticFeedback.error()
                     if errorMessage == nil {
-                        errorMessage = "Failed to save budget."
+                        errorMessage = Strings.Budget.failedToSaveBudget
                     }
                 }
             }
-        } label: {
-            HStack(spacing: 8) {
-                if isSaving {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                }
-                Text("Save Budget")
-                    .font(SpendWiseFont.subheadline)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .glassEffect(.regular.tint(.blue).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
         }
-        .buttonStyle(.plain)
-        .disabled(isSaving)
     }
 
     // MARK: - Error Banner
@@ -254,7 +262,7 @@ public struct BudgetEditSheet: View {
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
+                .font(SpendWiseFont.scaled(size: 14))
                 .foregroundStyle(SpendWiseColors.accentOrange)
             Text(message)
                 .font(SpendWiseFont.caption)
@@ -264,6 +272,62 @@ public struct BudgetEditSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SpendWiseColors.accentOrange.opacity(0.1))
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
+    // MARK: - Keypad plumbing
+
+    private func selectRow(_ row: BudgetCategoryRow) {
+        if selectedRowId == row.id {
+            commitSelectedRow()
+            selectedRowId = nil
+            return
+        }
+        selectedRowId = row.id
+        if let value = Decimal(string: row.amount), value > 0 {
+            engine = AmountKeypadEngine(amount: value)
+        } else {
+            engine = AmountKeypadEngine()
+        }
+    }
+
+    private func handleKeypad(_ key: AmountKeypad.Key) {
+        HapticFeedback.light()
+        let finished = engine.handle(key)
+        writeEngineToSelectedRow()
+        if finished {
+            withAnimation(SpendWiseAnimation.standard) {
+                selectedRowId = nil
+            }
+        }
+    }
+
+    /// Rows store plain decimal strings; quick-math expressions are written
+    /// back already evaluated so validation and totals stay simple.
+    private func writeEngineToSelectedRow() {
+        guard let selectedRowId else { return }
+        let stored: String
+        if engine.isCompound {
+            stored = engine.amount.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+        } else {
+            stored = engine.expression
+        }
+        setCategoryAmount(id: selectedRowId, amount: stored)
+    }
+
+    private func commitSelectedRow() {
+        engine.collapse()
+        writeEngineToSelectedRow()
+    }
+
+    /// Live keypad text for the row being edited; grouped value otherwise.
+    private func rowDisplayAmount(_ row: BudgetCategoryRow) -> String {
+        if selectedRowId == row.id, !engine.isEmpty {
+            return engine.displayText
+        }
+        if let value = Decimal(string: row.amount), value > 0 {
+            return AmountKeypadEngine(amount: value).displayText
+        }
+        return row.amount.isEmpty ? "0" : row.amount
     }
 
     // MARK: - State Mutations

@@ -33,6 +33,13 @@ public final class BudgetViewModel {
 
     @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
+    /// Last month's expenses — history for the spending prediction.
+    @ObservationIgnored private var previousMonthExpenses: [Expense] = []
+    public private(set) var isBuildingSuggestion = false
+
+    /// CONNECTED ENGINES: the host points this at the recurring center so
+    /// projections stop pretending the rest of the month's bills are ₹0.
+    public var upcomingBillsAmountProvider: (() -> Decimal)?
     @ObservationIgnored private var lastUserId: String = ""
     @ObservationIgnored private var loadRequestID = 0
     @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
@@ -172,6 +179,14 @@ public final class BudgetViewModel {
                     let expenses = try await expensesService.expenses(userId: userId, month: self.month)
                     guard requestID == self.loadRequestID else { return }
                     self.currentMonthExpenses = expenses
+                    // Best-effort history for the prediction engine — a
+                    // failure here must never block the budget itself.
+                    if let prevMonth = MonthKeyNavigator.previousMonth(from: self.month, calendar: self.calendar) {
+                        self.previousMonthExpenses = (try? await expensesService.expenses(userId: userId, month: prevMonth)) ?? []
+                    } else {
+                        self.previousMonthExpenses = []
+                    }
+                    guard requestID == self.loadRequestID else { return }
                     self.refreshSpendingDerivedState()
                 } else {
                     self.currentMonthExpenses = []
@@ -185,7 +200,7 @@ public final class BudgetViewModel {
                 if didChangeMonth {
                     self.clearMonthScopedState()
                 }
-                self.errorMessage = error.localizedDescription
+                self.errorMessage = Self.userFacingMessage(from: error)
             }
         }
         activeLoadTask = task
@@ -305,7 +320,7 @@ public final class BudgetViewModel {
             try await retryWithBackoff { [budgetService, month] in
                 try await budgetService.saveBudget(userId: userId, month: month, budget: newBudget)
             }
-            AnalyticsTracker.shared.track(.budgetSet(month: month, amount: newBudget.overall, categoryCount: newBudget.categories.count))
+            AnalyticsTracker.shared.track(.budgetSet(month: month, categoryCount: newBudget.categories.count))
             budget = newBudget
             isEditing = false
             editCategories = []
@@ -314,7 +329,7 @@ public final class BudgetViewModel {
             lastUpdatedAt = Date()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
             return false
         }
     }
@@ -339,7 +354,7 @@ public final class BudgetViewModel {
             lastUpdatedAt = Date()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.userFacingMessage(from: error)
             return false
         }
     }
@@ -393,13 +408,76 @@ public final class BudgetViewModel {
     }
 
     private func recalculateInsights() {
+        // The intelligent projection (weekday patterns, history, recency)
+        // rides along when we have expense data; the calculator falls back
+        // to its linear estimate otherwise.
+        let prediction = SpendingPredictionEngine.predict(
+            currentMonthExpenses: currentMonthExpenses,
+            historicalExpenses: previousMonthExpenses,
+            upcomingRecurringAmount: upcomingBillsAmountProvider?() ?? 0,
+            month: month,
+            referenceDate: referenceDateProvider(),
+            calendar: calendar,
+            // ONE FINANCIAL BRAIN: Budget's forecast honours the same payday
+            // Home and Plan already use — no conflicting advice.
+            paydayDay: CashflowMemoryStore.shared.profile.paydayDay
+        )
         insights = BudgetInsightsCalculator.calculate(
             month: month,
             budget: budget?.overall,
             spent: totalSpent,
             referenceDate: referenceDateProvider(),
-            calendar: calendar
+            calendar: calendar,
+            prediction: prediction
         )
+    }
+
+    // MARK: - Smart setup
+
+    /// Rounds a suggested category amount UP to a friendly step, so the
+    /// proposal reads like a human plan ("₹4,500"), not an audit ("₹4,387.23").
+    static func friendlyCeil(_ value: Decimal) -> Decimal {
+        let double = (value as NSDecimalNumber).doubleValue
+        let step: Double = double < 500 ? 10 : (double < 5000 ? 50 : 100)
+        return Decimal((double / step).rounded(.up) * step)
+    }
+
+    /// Builds edit rows from LAST month's real spending — every category
+    /// you actually used, rounded up to friendly numbers. The user reviews
+    /// and saves; nothing is written until they do.
+    @discardableResult
+    public func startEditingFromLastMonth(userId: String) async -> Bool {
+        guard let expensesService, !isBuildingSuggestion else { return false }
+        isBuildingSuggestion = true
+        defer { isBuildingSuggestion = false }
+
+        guard let prevMonth = MonthKeyNavigator.previousMonth(from: month, calendar: calendar),
+              let expenses = try? await expensesService.expenses(userId: userId, month: prevMonth) else {
+            errorMessage = "Couldn't read last month's spending."
+            return false
+        }
+
+        let summary = BudgetSpendingCalculator.summarize(expenses)
+        guard summary.totalSpent > 0 else {
+            errorMessage = "No spending found last month to start from."
+            return false
+        }
+
+        editCategories = summary.categoryTotals
+            .sorted { $0.value > $1.value }
+            .prefix(8)
+            .map { entry in
+                BudgetCategoryRow(
+                    name: entry.key,
+                    amount: NSDecimalNumber(decimal: Self.friendlyCeil(entry.value)).stringValue
+                )
+            }
+        let overall = editCategories
+            .compactMap { Decimal(string: $0.amount) }
+            .reduce(Decimal.zero, +)
+        editOverall = NSDecimalNumber(decimal: overall).stringValue
+        isEditing = true
+        return true
     }
 
     private func handleExpenseMutation(_ event: ExpenseMutationEvent) {
@@ -429,6 +507,25 @@ public final class BudgetViewModel {
         spentByCategory = summary.categoryTotals
         totalSpent = summary.totalSpent
         recalculateInsights()
+    }
+
+    private static func userFacingMessage(from error: Error) -> String {
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = fallback.lowercased()
+        if normalized.contains("offline")
+            || normalized.contains("network")
+            || normalized.contains("internet")
+            || normalized.contains("connection") {
+            return "Budget is showing saved data. Pull to refresh when you're back online."
+        }
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+        return fallback.isEmpty
+            ? "Budget is showing saved data. Try again in a moment."
+            : fallback
     }
 
     private func merge(_ expense: Expense) -> Bool {

@@ -89,7 +89,6 @@ public enum AvoidableSpendCalculator {
         let totalWeeks = max(1, (calendar.dateComponents([.day], from: startOfFirstWeek, to: latest).day ?? 0) / 7 + 1)
 
         return (0..<totalWeeks).map { weekIndex in
-            let weekStart = weekStarts[weekIndex] ?? calendar.date(byAdding: .day, value: weekIndex * 7, to: startOfFirstWeek)!
             return AvoidableSpendSummary.WeeklyAvoidable(
                 weekNumber: weekIndex + 1,
                 label: "Wk \(weekIndex + 1)",

@@ -10,13 +10,14 @@ public enum MerchantIntelligenceCalculator {
         previousExpenses: [Expense],
         limit: Int = 5
     ) -> [MerchantInsight] {
-        let currentByMerchant = groupByMerchant(currentExpenses)
+        let currentByMerchant = groupByMerchantIdentity(currentExpenses)
         let previousTotals = previousTotalsByMerchant(previousExpenses)
 
         var insights: [MerchantInsight] = []
         insights.reserveCapacity(currentByMerchant.count)
 
-        for (merchant, expenses) in currentByMerchant {
+        for (merchantId, group) in currentByMerchant {
+            let expenses = group.expenses
             // Single pass: totals, counts, and category histogram in one traversal.
             var totalSpent: Decimal = .zero
             var categoryCounts: [String: Int] = [:]
@@ -34,7 +35,7 @@ public enum MerchantIntelligenceCalculator {
             let count = expenses.count
             let average = count > 0 ? totalSpent / Decimal(count) : .zero
 
-            let previousTotal = previousTotals[merchant]
+            let previousTotal = previousTotals[merchantId]
 
             let trend: MerchantInsight.Trend
             if let prev = previousTotal {
@@ -56,7 +57,7 @@ public enum MerchantIntelligenceCalculator {
             }
 
             insights.append(MerchantInsight(
-                merchant: merchant,
+                merchant: group.displayName,
                 totalSpent: totalSpent,
                 transactionCount: count,
                 averageAmount: average,
@@ -72,11 +73,18 @@ public enum MerchantIntelligenceCalculator {
             .map { $0 }
     }
 
-    private static func groupByMerchant(_ expenses: [Expense]) -> [String: [Expense]] {
-        var groups: [String: [Expense]] = [:]
+    private struct MerchantGroup {
+        var displayName: String
+        var expenses: [Expense]
+    }
+
+    private static func groupByMerchantIdentity(_ expenses: [Expense]) -> [String: MerchantGroup] {
+        var groups: [String: MerchantGroup] = [:]
         for expense in expenses where expense.type == .expense {
-            let name = expense.cleanedMerchantName
-            groups[name, default: []].append(expense)
+            let identity = MerchantIdentityResolver.identity(for: expense)
+            var group = groups[identity.id] ?? MerchantGroup(displayName: identity.displayName, expenses: [])
+            group.expenses.append(expense)
+            groups[identity.id] = group
         }
         return groups
     }
@@ -86,7 +94,7 @@ public enum MerchantIntelligenceCalculator {
     private static func previousTotalsByMerchant(_ expenses: [Expense]) -> [String: Decimal] {
         var totals: [String: Decimal] = [:]
         for expense in expenses where expense.type == .expense {
-            totals[expense.cleanedMerchantName, default: .zero] += expense.amount
+            totals[MerchantIdentityResolver.identity(for: expense).id, default: .zero] += expense.amount
         }
         return totals
     }

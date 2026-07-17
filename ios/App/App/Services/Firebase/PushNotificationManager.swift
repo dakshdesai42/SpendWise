@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import SpendWiseNativeCore
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -18,6 +19,8 @@ actor PushNotificationManager {
     private let nudgesEnabledDefaultsKey = "spendwise.push.nudges.enabled"
     private var boundUserId: String?
     private var currentFCMToken: String?
+    private var lastSyncedAt: Date?
+    private var lastSyncError: String?
 
     init(
         notificationCenter: UNUserNotificationCenter = .current(),
@@ -107,8 +110,51 @@ actor PushNotificationManager {
 
         do {
             try await deviceStore.upsertDeviceRegistration(userId: boundUserId, record: record)
+            lastSyncedAt = Date()
+            lastSyncError = nil
         } catch {
+            lastSyncError = error.localizedDescription
+            CrashReporter.shared.record(error, context: "push.upsert_device_registration")
+            #if DEBUG
             print("[PushNotificationManager] Failed to upsert device registration: \(error.localizedDescription)")
+            #endif
+        }
+    }
+
+    /// Settings' self-diagnosis of the push pipeline.
+    func healthSnapshot() async -> PushNotificationHealth {
+        let settings = await notificationCenter.notificationSettings()
+        let token = currentFCMToken ?? ""
+        return PushNotificationHealth(
+            authorizationStatus: authorizationStatusString(settings.authorizationStatus),
+            hasToken: !token.isEmpty,
+            tokenSuffix: token.isEmpty ? nil : String(token.suffix(6)),
+            registeredForUser: boundUserId != nil,
+            lastSyncedAt: lastSyncedAt,
+            lastSyncError: lastSyncError
+        )
+    }
+
+    /// End-to-end push self-test: queues a notification document that the
+    /// SAME Cloud Function pipeline used by Split pushes delivers back to
+    /// this user's devices (runs every 5 minutes). If the test arrives,
+    /// the entire chain — device doc, FCM token, APNs key, functions —
+    /// is proven working; if not, the queue doc's status/errorMessage
+    /// says exactly which link failed.
+    func sendTestPush() async -> String {
+        guard let boundUserId else {
+            return "Sign in first — pushes are registered per account."
+        }
+        await syncRegistration()
+        guard let token = currentFCMToken, !token.isEmpty else {
+            return "No push token yet. Check the permission above, then try again."
+        }
+        do {
+            try await deviceStore.enqueueSelfTest(userId: boundUserId)
+            return "Test queued — it should arrive as a push within 5 minutes. If it doesn't, check the Firebase function logs for 'self_test'."
+        } catch {
+            CrashReporter.shared.record(error, context: "push.self_test_enqueue")
+            return "Couldn't queue the test: \(error.localizedDescription)"
         }
     }
 

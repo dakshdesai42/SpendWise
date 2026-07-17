@@ -42,20 +42,13 @@ public struct CategoryEditSheet: View {
 
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.xxl) {
-                // Header
-                HStack {
-                    Text(editingCategory != nil ? "Edit Category" : "New Category")
-                        .font(SpendWiseFont.title2)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                SheetHero(
+                    icon: "square.grid.2x2.fill",
+                    tint: SpendWiseColors.accentBlue,
+                    title: editingCategory != nil ? "Edit Category" : "New Category",
+                    subtitle: "Pick a name, an icon, and a color."
+                )
 
                 // Preview
                 HStack(spacing: SpendWiseSpacing.md) {
@@ -64,7 +57,7 @@ public struct CategoryEditSheet: View {
                             .fill(Color(hex: selectedColorHex).opacity(0.15))
                             .frame(width: 48, height: 48)
                         Image(systemName: selectedIcon)
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(SpendWiseFont.scaled(size: 20, weight: .semibold))
                             .foregroundStyle(Color(hex: selectedColorHex))
                     }
                     Text(name.isEmpty ? "Category Name" : name.capitalized)
@@ -78,10 +71,7 @@ public struct CategoryEditSheet: View {
 
                 // Name
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("NAME")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .tracking(1)
+                    SheetSectionLabel("Name")
                     TextField("e.g. Groceries, Gym, Side Hustle", text: $name)
                         .font(SpendWiseFont.body)
                         .foregroundStyle(SpendWiseColors.textPrimary)
@@ -96,10 +86,7 @@ public struct CategoryEditSheet: View {
 
                 // Icon picker
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("ICON")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .tracking(1)
+                    SheetSectionLabel("Icon")
 
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 6), spacing: SpendWiseSpacing.sm) {
                         ForEach(Self.iconOptions, id: \.self) { icon in
@@ -108,23 +95,20 @@ public struct CategoryEditSheet: View {
                                 HapticFeedback.light()
                             } label: {
                                 Image(systemName: icon)
-                                    .font(.system(size: 18, weight: .medium))
+                                    .font(SpendWiseFont.scaled(size: 18, weight: .medium))
                                     .foregroundStyle(selectedIcon == icon ? .white : SpendWiseColors.textSecondary)
                                     .frame(width: 44, height: 44)
                                     .background(selectedIcon == icon ? Color(hex: selectedColorHex) : SpendWiseColors.surface)
                                     .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.spendWiseTappable)
                         }
                     }
                 }
 
                 // Color picker
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("COLOR")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .tracking(1)
+                    SheetSectionLabel("Color")
 
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 6), spacing: SpendWiseSpacing.sm) {
                         ForEach(Self.colorOptions, id: \.self) { hex in
@@ -138,13 +122,13 @@ public struct CategoryEditSheet: View {
                                         .frame(width: 36, height: 36)
                                     if selectedColorHex == hex {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 14, weight: .bold))
+                                            .font(SpendWiseFont.scaled(size: 14, weight: .bold))
                                             .foregroundStyle(.white)
                                     }
                                 }
                                 .frame(width: 44, height: 44)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.spendWiseTappable)
                         }
                     }
                 }
@@ -156,24 +140,26 @@ public struct CategoryEditSheet: View {
                 }
 
                 // Save button
-                Button {
+                PrimaryButton(editingCategory != nil ? "Save Changes" : "Add Category") {
                     Task { await save() }
-                } label: {
-                    Text(editingCategory != nil ? "Save Changes" : "Add Category")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .glassEffect(.regular.tint(.blue).interactive(), in: .capsule)
                 }
-                .buttonStyle(.plain)
 
                 Spacer(minLength: 40)
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
             .padding(.top, SpendWiseSpacing.xl)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
+        .overlay(alignment: .topTrailing) {
+            // Explicit close, since these sheets have no nav bar.
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(SpendWiseFont.scaled(size: 24))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .buttonStyle(.spendWiseTappable)
+            .padding(SpendWiseSpacing.lg)
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -189,7 +175,7 @@ public struct CategoryEditSheet: View {
         if success {
             dismiss()
         } else {
-            errorMessage = "Failed to save category. Please try again."
+            errorMessage = "That category did not save. Check the name and try again."
         }
     }
 }

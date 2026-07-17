@@ -9,10 +9,12 @@ public enum ExpenseSummaryCalculator {
         var count = 0
 
         for expense in expenses {
-            let amt = expense.amount
             if expense.type == .income {
-                totalIncome += amt
+                totalIncome += expense.amount
             } else {
+                // Split-linked expenses count YOUR share, not the full
+                // fronted amount — the personal↔Split bridge.
+                let amt = expense.budgetAmount
                 totalSpent += amt
                 totalSpentHome += amt
                 count += 1

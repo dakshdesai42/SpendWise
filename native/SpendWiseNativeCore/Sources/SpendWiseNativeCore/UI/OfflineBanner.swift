@@ -1,23 +1,78 @@
 #if canImport(SwiftUI) && canImport(Network)
 import SwiftUI
 
-/// A subtle banner that appears at the top of the screen when the device is offline.
-public struct OfflineBanner: View {
+// MARK: - SyncStatusStrip
+//
+// THE sync affordance. Lives once, at the app root above the tabs; no
+// screen draws its own offline banner or syncing text. Three states:
+//
+//   offline  → warning banner, with how many changes are safe on-device
+//   syncing  → a quiet one-line pill while writes confirm
+//   idle     → nothing at all. Silence is the success state.
+public struct SyncStatusStrip: View {
     @State private var networkMonitor = NetworkMonitor.shared
+    @State private var syncCenter = SyncStatusCenter.shared
 
     public init() {}
 
     public var body: some View {
-        if !networkMonitor.isConnected {
-            ScreenStatusBanner(
-                Strings.Sync.offlineBanner,
-                detail: "New entries stay on this device until the connection returns.",
-                style: .warning
-            )
-            .padding(.horizontal, SpendWiseSpacing.xl)
-            .padding(.top, SpendWiseSpacing.sm)
-            .transition(.move(edge: .top).combined(with: .opacity))
+        Group {
+            if !networkMonitor.isConnected {
+                ScreenStatusBanner(
+                    Strings.Sync.offlineBanner,
+                    detail: offlineDetail,
+                    style: .warning
+                )
+                .padding(.horizontal, SpendWiseSpacing.xl)
+                .padding(.top, SpendWiseSpacing.sm)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if syncCenter.inFlightWrites > 0 || syncCenter.pendingOfflineCount > 0 {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(SpendWiseColors.textTertiary)
+                    Text(syncingLabel)
+                        .font(SpendWiseFont.label)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+                .padding(.horizontal, SpendWiseSpacing.md)
+                .padding(.vertical, 4)
+                .background(SpendWiseColors.surface.opacity(0.9))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
+                )
+                .padding(.top, 4)
+                .transition(.opacity)
+                .accessibilityLabel(syncingLabel)
+            }
         }
+        .animation(SpendWiseAnimation.standard, value: networkMonitor.isConnected)
+        .animation(SpendWiseAnimation.standard, value: syncCenter.inFlightWrites > 0)
+        .animation(SpendWiseAnimation.standard, value: syncCenter.pendingOfflineCount)
     }
+
+    private var offlineDetail: String {
+        let pending = syncCenter.pendingOfflineCount
+        if pending > 0 {
+            return "\(pending) \(pending == 1 ? "change is" : "changes are") saved on this device — they'll sync when the connection returns."
+        }
+        return "New entries stay on this device until the connection returns."
+    }
+
+    private var syncingLabel: String {
+        let pending = syncCenter.pendingOfflineCount
+        if pending > 0 {
+            return "Syncing \(pending) saved \(pending == 1 ? "change" : "changes")…"
+        }
+        return "Syncing…"
+    }
+}
+
+/// Legacy name — earlier builds placed `OfflineBanner()` at the root.
+/// Kept as a passthrough so nothing breaks; new code uses SyncStatusStrip.
+public struct OfflineBanner: View {
+    public init() {}
+    public var body: some View { SyncStatusStrip() }
 }
 #endif

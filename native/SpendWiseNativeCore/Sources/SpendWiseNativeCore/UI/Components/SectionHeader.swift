@@ -87,7 +87,7 @@ public struct SectionHeader: View {
                 )
         case .chevron(let isExpanded):
             Image(systemName: "chevron.down")
-                .font(.system(size: 12, weight: .semibold))
+                .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
                 .foregroundStyle(SpendWiseColors.textTertiary)
                 .rotationEffect(.degrees(isExpanded.wrappedValue ? 0 : -90))
         case .action(let title, let icon, let perform):

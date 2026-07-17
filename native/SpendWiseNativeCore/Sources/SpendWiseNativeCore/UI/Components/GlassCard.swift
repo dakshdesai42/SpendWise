@@ -9,7 +9,9 @@ public struct GlassCard<Content: View>: View {
 
     public init(
         cornerRadius: CGFloat = SpendWiseRadius.lg,
-        padding: CGFloat = SpendWiseSpacing.xl,
+        // The app's standard card padding (42 of 45 call sites use it) —
+        // omit the parameter unless a card genuinely needs to differ.
+        padding: CGFloat = SpendWiseLayout.cardPadding,
         elevation: SpendWiseElevation = .base,
         @ViewBuilder content: () -> Content
     ) {

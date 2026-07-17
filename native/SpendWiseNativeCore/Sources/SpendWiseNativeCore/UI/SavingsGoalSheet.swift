@@ -39,27 +39,17 @@ public struct SavingsGoalSheet: View {
 
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.xxl) {
-                // Header
-                HStack {
-                    Text(editingGoal != nil ? "Edit Savings Goal" : "New Savings Goal")
-                        .font(SpendWiseFont.title2)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                SheetHero(
+                    icon: "flag.checkered",
+                    tint: SpendWiseColors.accentGreen,
+                    title: editingGoal != nil ? "Edit Savings Goal" : "New Savings Goal",
+                    subtitle: "Name it, set a target, watch it fill."
+                )
 
                 // Name
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("GOAL NAME")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .tracking(1)
+                    SheetSectionLabel("Goal Name")
                     TextField("Vacation, Emergency Fund...", text: $name)
                         .font(SpendWiseFont.body)
                         .foregroundStyle(SpendWiseColors.textPrimary)
@@ -74,10 +64,7 @@ public struct SavingsGoalSheet: View {
 
                 // Amount
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("TARGET AMOUNT")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .tracking(1)
+                    SheetSectionLabel("Target Amount")
 
                     HStack(spacing: 4) {
                         Text(CurrencyFormatter.symbol(for: currencyCode))
@@ -102,10 +89,7 @@ public struct SavingsGoalSheet: View {
 
                 // Icon picker
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("ICON")
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .tracking(1)
+                    SheetSectionLabel("Icon")
 
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 6), spacing: SpendWiseSpacing.sm) {
                         ForEach(iconOptions, id: \.self) { icon in
@@ -114,13 +98,13 @@ public struct SavingsGoalSheet: View {
                                 HapticFeedback.light()
                             } label: {
                                 Image(systemName: icon)
-                                    .font(.system(size: 18, weight: .medium))
+                                    .font(SpendWiseFont.scaled(size: 18, weight: .medium))
                                     .foregroundStyle(selectedIcon == icon ? .white : SpendWiseColors.textSecondary)
                                     .frame(width: 44, height: 44)
                                     .background(selectedIcon == icon ? SpendWiseColors.accentBlue : SpendWiseColors.surface)
                                     .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.spendWiseTappable)
                         }
                     }
                 }
@@ -150,24 +134,26 @@ public struct SavingsGoalSheet: View {
                 }
 
                 // Save button
-                Button {
+                PrimaryButton(editingGoal != nil ? "Save Changes" : "Create Goal") {
                     Task { await save() }
-                } label: {
-                    Text(editingGoal != nil ? "Save Changes" : "Create Goal")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .glassEffect(.regular.tint(.blue).interactive(), in: .capsule)
                 }
-                .buttonStyle(.plain)
 
                 Spacer(minLength: 40)
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
             .padding(.top, SpendWiseSpacing.xl)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
+        .overlay(alignment: .topTrailing) {
+            // Explicit close, since these sheets have no nav bar.
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(SpendWiseFont.scaled(size: 24))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .buttonStyle(.spendWiseTappable)
+            .padding(SpendWiseSpacing.lg)
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }

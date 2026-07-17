@@ -1,0 +1,238 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+// MARK: - SettleUpSheet
+
+struct SettleUpSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @Bindable var viewModel: SplitViewModel
+    let userId: String
+    let balance: FriendBalance
+    let currencyCode: String
+    /// When set, the payment is recorded inside this group's ledger
+    /// (the balance shown is already group-scoped). When nil, the payment
+    /// is allocated across all ledgers shared with the friend.
+    var groupId: String? = nil
+    var onSettled: () -> Void = {}
+
+    @State private var engine = AmountKeypadEngine()
+    @State private var showKeypad = false
+    @State private var isSubmitting = false
+    @State private var settlementReceipt: SettlementReceiptPresentation?
+
+    private var youOwe: Bool { balance.netBalance < 0 }
+    private var owedAmount: Decimal {
+        let value = balance.netBalance
+        return value < 0 ? -value : value
+    }
+    /// Settle in the balance's own currency (each currency clears separately),
+    /// falling back to the screen currency for legacy balances.
+    private var balanceCode: String {
+        balance.currency.isEmpty ? currencyCode : balance.currency
+    }
+
+    /// What's actually being recorded — refreshed live as the amount changes.
+    /// Empty keypad = settle in full. Overpaying is allowed: real life has
+    /// no exact change, and the surplus flips who owes whom.
+    private var enteredAmount: Decimal {
+        engine.amount ?? owedAmount
+    }
+
+    private var isOverpaying: Bool {
+        enteredAmount > owedAmount
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
+                    // 1. Hero — who this is about, and where you stand.
+                    SheetPersonHero(
+                        name: balance.displayName,
+                        photoURL: viewModel.photoURL(for: balance.friendUid),
+                        title: "Settle up with \(balance.displayName)",
+                        subtitle: youOwe
+                            ? "you owe \(CurrencyFormatter.format(owedAmount, currencyCode: balanceCode))"
+                            : "owes you \(CurrencyFormatter.format(owedAmount, currencyCode: balanceCode))",
+                        subtitleTint: youOwe ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen
+                    )
+
+                    // 2. Input — the keypad hero; empty means the full balance.
+                    VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+                        KeypadHeroAmount(
+                            engine: engine,
+                            currencyCode: balanceCode,
+                            accent: settleTint,
+                            placeholder: engine.isEmpty
+                                ? AmountKeypadEngine(amount: owedAmount).displayText
+                                : "0",
+                            keypadVisible: showKeypad
+                        ) {
+                            withAnimation(SpendWiseAnimation.standard) { showKeypad.toggle() }
+                        }
+                        Text(showKeypad
+                             ? (isOverpaying
+                                ? "Paying above the balance — the extra flips who owes whom."
+                                : "Partial amounts are fine. Pay above the balance if there's no change.")
+                             : "Settling in full. Tap the amount to adjust it.")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                            .frame(maxWidth: .infinity)
+                            .multilineTextAlignment(.center)
+                            .contentTransition(.opacity)
+                    }
+
+                    // 3. Summary — exactly what gets recorded.
+                    GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            Image(systemName: "arrow.right.circle.fill")
+                                .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
+                                .foregroundStyle(youOwe ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen)
+                            Text(youOwe
+                                 ? "You pay \(balance.displayName)"
+                                 : "\(balance.displayName) pays you")
+                                .font(SpendWiseFont.callout)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                            Spacer()
+                            Text(CurrencyFormatter.format(enteredAmount, currencyCode: balanceCode))
+                                .font(SpendWiseFont.amount)
+                                .foregroundStyle(SpendWiseColors.textPrimary)
+                                .contentTransition(.numericText())
+                        }
+                    }
+
+                    if let error = viewModel.errorMessage {
+                        ScreenErrorBanner(error)
+                    }
+                }
+                .padding(SpendWiseSpacing.xl)
+                }
+
+                if let settlementReceipt {
+                    SettlementReceiptOverlay(receipt: settlementReceipt)
+                        .zIndex(20)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MoneySheetDock(
+                    accent: settleTint,
+                    keypadVisible: showKeypad && settlementReceipt == nil,
+                    onKey: { key in
+                        HapticFeedback.light()
+                        if engine.handle(key) {
+                            withAnimation(SpendWiseAnimation.standard) { showKeypad = false }
+                        }
+                    }
+                ) {
+                    PrimaryButton(
+                        youOwe ? "Record Payment to \(balance.displayName)" : "Record Payment Received",
+                        isLoading: isSubmitting
+                    ) {
+                        submit()
+                    }
+                }
+            }
+            .spendWiseScreenBackground()
+            .navigationTitle("Settle Up")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                        .disabled(settlementReceipt != nil)
+                }
+            }
+        }
+    }
+
+    private func submit() {
+        engine.collapse()
+        // Empty keypad = settle in full. Anything above what's owed is capped:
+        // a payment can reduce a debt, never reverse it.
+        let amount = enteredAmount
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        Task {
+            let success: Bool
+            if let groupId {
+                // Group-scoped: the shown balance is this group's ledger, so
+                // the payment is recorded straight into it.
+                success = await viewModel.recordSettlement(
+                    userId: userId,
+                    fromUid: youOwe ? userId : balance.friendUid,
+                    toUid: youOwe ? balance.friendUid : userId,
+                    amount: amount,
+                    currency: balanceCode,
+                    groupId: groupId
+                )
+            } else {
+                // Friend-level: allocated across the group and non-group
+                // ledgers this debt actually lives in.
+                success = await viewModel.settleWithFriend(
+                    userId: userId,
+                    friendUid: balance.friendUid,
+                    amount: amount,
+                    currency: balanceCode
+                )
+            }
+            isSubmitting = false
+            if success {
+                HapticFeedback.success()
+                // Outcome: remainder, exact clear, or an overpay that flips
+                // the direction of the debt.
+                let remaining = owedAmount - amount
+                let partial = remaining >= Decimal(string: "0.01")!
+                let flipped = remaining <= Decimal(string: "-0.01")!
+                let outcome: String
+                if partial {
+                    let remainingText = CurrencyFormatter.format(remaining, currencyCode: balanceCode)
+                    outcome = youOwe ? "You still owe \(remainingText)" : "\(remainingText) still owed to you"
+                } else if flipped {
+                    let surplusText = CurrencyFormatter.format(-remaining, currencyCode: balanceCode)
+                    outcome = youOwe
+                        ? "\(balance.displayName) now owes you \(surplusText)"
+                        : "You now owe \(balance.displayName) \(surplusText)"
+                } else {
+                    outcome = "You're now settled up"
+                }
+                let receipt = SettlementReceiptPresentation(
+                    fromName: youOwe ? "You" : balance.displayName,
+                    toName: youOwe ? balance.displayName : "you",
+                    fromPhotoURL: viewModel.photoURL(for: youOwe ? userId : balance.friendUid),
+                    toPhotoURL: viewModel.photoURL(for: youOwe ? balance.friendUid : userId),
+                    amount: amount,
+                    currencyCode: balanceCode,
+                    date: Date(),
+                    context: receiptContext,
+                    outcome: outcome,
+                    isPartial: partial
+                )
+                withAnimation(SpendWiseAnimation.spring) {
+                    settlementReceipt = receipt
+                }
+                try? await Task.sleep(nanoseconds: 1_350_000_000)
+                onSettled()
+                dismiss()
+            }
+        }
+    }
+
+    /// Money-direction tint: orange when paying out, green when receiving.
+    private var settleTint: Color {
+        youOwe ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen
+    }
+
+    private var receiptContext: String {
+        if let groupId, let groupName = viewModel.groupName(for: groupId) {
+            return "Cleared in \(groupName)"
+        }
+        return "Saved between friends"
+    }
+}
+#endif

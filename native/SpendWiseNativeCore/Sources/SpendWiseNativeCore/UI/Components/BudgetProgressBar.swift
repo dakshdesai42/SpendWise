@@ -5,11 +5,16 @@ public struct BudgetProgressBar: View {
     private let progress: Double
     private let height: CGFloat
     private let showLabel: Bool
+    private let tint: Color?
 
-    public init(progress: Double, height: CGFloat = 6, showLabel: Bool = false) {
+    /// - Parameter tint: Overrides the budget red/orange/green semantic color.
+    ///   Pass a tint when the bar tracks something other than budget burn
+    ///   (goal progress, setup completion, etc.).
+    public init(progress: Double, height: CGFloat = 6, showLabel: Bool = false, tint: Color? = nil) {
         self.progress = progress
         self.height = height
         self.showLabel = showLabel
+        self.tint = tint
     }
 
     private var clampedProgress: Double {
@@ -17,7 +22,7 @@ public struct BudgetProgressBar: View {
     }
 
     private var barColor: Color {
-        SpendWiseColors.budgetColor(progress: progress)
+        tint ?? SpendWiseColors.budgetColor(progress: progress)
     }
 
     public var body: some View {
@@ -25,7 +30,7 @@ public struct BudgetProgressBar: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: height / 2, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
+                        .fill(SpendWiseColors.progressTrack)
                         .frame(height: height)
 
                     RoundedRectangle(cornerRadius: height / 2, style: .continuous)

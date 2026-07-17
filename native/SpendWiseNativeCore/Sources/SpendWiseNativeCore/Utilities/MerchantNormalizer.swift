@@ -41,10 +41,33 @@ public enum MerchantNormalizer {
         "store", "help", "com", "inc", "llc"
     ]
 
+    /// Memoized: normalization runs ~7 regex passes and is called for every
+    /// visible row on every render. NSCache is thread-safe and self-evicting;
+    /// the explicit limit keeps it from ballooning between memory warnings.
+    private static let displayNameCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 1000
+        return cache
+    }()
+
     public static func normalizedDisplayName(
         from rawNote: String,
         category: String,
         type: EntryType = .expense
+    ) -> String {
+        let cacheKey = "\(rawNote)|\(category)|\(type.rawValue)" as NSString
+        if let cached = displayNameCache.object(forKey: cacheKey) {
+            return cached as String
+        }
+        let result = computeNormalizedDisplayName(from: rawNote, category: category, type: type)
+        displayNameCache.setObject(result as NSString, forKey: cacheKey)
+        return result
+    }
+
+    private static func computeNormalizedDisplayName(
+        from rawNote: String,
+        category: String,
+        type: EntryType
     ) -> String {
         let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -121,22 +144,53 @@ public enum MerchantNormalizer {
         return tokens.allSatisfy { haystack.contains($0) }
     }
 
+    /// Memoized per expense content — rebuilding the index ran two
+    /// DateFormatter allocations + regex folding per expense per keystroke.
+    private static let searchIndexCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 2000
+        return cache
+    }()
+
+    /// DateFormatter is NOT thread-safe; these shared instances are mutated
+    /// (calendar) and read per call, so all use goes through `formatterLock`.
+    private static let formatterLock = NSLock()
+
+    private static let searchFormatterLong: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMMM d yyyy"
+        return f
+    }()
+
+    private static let searchFormatterShort: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d"
+        return f
+    }()
+
+    private static func formattedDates(for date: Date, calendar: Calendar) -> (long: String, short: String) {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        searchFormatterLong.calendar = calendar
+        searchFormatterShort.calendar = calendar
+        return (searchFormatterLong.string(from: date), searchFormatterShort.string(from: date))
+    }
+
     public static func searchIndex(for expense: Expense, calendar: Calendar = .current) -> String {
+        let cacheKey = "\(expense.id)|\(expense.note)|\(expense.merchant ?? "")|\(expense.amount)|\(expense.category)|\(expense.date.timeIntervalSince1970)" as NSString
+        if let cached = searchIndexCache.object(forKey: cacheKey) {
+            return cached as String
+        }
+
         let merchant = normalizedDisplayName(from: expense.note, category: expense.category, type: expense.type)
         let categoryLabel = CategoryIcon.info(for: expense.category).label
         let amountPlain = NSDecimalNumber(decimal: expense.amount).stringValue
         let amountCurrency = CurrencyFormatter.format(expense.amount, currencyCode: expense.currency)
         let amountTrimmed = amountCurrency.replacingOccurrences(of: ",", with: "")
 
-        let formatterLong = DateFormatter()
-        formatterLong.calendar = calendar
-        formatterLong.locale = Locale(identifier: "en_US_POSIX")
-        formatterLong.dateFormat = "MMMM d yyyy"
-
-        let formatterShort = DateFormatter()
-        formatterShort.calendar = calendar
-        formatterShort.locale = Locale(identifier: "en_US_POSIX")
-        formatterShort.dateFormat = "MMM d"
+        let dates = formattedDates(for: expense.date, calendar: calendar)
 
         let parts = [
             merchant,
@@ -147,12 +201,14 @@ public enum MerchantNormalizer {
             expense.type.rawValue,
             amountPlain,
             amountTrimmed,
-            formatterLong.string(from: expense.date),
-            formatterShort.string(from: expense.date),
+            dates.long,
+            dates.short,
             MonthKeyFormatter.monthKey(for: expense.date, calendar: calendar)
         ]
 
-        return normalizeForMatching(parts.joined(separator: " "))
+        let index = normalizeForMatching(parts.joined(separator: " "))
+        searchIndexCache.setObject(index as NSString, forKey: cacheKey)
+        return index
     }
 
     private static func fallbackLabel(category: String, type: EntryType) -> String {
@@ -203,15 +259,12 @@ public enum MerchantNormalizer {
 
 public extension Expense {
     var cleanedMerchantName: String {
-        if let m = merchant, !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return MerchantNormalizer.titleCase(m.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return MerchantNormalizer.normalizedDisplayName(from: note, category: category, type: type)
+        MerchantIdentityResolver.identity(for: self).displayName
     }
 }
 
 public extension UpcomingBill {
     var cleanedMerchantName: String {
-        MerchantNormalizer.normalizedDisplayName(from: note, category: category, type: .expense)
+        MerchantIdentityResolver.identity(fromRawNote: note, category: category, type: .expense).displayName
     }
 }

@@ -95,8 +95,8 @@ struct SavingsGoalViewModelTests {
         #expect(addedGoal?.name == "New Goal")
     }
 
-    @Test("addGoal returns false on service failure")
-    func addGoalReturnsFalseOnFailure() async {
+    @Test("addGoal lands optimistically, then rolls back on service failure")
+    func addGoalRollsBackOnFailure() async {
         let stub = GoalsDataServiceStub(addGoalHandler: { _ in
             throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Write failed"])
         })
@@ -104,27 +104,31 @@ struct SavingsGoalViewModelTests {
 
         let result = await vm.addGoal(userId: "u1", name: "Goal", targetAmount: 100, deadline: nil, icon: "star.fill")
 
-        #expect(result == false)
-        #expect(vm.goals.isEmpty) // should not insert on failure
+        // Optimistic: the goal lands immediately…
+        #expect(result == true)
+        #expect(vm.goals.count == 1)
+
+        // …and rolls back once the background confirm fails.
+        await Self.settleBackgroundTasks()
+        #expect(vm.goals.isEmpty)
         #expect(vm.errorMessage == "Write failed")
     }
 
-    @Test("addGoal guards against concurrent mutations")
-    func addGoalGuardsConcurrentMutations() async {
+    @Test("back-to-back adds both land under optimistic writes")
+    func addGoalBackToBack() async {
         let stub = GoalsDataServiceStub(addGoalHandler: { _ in
-            try await Task.sleep(nanoseconds: 100_000_000) // 100ms
+            try await Task.sleep(nanoseconds: 50_000_000) // slow network confirm
         })
         let vm = SavingsGoalViewModel(goalsService: stub)
 
-        async let first = vm.addGoal(userId: "u1", name: "First", targetAmount: 100, deadline: nil, icon: "star.fill")
-        // Small delay to ensure first starts
-        try? await Task.sleep(nanoseconds: 10_000_000)
+        // Optimistic writes only hold the mutation guard for the local
+        // apply — a slow network confirm never blocks the next entry.
+        let first = await vm.addGoal(userId: "u1", name: "First", targetAmount: 100, deadline: nil, icon: "star.fill")
         let second = await vm.addGoal(userId: "u1", name: "Second", targetAmount: 200, deadline: nil, icon: "star.fill")
 
-        let firstResult = await first
-        #expect(firstResult == true)
-        #expect(second == false) // should be rejected while first is in progress
-        #expect(vm.goals.count == 1) // only first goal added
+        #expect(first == true)
+        #expect(second == true)
+        #expect(vm.goals.count == 2)
     }
 
     // MARK: - Add Savings
@@ -165,12 +169,12 @@ struct SavingsGoalViewModelTests {
 
         let result = await vm.addSavings(userId: "u1", goalId: "nonexistent", amount: 100)
 
-        #expect(result == true) // service call succeeds
+        #expect(result == false) // nothing landed locally, nothing pretended to
         #expect(vm.goals[0].currentSaved == 500) // unchanged
     }
 
-    @Test("addSavings returns false on service failure and preserves state")
-    func addSavingsReturnsFalseOnFailure() async {
+    @Test("addSavings lands optimistically, then rolls back on service failure")
+    func addSavingsRollsBackOnFailure() async {
         let goal = SavingsGoal(
             id: "g1", userId: "u1", name: "Vacation",
             targetAmount: 2000, currentSaved: 500
@@ -186,9 +190,20 @@ struct SavingsGoalViewModelTests {
 
         let result = await vm.addSavings(userId: "u1", goalId: "g1", amount: 100)
 
-        #expect(result == false)
-        #expect(vm.goals[0].currentSaved == 500) // not incremented on failure
+        // Optimistic: the contribution shows immediately…
+        #expect(result == true)
+        #expect(vm.goals[0].currentSaved == 600)
+
+        // …and reverts once the background confirm fails.
+        await Self.settleBackgroundTasks()
+        #expect(vm.goals[0].currentSaved == 500)
         #expect(vm.errorMessage == "Quota exceeded")
+    }
+
+    /// Lets fire-and-forget confirm tasks run to completion.
+    static func settleBackgroundTasks() async {
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
     }
 
     // MARK: - Delete Goal
@@ -227,8 +242,13 @@ struct SavingsGoalViewModelTests {
 
         let result = await vm.deleteGoal(userId: "u1", goalId: "g1")
 
-        #expect(result == false)
-        #expect(vm.goals.count == 1) // not removed on failure
+        // Optimistic: removed immediately…
+        #expect(result == true)
+        #expect(vm.goals.isEmpty)
+
+        // …restored when the network refuses.
+        await Self.settleBackgroundTasks()
+        #expect(vm.goals.count == 1)
         #expect(vm.errorMessage == "Permission denied")
     }
 
@@ -241,7 +261,7 @@ struct SavingsGoalViewModelTests {
 
         let result = await vm.deleteGoal(userId: "u1", goalId: "nonexistent")
 
-        #expect(result == true)
+        #expect(result == false) // nothing local to delete, nothing pretended
         #expect(vm.goals.count == 1) // original still there
     }
 

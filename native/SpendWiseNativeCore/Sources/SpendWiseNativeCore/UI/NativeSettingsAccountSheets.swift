@@ -1,5 +1,8 @@
 #if canImport(SwiftUI)
 import SwiftUI
+#if canImport(AuthenticationServices) && canImport(CryptoKit)
+import AuthenticationServices
+#endif
 
 struct SettingsFeedback: Identifiable {
     let id = UUID()
@@ -62,7 +65,7 @@ struct NativeSettingsProfileSheet: View {
                 }
                 .padding(SpendWiseSpacing.xl)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .spendWiseScreenBackground()
             .navigationTitle("Edit Profile")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -147,7 +150,7 @@ struct NativeSettingsPasswordSheet: View {
                 }
                 .padding(SpendWiseSpacing.xl)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .spendWiseScreenBackground()
             .navigationTitle("Change Password")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -187,22 +190,39 @@ struct NativeSettingsPasswordSheet: View {
 }
 
 struct NativeSettingsDeleteAccountSheet: View {
+    /// How the user proves their identity before deletion. Email/password
+    /// accounts type their password; Sign in with Apple accounts (which have
+    /// no password) re-confirm with a fresh Apple authorization.
+    enum Method {
+        case password
+        case apple
+    }
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var currentPassword = ""
     @State private var confirmationText = ""
     @State private var errorMessage: String?
     @State private var isDeleting = false
+    @State private var appleNonce: String?
 
     private let email: String
-    private let onDelete: (String) async throws -> Void
+    private let method: Method
+    private let onDelete: (AccountDeletionCredential) async throws -> Void
 
     init(
         email: String,
-        onDelete: @escaping (String) async throws -> Void
+        method: Method = .password,
+        onDelete: @escaping (AccountDeletionCredential) async throws -> Void
     ) {
         self.email = email
+        self.method = method
         self.onDelete = onDelete
+    }
+
+    private var confirmationTyped: Bool {
+        confirmationText.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "DELETE"
     }
 
     var body: some View {
@@ -211,7 +231,9 @@ struct NativeSettingsDeleteAccountSheet: View {
                 VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
                     sheetDescription(
                         title: "Delete Account",
-                        text: "This permanently deletes your SpendWise account for \(email.isEmpty ? "the current user" : email). Type DELETE and enter your current password to continue."
+                        text: method == .apple
+                            ? "This permanently deletes your SpendWise account for \(email.isEmpty ? "the current user" : email), including all expenses, budgets, and goals. Type DELETE, then confirm with your Apple ID."
+                            : "This permanently deletes your SpendWise account for \(email.isEmpty ? "the current user" : email), including all expenses, budgets, and goals. Type DELETE and enter your current password to continue."
                     )
 
                     labeledField("Type DELETE to confirm") {
@@ -220,37 +242,25 @@ struct NativeSettingsDeleteAccountSheet: View {
                             .autocorrectionDisabled()
                     }
 
-                    labeledField("Current Password") {
-                        SecureField("Current Password", text: $currentPassword)
+                    if method == .password {
+                        labeledField("Current Password") {
+                            SecureField("Current Password", text: $currentPassword)
+                        }
                     }
 
                     if let errorMessage {
                         errorBanner(errorMessage)
                     }
 
-                    Button {
-                        Task { await deleteAccount() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isDeleting {
-                                ProgressView()
-                                    .tint(.white)
-                                    .controlSize(.small)
-                            }
-                            Text(isDeleting ? "Deleting…" : "Delete Account")
-                                .font(SpendWiseFont.subheadline)
-                        }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .glassEffect(.regular.tint(.red).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
+                    if method == .apple {
+                        appleConfirmButton
+                    } else {
+                        deleteButton
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isDeleting)
                 }
                 .padding(SpendWiseSpacing.xl)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .spendWiseScreenBackground()
             .navigationTitle("Delete Account")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -262,13 +272,111 @@ struct NativeSettingsDeleteAccountSheet: View {
         .settingsSheetNavigationChrome()
     }
 
-    private func deleteAccount() async {
-        guard confirmationText.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "DELETE" else {
+    private var deleteButton: some View {
+        Button {
+            Task { await deleteWithPassword() }
+        } label: {
+            HStack(spacing: 8) {
+                if isDeleting {
+                    ProgressView()
+                        .tint(.white)
+                        .controlSize(.small)
+                }
+                Text(isDeleting ? "Deleting…" : "Delete Account")
+                    .font(SpendWiseFont.subheadline)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .glassEffect(.regular.tint(.red).interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
+        }
+        .buttonStyle(.spendWiseTappable)
+        .disabled(isDeleting)
+    }
+
+    @ViewBuilder
+    private var appleConfirmButton: some View {
+        #if canImport(AuthenticationServices) && canImport(CryptoKit)
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            SignInWithAppleButton(.continue) { request in
+                let nonce = AppleAuthSupport.randomNonce()
+                appleNonce = nonce
+                request.requestedScopes = []
+                request.nonce = AppleAuthSupport.sha256(nonce)
+            } onCompletion: { result in
+                handleAppleCompletion(result)
+            }
+            .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+            .frame(height: 50)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+            .disabled(isDeleting || !confirmationTyped)
+            .opacity(isDeleting || !confirmationTyped ? 0.4 : 1)
+            .accessibilityLabel("Confirm account deletion with Apple")
+
+            if isDeleting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Deleting…")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+            } else if !confirmationTyped {
+                Text("Type DELETE above to enable the button.")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+        }
+        #else
+        deleteButton
+        #endif
+    }
+
+    #if canImport(AuthenticationServices) && canImport(CryptoKit)
+    private func handleAppleCompletion(_ result: Result<ASAuthorization, Error>) {
+        switch result {
+        case .success(let authorization):
+            guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                  let tokenData = credential.identityToken,
+                  let idToken = String(data: tokenData, encoding: .utf8),
+                  let rawNonce = appleNonce else {
+                errorMessage = "Apple didn't return a valid credential. Try again."
+                return
+            }
+            appleNonce = nil
+            let authorizationCode = credential.authorizationCode
+                .flatMap { String(data: $0, encoding: .utf8) }
+            Task {
+                await performDelete(.apple(
+                    idToken: idToken,
+                    rawNonce: rawNonce,
+                    authorizationCode: authorizationCode
+                ))
+            }
+        case .failure(let error):
+            appleNonce = nil
+            if let authError = error as? ASAuthorizationError, authError.code == .canceled {
+                return
+            }
+            errorMessage = userFacingMessage(error)
+        }
+    }
+    #endif
+
+    private func deleteWithPassword() async {
+        guard confirmationTyped else {
             errorMessage = "Type DELETE to confirm."
             return
         }
         guard !currentPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "Current password is required."
+            return
+        }
+        await performDelete(.password(currentPassword))
+    }
+
+    private func performDelete(_ credential: AccountDeletionCredential) async {
+        guard confirmationTyped else {
+            errorMessage = "Type DELETE to confirm."
             return
         }
 
@@ -279,7 +387,7 @@ struct NativeSettingsDeleteAccountSheet: View {
         HapticFeedback.warning()
 
         do {
-            try await onDelete(currentPassword)
+            try await onDelete(credential)
             dismiss()
         } catch {
             HapticFeedback.error()
@@ -333,27 +441,12 @@ private func errorBanner(_ message: String) -> some View {
     .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
 }
 
+// Thin wrapper over the shared `PrimaryButton` component so these sheets stay
+// on the app-wide button language.
 private func primaryButton(title: String, isLoading: Bool, action: @escaping () async -> Void) -> some View {
-    Button {
+    PrimaryButton(title, isLoading: isLoading) {
         Task { await action() }
-    } label: {
-        HStack(spacing: 8) {
-            if isLoading {
-                ProgressView()
-                    .tint(.white)
-                    .controlSize(.small)
-            }
-            Text(title)
-                .font(SpendWiseFont.subheadline)
-        }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
-        .background(SpendWiseColors.accentBlue)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
     }
-    .buttonStyle(.plain)
-    .disabled(isLoading)
 }
 
 private func userFacingMessage(_ error: Error) -> String {
@@ -368,7 +461,7 @@ private func userFacingMessage(_ error: Error) -> String {
         return fallback
     }
 
-    return "Something went wrong."
+    return "SpendWise could not finish that account change. Try again in a moment."
 }
 
 private extension View {
@@ -379,7 +472,6 @@ private extension View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
 #else

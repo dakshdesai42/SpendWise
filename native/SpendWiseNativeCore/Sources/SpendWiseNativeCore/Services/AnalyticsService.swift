@@ -1,6 +1,13 @@
 import Foundation
 
 // MARK: - Analytics Events
+//
+// PRIVACY CONTRACT (money app — extra clean):
+//   Parameters may ONLY be: enum-like strings (category keys, modes,
+//   frequencies), counts, booleans, durations, and opaque record ids.
+//   NEVER: amounts, merchant names, notes, goal names, emails, search
+//   queries, or anything a user typed. If a new event needs a typed
+//   value, it doesn't belong in analytics.
 
 public enum AnalyticsEvent: Sendable {
     // App lifecycle
@@ -12,17 +19,17 @@ public enum AnalyticsEvent: Sendable {
     case onboardingCompleted(skipped: Bool)
 
     // Expenses
-    case expenseAdded(amount: Decimal, category: String, currency: String, isRecurring: Bool, isAvoidable: Bool)
+    case expenseAdded(category: String, currency: String, isRecurring: Bool, isAvoidable: Bool)
     case expenseUpdated(expenseId: String, category: String)
     case expenseDeleted(expenseId: String)
 
     // Budget
-    case budgetSet(month: String, amount: Decimal, categoryCount: Int)
+    case budgetSet(month: String, categoryCount: Int)
     case budgetDeleted(month: String)
 
     // Goals
-    case goalCreated(name: String, targetAmount: Decimal)
-    case goalContribution(goalId: String, amount: Decimal)
+    case goalCreated
+    case goalContribution(goalId: String)
     case goalDeleted(goalId: String)
 
     // Recurring / Bills
@@ -44,13 +51,29 @@ public enum AnalyticsEvent: Sendable {
     case notificationPreferenceChanged(kind: String, enabled: Bool)
     case appLockChanged(enabled: Bool)
 
+    // Funnels & habit loops (see privacy contract above)
+    case addExpenseStarted(type: String, mode: String)
+    case quickAddUsed(fieldsParsed: Int)
+    case quickAddParseFailed
+    case smartCategoryAccepted
+    case smartCategoryCorrected
+    case searchUsed(scope: String)
+    case splitGroupCreated(kind: String, memberCount: Int)
+    case splitExpenseAdded(participantCount: Int, isGroup: Bool, customSplit: Bool)
+    case settlementCompleted(scope: String)
+    case notificationEnabled(kind: String)
+    case themeChanged(mode: String)
+    case homeLoadTime(ms: Int)
+    case appOpenedFromNotification(destination: String)
+    case streakDayCompleted(length: Int, isRecord: Bool)
+
     public var name: String {
         switch self {
         case .appLaunched:           return "app_launched"
         case .onboardingShown:       return "onboarding_shown"
         case .onboardingStepSelected:return "onboarding_step_selected"
         case .onboardingCompleted:   return "onboarding_completed"
-        case .expenseAdded:          return "expense_added"
+        case .expenseAdded:          return "add_expense_saved"
         case .expenseUpdated:        return "expense_updated"
         case .expenseDeleted:        return "expense_deleted"
         case .budgetSet:             return "budget_set"
@@ -74,6 +97,20 @@ public enum AnalyticsEvent: Sendable {
         case .notificationPreferenceChanged:
             return "notification_preference_changed"
         case .appLockChanged:        return "app_lock_changed"
+        case .addExpenseStarted:     return "add_expense_started"
+        case .quickAddUsed:          return "quick_add_used"
+        case .quickAddParseFailed:   return "quick_add_parse_failed"
+        case .smartCategoryAccepted: return "smart_category_accepted"
+        case .smartCategoryCorrected:return "smart_category_corrected"
+        case .searchUsed:            return "search_used"
+        case .splitGroupCreated:     return "split_group_created"
+        case .splitExpenseAdded:     return "split_expense_added"
+        case .settlementCompleted:   return "settlement_completed"
+        case .notificationEnabled:   return "notification_enabled"
+        case .themeChanged:          return "theme_changed"
+        case .homeLoadTime:          return "home_load_time_ms"
+        case .appOpenedFromNotification: return "app_opened_from_notification"
+        case .streakDayCompleted:    return "streak_day_completed"
         }
     }
 
@@ -87,9 +124,8 @@ public enum AnalyticsEvent: Sendable {
             return ["step": step]
         case .onboardingCompleted(let skipped):
             return ["skipped": "\(skipped)"]
-        case .expenseAdded(let amount, let category, let currency, let isRecurring, let isAvoidable):
+        case .expenseAdded(let category, let currency, let isRecurring, let isAvoidable):
             return [
-                "amount": "\(amount)",
                 "category": category,
                 "currency": currency,
                 "is_recurring": "\(isRecurring)",
@@ -99,14 +135,14 @@ public enum AnalyticsEvent: Sendable {
             return ["expense_id": expenseId, "category": category]
         case .expenseDeleted(let expenseId):
             return ["expense_id": expenseId]
-        case .budgetSet(let month, let amount, let categoryCount):
-            return ["month": month, "amount": "\(amount)", "category_count": "\(categoryCount)"]
+        case .budgetSet(let month, let categoryCount):
+            return ["month": month, "category_count": "\(categoryCount)"]
         case .budgetDeleted(let month):
             return ["month": month]
-        case .goalCreated(let name, let targetAmount):
-            return ["name": name, "target_amount": "\(targetAmount)"]
-        case .goalContribution(let goalId, let amount):
-            return ["goal_id": goalId, "amount": "\(amount)"]
+        case .goalCreated:
+            return [:]
+        case .goalContribution(let goalId):
+            return ["goal_id": goalId]
         case .goalDeleted(let goalId):
             return ["goal_id": goalId]
         case .recurringRuleCreated(let frequency):
@@ -117,6 +153,36 @@ public enum AnalyticsEvent: Sendable {
             return ["rule_id": ruleId]
         case .billSkipped(let ruleId):
             return ["rule_id": ruleId]
+        case .addExpenseStarted(let type, let mode):
+            return ["type": type, "mode": mode]
+        case .quickAddUsed(let fieldsParsed):
+            return ["fields_parsed": "\(fieldsParsed)"]
+        case .quickAddParseFailed:
+            return [:]
+        case .smartCategoryAccepted, .smartCategoryCorrected:
+            return [:]
+        case .searchUsed(let scope):
+            return ["scope": scope]
+        case .splitGroupCreated(let kind, let memberCount):
+            return ["kind": kind, "member_count": "\(memberCount)"]
+        case .splitExpenseAdded(let participantCount, let isGroup, let customSplit):
+            return [
+                "participant_count": "\(participantCount)",
+                "is_group": "\(isGroup)",
+                "custom_split": "\(customSplit)"
+            ]
+        case .settlementCompleted(let scope):
+            return ["scope": scope]
+        case .notificationEnabled(let kind):
+            return ["kind": kind]
+        case .themeChanged(let mode):
+            return ["mode": mode]
+        case .homeLoadTime(let ms):
+            return ["ms": "\(ms)"]
+        case .appOpenedFromNotification(let destination):
+            return ["destination": destination]
+        case .streakDayCompleted(let length, let isRecord):
+            return ["length": "\(length)", "is_record": "\(isRecord)"]
         case .accountDeleted, .signedOut, .profileUpdated:
             return [:]
         case .currencyChanged(let newCurrency):

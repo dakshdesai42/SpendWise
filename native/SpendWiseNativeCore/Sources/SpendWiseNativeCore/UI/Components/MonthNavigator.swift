@@ -3,147 +3,265 @@ import SwiftUI
 
 // MARK: - MonthNavigator
 //
-// Reusable month-picker used on Dashboard / Expenses / Budget / Bills / Heatmap.
-// Each screen previously reimplemented this with slightly different paddings
-// and icon sizes — this is the single source of truth.
-//
-// Usage:
-//   MonthNavigator(
-//       monthKey: viewModel.month,
-//       isAtCurrentMonth: isCurrentMonth,
-//       onPrevious: { ... },
-//       onNext: { ... }
-//   )
+// THE month selector. One grammar everywhere a screen travels in time:
+// small chevrons at the edges, a small-caps month label in the middle that
+// opens the jump-to-month grid, an optional horizontal swipe, and the next
+// chevron capped at the current month. Activity, Budget, Heatmap, and the
+// Home hero all render this exact row — no dialects.
 
 public struct MonthNavigator: View {
-    public enum Style {
-        /// Dashboard-style pill with capsule background. Small chevrons, 44×44 tap targets.
-        case pill
-        /// Expenses/Budget-style with glass-effect circular buttons and large title centered.
-        case spread
-    }
-
+    private static let monthFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "MMMM"; return f
+    }()
     private static let monthYearFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "MMMM yyyy"; return f
     }()
 
     private let monthKey: String
     private let isAtCurrentMonth: Bool
-    private let style: Style
+    /// Optional words before the month ("Spent in" → "SPENT IN JUNE").
+    private let titlePrefix: String?
+    /// Screens whose hero already owns a month-swipe gesture pass false so
+    /// one swipe never steps two months.
+    private let swipeEnabled: Bool
     private let onPrevious: () -> Void
     private let onNext: () -> Void
+    private let onSelectMonth: ((String) -> Void)?
+
+    @State private var showMonthPicker = false
 
     public init(
         monthKey: String,
         isAtCurrentMonth: Bool,
-        style: Style = .pill,
+        titlePrefix: String? = nil,
+        swipeEnabled: Bool = true,
         onPrevious: @escaping () -> Void,
-        onNext: @escaping () -> Void
+        onNext: @escaping () -> Void,
+        onSelectMonth: ((String) -> Void)? = nil
     ) {
         self.monthKey = monthKey
         self.isAtCurrentMonth = isAtCurrentMonth
-        self.style = style
+        self.titlePrefix = titlePrefix
+        self.swipeEnabled = swipeEnabled
         self.onPrevious = onPrevious
         self.onNext = onNext
+        self.onSelectMonth = onSelectMonth
     }
 
     public var body: some View {
-        switch style {
-        case .pill: pill
-        case .spread: spread
-        }
-    }
-
-    private var displayLabel: String {
-        guard let date = MonthKeyNavigator.date(from: monthKey) else {
-            return Self.monthYearFormatter.string(from: Date())
-        }
-        return Self.monthYearFormatter.string(from: date)
-    }
-
-    private var pill: some View {
-        HStack(spacing: SpendWiseSpacing.sm) {
-            Button {
+        HStack {
+            IconButton("chevron.left", size: .small) {
                 HapticFeedback.selection()
                 onPrevious()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("Previous month")
 
-            Text(displayLabel)
-                .font(.system(.headline, design: .rounded).weight(.semibold))
-                .foregroundStyle(SpendWiseColors.textPrimary)
-                .contentTransition(.numericText())
-                .frame(minWidth: 148)
-                .accessibilityLabel("Currently viewing \(displayLabel)")
+            Spacer(minLength: 0)
 
-            Button {
+            label
+
+            Spacer(minLength: 0)
+
+            IconButton("chevron.right", size: .small, isEnabled: !isAtCurrentMonth) {
                 HapticFeedback.selection()
                 onNext()
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isAtCurrentMonth ? SpendWiseColors.textTertiary.opacity(0.4) : SpendWiseColors.textSecondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(isAtCurrentMonth)
             .accessibilityLabel("Next month")
             .accessibilityHint(isAtCurrentMonth ? "Already showing the current month" : "Shows next month")
         }
-        .padding(.horizontal, SpendWiseSpacing.sm)
-        .padding(.vertical, 2)
-        .background(SpendWiseColors.background)
-        .clipShape(Capsule())
+        .animation(SpendWiseAnimation.quick, value: monthKey)
+        .contentShape(Rectangle())
+        // Swipe between months: right = back in time, left = forward.
+        // `simultaneousGesture` (not `.gesture`) so the chevron and label
+        // buttons inside respond on the FIRST tap.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    guard swipeEnabled,
+                          abs(value.translation.width) > abs(value.translation.height) else { return }
+                    if value.translation.width > 0 {
+                        HapticFeedback.selection()
+                        onPrevious()
+                    } else if !isAtCurrentMonth {
+                        HapticFeedback.selection()
+                        onNext()
+                    }
+                }
+        )
+        .sheet(isPresented: $showMonthPicker) {
+            MonthYearPickerSheet(
+                selectedMonthKey: monthKey,
+                onSelect: { key in
+                    showMonthPicker = false
+                    guard key != monthKey else { return }
+                    HapticFeedback.selection()
+                    onSelectMonth?(key)
+                }
+            )
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.hidden)
+        }
     }
 
-    private var spread: some View {
-        HStack {
+    /// "JUNE" within the current year, "JUNE 2025" across years, with the
+    /// optional prefix ("SPENT IN JUNE").
+    private var displayLabel: String {
+        guard let date = MonthKeyNavigator.date(from: monthKey) else { return monthKey }
+        let sameYear = Calendar.current.component(.year, from: date)
+            == Calendar.current.component(.year, from: Date())
+        let month = sameYear
+            ? Self.monthFormatter.string(from: date)
+            : Self.monthYearFormatter.string(from: date)
+        if let titlePrefix, !titlePrefix.isEmpty {
+            return "\(titlePrefix) \(month)"
+        }
+        return month
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        if onSelectMonth != nil {
             Button {
-                HapticFeedback.selection()
-                onPrevious()
+                HapticFeedback.light()
+                showMonthPicker = true
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .frame(width: 36, height: 36)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                HStack(spacing: 5) {
+                    Text(displayLabel.uppercased())
+                        .font(SpendWiseFont.label)
+                        .tracking(1.2)
+                        .contentTransition(.opacity)
+                    Image(systemName: "chevron.down")
+                        .font(SpendWiseFont.scaled(size: 8, weight: .bold))
+                }
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Previous month")
+            .buttonStyle(.spendWiseTappable)
+            .accessibilityLabel("Currently viewing \(displayLabel)")
+            .accessibilityHint("Opens a month picker")
+        } else {
+            Text(displayLabel.uppercased())
+                .font(SpendWiseFont.label)
+                .tracking(1.2)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .contentTransition(.opacity)
+                .accessibilityLabel("Currently viewing \(displayLabel)")
+        }
+    }
+}
+
+// MARK: - MonthYearPickerSheet
+//
+// Year stepper + 4×3 month grid. Future months are disabled — the app's
+// month navigation is historical by design (matches the chevron cap).
+
+struct MonthYearPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let selectedMonthKey: String
+    let onSelect: (String) -> Void
+
+    @State private var displayedYear: Int
+
+    private let currentMonthKey = MonthKeyFormatter.monthKey(for: Date())
+
+    init(selectedMonthKey: String, onSelect: @escaping (String) -> Void) {
+        self.selectedMonthKey = selectedMonthKey
+        self.onSelect = onSelect
+        let year = Int(selectedMonthKey.prefix(4)) ?? Calendar.current.component(.year, from: Date())
+        self._displayedYear = State(initialValue: year)
+    }
+
+    private var currentYear: Int {
+        Int(currentMonthKey.prefix(4)) ?? Calendar.current.component(.year, from: Date())
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: SpendWiseSpacing.xl) {
+                yearStepper
+                monthGrid
+                Spacer(minLength: 0)
+            }
+            .padding(SpendWiseSpacing.xl)
+            .spendWiseScreenBackground()
+            .navigationTitle("Jump to Month")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+            }
+        }
+    }
+
+    private var yearStepper: some View {
+        HStack {
+            IconButton("chevron.left", size: .small) {
+                withAnimation(SpendWiseAnimation.quick) { displayedYear -= 1 }
+            }
+            .accessibilityLabel("Previous year")
 
             Spacer()
 
-            Text(displayLabel)
+            Text(String(displayedYear))
                 .font(SpendWiseFont.title2)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .contentTransition(.numericText())
-                .animation(SpendWiseAnimation.spring, value: monthKey)
-                .accessibilityLabel("Currently viewing \(displayLabel)")
 
             Spacer()
 
-            Button {
-                HapticFeedback.selection()
-                onNext()
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(isAtCurrentMonth ? SpendWiseColors.textTertiary : SpendWiseColors.textSecondary)
-                    .frame(width: 36, height: 36)
-                    .glassEffect(.regular.interactive(), in: .circle)
+            IconButton("chevron.right", size: .small, isEnabled: displayedYear < currentYear) {
+                withAnimation(SpendWiseAnimation.quick) { displayedYear += 1 }
             }
-            .buttonStyle(.plain)
-            .disabled(isAtCurrentMonth)
-            .accessibilityLabel("Next month")
-            .accessibilityHint(isAtCurrentMonth ? "Already showing the current month" : "Shows next month")
+            .accessibilityLabel("Next year")
+        }
+    }
+
+    private var monthGrid: some View {
+        let symbols = Calendar.current.shortMonthSymbols
+
+        return LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 4),
+            spacing: SpendWiseSpacing.sm
+        ) {
+            ForEach(1...12, id: \.self) { month in
+                let key = String(format: "%04d-%02d", displayedYear, month)
+                let isFuture = key > currentMonthKey
+                let isSelected = key == selectedMonthKey
+
+                Button {
+                    onSelect(key)
+                } label: {
+                    Text(symbols[month - 1])
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(
+                            isFuture
+                                ? SpendWiseColors.textTertiary.opacity(0.4)
+                                : (isSelected ? SpendWiseColors.accentBlue : SpendWiseColors.textPrimary)
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, SpendWiseSpacing.md)
+                        .background(isSelected ? SpendWiseColors.accentBlue.opacity(0.15) : SpendWiseColors.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? SpendWiseColors.accentBlue.opacity(0.4) : SpendWiseColors.surfaceBorder,
+                                    lineWidth: isSelected ? 1.5 : 0.5
+                                )
+                        )
+                }
+                .buttonStyle(.spendWiseTappable)
+                .disabled(isFuture)
+                .accessibilityLabel("\(symbols[month - 1]) \(displayedYear)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
         }
     }
 }

@@ -14,7 +14,7 @@ public enum Strings {
         public static let next = "Next"
         public static let edit = "Edit"
         public static let save = "Save"
-        public static let tryAgain = "Try Again"
+        public static let tryAgain = "Try again"
         public static let ok = "OK"
         public static let reset = "Reset"
     }
@@ -41,7 +41,7 @@ public enum Strings {
         public static let dateHeader = "DATE"
         public static let saveAndAddAnother = "Save & Add Another"
         public static let duplicateFallback = "A similar entry was found. Are you sure this isn't a duplicate?"
-        public static let failedToSave = "Failed to save. Please try again."
+        public static let failedToSave = "That entry did not save. Check the details and try again."
         public static let enterValidAmount = "Enter a valid amount."
         public static let addNewEntry = "Add new entry"
         public static let addExpense = "Add Expense"
@@ -53,8 +53,8 @@ public enum Strings {
     public enum Expenses {
         public static let deleteExpenseTitle = "Delete Expense"
         public static let expenseDeleted = "Expense deleted"
-        public static let failedToDelete = "Failed to delete"
-        public static let searchPlaceholder = "Search merchants, notes, or dates"
+        public static let failedToDelete = "That expense is still here. Try deleting it again."
+        public static let searchPlaceholder = "Try \"food last week\" or \"Starbucks over 10\""
         public static let clearAll = "Clear all"
         public static let clearFilters = "Clear Filters"
         public static let categoryFilterHeader = "CATEGORY"
@@ -65,31 +65,31 @@ public enum Strings {
         public static let income = "Income"
         public static let amountMustBePositive = "Amount must be greater than zero."
         public static let categoryRequired = "Category is required."
-        public static let expenseNotFound = "Expense not found."
+        public static let expenseNotFound = "That expense is no longer in this month."
     }
 
     // MARK: - Offline / Sync
     public enum Sync {
         public static func synced(_ count: Int) -> String {
-            "Synced \(count) offline \(count == 1 ? "change" : "changes")."
+            "\(count) offline \(count == 1 ? "change is" : "changes are") now up to date."
         }
         public static func pendingChanges(_ count: Int) -> String {
-            "\(count) offline \(count == 1 ? "change is" : "changes are") waiting for connection."
+            "\(count) \(count == 1 ? "change is" : "changes are") saved here and will sync when you're back online."
         }
-        public static let recurringSyncFailed = "Some recurring activity couldn't sync yet. Pull to retry."
-        public static let offlineNotice = "You're offline. New entries save locally and sync when connection returns."
-        public static let savedOffline = "Saved offline. We'll sync when you're back online."
-        public static let updateSavedOffline = "Update saved offline. It will sync automatically."
-        public static let deleteSavedOffline = "Delete saved offline. It will sync automatically."
-        public static let offlineBanner = "Offline — changes will sync"
+        public static let recurringSyncFailed = "Bills are showing saved data. Pull to refresh when you're back online."
+        public static let offlineNotice = "You're offline. New entries stay saved here and sync when you're back online."
+        public static let savedOffline = "Saved on this device. We'll sync it when you're back online."
+        public static let updateSavedOffline = "Update saved on this device. We'll sync it when you're back online."
+        public static let deleteSavedOffline = "Delete saved on this device. We'll sync it when you're back online."
+        public static let offlineBanner = "Offline - changes are saved here"
     }
 
     // MARK: - Dashboard
     public enum Dashboard {
         public static let spentThisMonth = "Spent this month"
-        public static let refreshing = "Refreshing dashboard…"
-        public static let couldNotRefresh = "Couldn't refresh Home"
-        public static let partialRefreshFailed = "Some dashboard sections couldn't refresh. Pull to retry."
+        public static let refreshing = "Updating Home…"
+        public static let couldNotRefresh = "Home is showing saved data"
+        public static let partialRefreshFailed = "Home is showing saved data. Pull to refresh when you're back online."
         public static let budget = "Budget"
         public static let biggestOneOff = "Biggest one-off"
         public static let showMore = "Show More"
@@ -106,12 +106,12 @@ public enum Strings {
     public enum Budget {
         public static let budgetSaved = "Budget saved"
         public static let budgetDeleted = "Budget deleted"
-        public static let failedToDelete = "Failed to delete budget"
+        public static let failedToDelete = "That budget is still here. Try deleting it again."
         public static let deleteBudgetTitle = "Delete Budget"
         public static let noBudgetYet = "No budget yet"
         public static let noBudgetSubtitle = "Set a monthly budget to track\nyour spending by category"
         public static let setBudget = "Set Budget"
-        public static let couldNotLoad = "Couldn't load budget"
+        public static let couldNotLoad = "Budget is showing saved data"
         public static let monthlyBudget = "MONTHLY BUDGET"
         public static let spent = "Spent"
         public static let byCategory = "By Category"
@@ -125,7 +125,7 @@ public enum Strings {
         public static let addAtLeastOne = "Add at least one category."
         public static let enterValidAmounts = "Enter valid amounts for all categories."
         public static let saveBudget = "Save Budget"
-        public static let failedToSaveBudget = "Failed to save budget."
+        public static let failedToSaveBudget = "Your budget is still unchanged. Try saving again."
     }
 
     // MARK: - Goals
@@ -133,8 +133,8 @@ public enum Strings {
         public static let savingsGoals = "Savings Goals"
         public static let deleteGoalTitle = "Delete Goal?"
         public static let deleteGoalMessage = "This goal will be permanently removed."
-        public static let refreshing = "Refreshing goals…"
-        public static let couldNotLoad = "Couldn't load goals"
+        public static let refreshing = "Updating goals…"
+        public static let couldNotLoad = "Goals are showing saved data"
         public static let goalReached = "Goal reached!"
         public static let addSavings = "Add Savings"
         public static let noGoalsYet = "No savings goals yet"
@@ -161,7 +161,7 @@ public enum Strings {
     public enum Bills {
         public static let deleteBillTitle = "Delete Bill?"
         public static let deleteBillMessage = "This will delete the recurring bill and all future occurrences. This cannot be undone."
-        public static let couldNotLoad = "Couldn't load bills"
+        public static let couldNotLoad = "Bills are showing saved data"
         public static let soon = "Soon"
         public static let billNameHeader = "BILL NAME"
         public static let billNamePlaceholder = "e.g. Netflix, Rent, Gym"
@@ -171,7 +171,7 @@ public enum Strings {
         public static let nextDueDate = "NEXT DUE DATE"
         public static let active = "Active"
         public static let billNameRequired = "Bill name is required."
-        public static let ruleNotFound = "Rule not found."
+        public static let ruleNotFound = "That bill is no longer in your list."
     }
 
     // MARK: - Settings / Account
@@ -212,8 +212,8 @@ public enum Strings {
         public static let passwordPlaceholder = "Password"
         public static let selectCurrency = "Select Currency"
         public static let signInRequired = "Sign in required"
-        public static let noActiveSession = "No active session found."
-        public static let somethingWentWrong = "Something went wrong"
+        public static let noActiveSession = "Sign in to see your spending."
+        public static let somethingWentWrong = "SpendWise needs a moment"
         public static let enterValidEmailFirst = "Enter a valid email address first."
     }
 
@@ -230,6 +230,6 @@ public enum Strings {
         public static let enterName = "Enter a category name."
         public static let system = "System"
         public static let restore = "Restore"
-        public static let failedToSaveOrder = "Failed to save category order. Please try again."
+        public static let failedToSaveOrder = "Your category order is still saved here. Try again when the connection settles."
     }
 }

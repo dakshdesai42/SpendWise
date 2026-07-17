@@ -118,6 +118,12 @@ public final class RecurringCenterViewModel {
     }
 
     // MARK: - CRUD
+    //
+    // SYNC HONESTY: every write lands in the local state FIRST — the screen
+    // updates instantly — then confirms over the network behind the shared
+    // "Syncing…" strip. On failure the change rolls back and `errorMessage`
+    // says so. Nothing here ever makes the user watch a spinner to see
+    // their own edit.
 
     public func createRule(userId: String, draft: RecurringRuleDraft) async -> Bool {
         guard !isMutating else { return false }
@@ -150,17 +156,25 @@ public final class RecurringCenterViewModel {
             createdAt: Date()
         )
 
-        do {
-            try await recurringService.createRecurringRule(userId: userId, rule: rule)
-            AnalyticsTracker.shared.track(.recurringRuleCreated(frequency: rule.frequency.rawValue))
-            recurringRules.insert(rule, at: 0)
-            await reloadBills(userId: userId)
+        // Land it now — bills recalculate from cached skip state, no await.
+        recurringRules.insert(rule, at: 0)
+        recalculateBillsLocally()
+        AnalyticsTracker.shared.track(.recurringRuleCreated(frequency: rule.frequency.rawValue))
+
+        // Confirm behind the strip; roll back if the network says no.
+        Task { [recurringService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await recurringService.createRecurringRule(userId: userId, rule: rule)
+                }
+            } catch {
+                recurringRules.removeAll { $0.id == rule.id }
+                await reloadBills(userId: userId)
+                errorMessage = Self.userFacingMessage(from: error)
+            }
             await onBillActionCompleted?()
-            return true
-        } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
         }
+        return true
     }
 
     public func updateRule(userId: String, ruleId: String, draft: RecurringRuleDraft) async -> Bool {
@@ -199,16 +213,24 @@ public final class RecurringCenterViewModel {
             createdAt: existing.createdAt
         )
 
-        do {
-            try await recurringService.updateRecurringRule(userId: userId, rule: updated)
-            recurringRules[index] = updated
-            await reloadBills(userId: userId)
+        recurringRules[index] = updated
+        recalculateBillsLocally()
+
+        Task { [recurringService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await recurringService.updateRecurringRule(userId: userId, rule: updated)
+                }
+            } catch {
+                if let currentIndex = recurringRules.firstIndex(where: { $0.id == ruleId }) {
+                    recurringRules[currentIndex] = existing
+                }
+                await reloadBills(userId: userId)
+                errorMessage = Self.userFacingMessage(from: error)
+            }
             await onBillActionCompleted?()
-            return true
-        } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
         }
+        return true
     }
 
     public func deleteRule(userId: String, ruleId: String) async -> Bool {
@@ -218,17 +240,27 @@ public final class RecurringCenterViewModel {
         defer { isMutating = false }
         errorMessage = nil
 
-        do {
-            try await recurringService.deleteRecurringRule(userId: userId, ruleId: ruleId)
-            AnalyticsTracker.shared.track(.recurringRuleDeleted(ruleId: ruleId))
-            recurringRules.removeAll { $0.id == ruleId }
-            upcomingBills.removeAll { $0.recurringRuleId == ruleId }
+        guard let index = recurringRules.firstIndex(where: { $0.id == ruleId }) else { return false }
+        let removed = recurringRules[index]
+
+        recurringRules.remove(at: index)
+        upcomingBills.removeAll { $0.recurringRuleId == ruleId }
+        AnalyticsTracker.shared.track(.recurringRuleDeleted(ruleId: ruleId))
+
+        Task { [recurringService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await recurringService.deleteRecurringRule(userId: userId, ruleId: ruleId)
+                }
+            } catch {
+                let insertAt = min(index, recurringRules.count)
+                recurringRules.insert(removed, at: insertAt)
+                await reloadBills(userId: userId)
+                errorMessage = Self.userFacingMessage(from: error)
+            }
             await onBillActionCompleted?()
-            return true
-        } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
         }
+        return true
     }
 
     public func toggleRuleActive(userId: String, ruleId: String) async -> Bool {
@@ -239,30 +271,39 @@ public final class RecurringCenterViewModel {
         defer { isMutating = false }
         errorMessage = nil
 
-        let newActive = !recurringRules[index].isActive
+        let previous = recurringRules[index]
+        let newActive = !previous.isActive
 
-        do {
-            try await recurringService.setRecurringRuleActive(userId: userId, ruleId: ruleId, isActive: newActive)
-            recurringRules[index] = RecurringRule(
-                id: recurringRules[index].id,
-                userId: recurringRules[index].userId,
-                note: recurringRules[index].note,
-                amount: recurringRules[index].amount,
-                category: recurringRules[index].category,
-                categoryId: recurringRules[index].categoryId,
-                currency: recurringRules[index].currency,
-                frequency: recurringRules[index].frequency,
-                startDate: recurringRules[index].startDate,
-                isActive: newActive,
-                createdAt: recurringRules[index].createdAt
-            )
-            await reloadBills(userId: userId)
+        recurringRules[index] = RecurringRule(
+            id: previous.id,
+            userId: previous.userId,
+            note: previous.note,
+            amount: previous.amount,
+            category: previous.category,
+            categoryId: previous.categoryId,
+            currency: previous.currency,
+            frequency: previous.frequency,
+            startDate: previous.startDate,
+            isActive: newActive,
+            createdAt: previous.createdAt
+        )
+        recalculateBillsLocally()
+
+        Task { [recurringService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await recurringService.setRecurringRuleActive(userId: userId, ruleId: ruleId, isActive: newActive)
+                }
+            } catch {
+                if let currentIndex = recurringRules.firstIndex(where: { $0.id == ruleId }) {
+                    recurringRules[currentIndex] = previous
+                }
+                await reloadBills(userId: userId)
+                errorMessage = Self.userFacingMessage(from: error)
+            }
             await onBillActionCompleted?()
-            return true
-        } catch {
-            errorMessage = Self.userFacingMessage(from: error)
-            return false
         }
+        return true
     }
 
     // MARK: - Bill Actions
@@ -272,14 +313,25 @@ public final class RecurringCenterViewModel {
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
+        let userId = lastUserId
 
-        do {
-            try await recurringService.markOccurrencePaid(userId: lastUserId, bill: bill, customAmount: customAmount)
-            AnalyticsTracker.shared.track(.billMarkedPaid(ruleId: bill.recurringRuleId))
-            await reloadBills(userId: lastUserId)
+        // The bill disappears from "upcoming" the moment it's paid.
+        upcomingBills.removeAll {
+            $0.recurringRuleId == bill.recurringRuleId && $0.dueDate == bill.dueDate
+        }
+        AnalyticsTracker.shared.track(.billMarkedPaid(ruleId: bill.recurringRuleId))
+
+        Task { [recurringService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await recurringService.markOccurrencePaid(userId: userId, bill: bill, customAmount: customAmount)
+                }
+                await reloadBills(userId: userId)
+            } catch {
+                await reloadBills(userId: userId)
+                errorMessage = Self.userFacingMessage(from: error)
+            }
             await onBillActionCompleted?()
-        } catch {
-            errorMessage = Self.userFacingMessage(from: error)
         }
     }
 
@@ -288,18 +340,28 @@ public final class RecurringCenterViewModel {
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
+        let userId = lastUserId
 
-        do {
-            try await recurringService.skipOccurrence(
-                userId: lastUserId,
-                recurringRuleId: bill.recurringRuleId,
-                dueDate: bill.dueDate
-            )
-            AnalyticsTracker.shared.track(.billSkipped(ruleId: bill.recurringRuleId))
-            await reloadBills(userId: lastUserId)
+        upcomingBills.removeAll {
+            $0.recurringRuleId == bill.recurringRuleId && $0.dueDate == bill.dueDate
+        }
+        AnalyticsTracker.shared.track(.billSkipped(ruleId: bill.recurringRuleId))
+
+        Task { [recurringService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await recurringService.skipOccurrence(
+                        userId: userId,
+                        recurringRuleId: bill.recurringRuleId,
+                        dueDate: bill.dueDate
+                    )
+                }
+                await reloadBills(userId: userId)
+            } catch {
+                await reloadBills(userId: userId)
+                errorMessage = Self.userFacingMessage(from: error)
+            }
             await onBillActionCompleted?()
-        } catch {
-            errorMessage = Self.userFacingMessage(from: error)
         }
     }
 
@@ -327,6 +389,19 @@ public final class RecurringCenterViewModel {
         recurringRules.removeAll { $0.id == ruleId }
         upcomingBills.removeAll { $0.recurringRuleId == ruleId }
         await reloadBills(userId: userId)
+    }
+
+    /// Synchronous bill recalculation from cached skip state — the instant
+    /// half of an optimistic write. The background confirm still calls
+    /// `reloadBills` for server truth.
+    private func recalculateBillsLocally(referenceDate: Date = Date(), daysAhead: Int = 30) {
+        upcomingBills = calculator.calculate(
+            rules: recurringRules.filter(\.isActive),
+            from: referenceDate,
+            daysAhead: daysAhead,
+            skippedOccurrenceKeys: cachedSkippedKeys
+        )
+        lastUpdatedAt = Date()
     }
 
     private func reloadBills(userId: String, referenceDate: Date = Date(), daysAhead: Int = 30) async {
@@ -375,7 +450,7 @@ public final class RecurringCenterViewModel {
                 NSURLErrorTimedOut
             ]
             if offlineCodes.contains(nsError.code) {
-                return "Couldn't update bills right now. Check your connection and try again."
+                return "Bills are showing saved data. Pull to refresh when you're back online."
             }
         }
 
@@ -391,23 +466,23 @@ public final class RecurringCenterViewModel {
             || normalizedFallback.contains("network")
             || normalizedFallback.contains("internet")
             || normalizedFallback.contains("connection") {
-            return "Couldn't update bills right now. Check your connection and try again."
+            return "Bills are showing saved data. Pull to refresh when you're back online."
         }
         if !fallback.isEmpty,
            normalizedFallback != "the operation couldn’t be completed."
             && normalizedFallback != "the operation could not be completed." {
             return fallback
         }
-        return "Couldn't update bills right now. Please try again."
+        return "Bills are showing saved data. Try again in a moment."
     }
 
     private static func skippedStateMessage(from error: Error) -> String {
         let fallback = userFacingMessage(from: error)
-        if fallback == "Couldn't update bills right now. Please try again." {
-            return "Some skipped bill states couldn't refresh. Pull to retry."
+        if fallback == "Bills are showing saved data. Try again in a moment." {
+            return "Bills are showing saved data. Skipped months will refresh with the next update."
         }
-        if fallback == "Couldn't update bills right now. Check your connection and try again." {
-            return "Some skipped bill states couldn't refresh. Check your connection and try again."
+        if fallback == "Bills are showing saved data. Pull to refresh when you're back online." {
+            return Strings.Sync.recurringSyncFailed
         }
         return fallback
     }

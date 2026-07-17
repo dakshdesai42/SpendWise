@@ -50,10 +50,15 @@ public final class BillReminderPreferencesStore {
         didSet { userDefaults.set(isEnabled, forKey: Keys.isEnabled) }
     }
 
+    private var storedDaysAhead: Int
+
     public var daysAhead: Int {
-        didSet {
-            daysAhead = min(max(daysAhead, 1), 21)
-            userDefaults.set(daysAhead, forKey: Keys.daysAhead)
+        get { storedDaysAhead }
+        set {
+            let clamped = Self.clampedDaysAhead(newValue)
+            guard storedDaysAhead != clamped else { return }
+            storedDaysAhead = clamped
+            userDefaults.set(clamped, forKey: Keys.daysAhead)
         }
     }
 
@@ -66,7 +71,7 @@ public final class BillReminderPreferencesStore {
         self.userDefaults = userDefaults
         self.isEnabled = userDefaults.object(forKey: Keys.isEnabled) as? Bool ?? false
         let configuredDays = userDefaults.object(forKey: Keys.daysAhead) as? Int ?? 7
-        self.daysAhead = min(max(configuredDays, 1), 21)
+        self.storedDaysAhead = Self.clampedDaysAhead(configuredDays)
     }
 
     public var snapshot: BillReminderPreferencesSnapshot {
@@ -76,5 +81,9 @@ public final class BillReminderPreferencesStore {
     public func updateAuthorizationStatus(_ status: BillReminderAuthorizationStatus, message: String? = nil) {
         authorizationStatus = status
         statusMessage = message
+    }
+
+    private static func clampedDaysAhead(_ value: Int) -> Int {
+        min(max(value, 1), 21)
     }
 }

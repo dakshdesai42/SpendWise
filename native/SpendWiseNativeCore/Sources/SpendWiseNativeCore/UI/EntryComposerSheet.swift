@@ -2,6 +2,17 @@
 import SwiftUI
 
 // MARK: - EntryComposerSheet
+//
+// ONE CANVAS. The entry itself is the form: a hero amount you type on an
+// in-app keypad (with quick math), a merchant line, and chips for category,
+// date, repeats, avoidable, and note. The magic bar up top can fill any of
+// it from one phrase; smart fill from history fills the rest — visibly,
+// with one-tap undo. Add and edit are the same screen.
+//
+// Ownership rules keep three writers from fighting over one field:
+//   - command-parsed values OWN a field until the user edits it directly
+//   - direct edits revoke command ownership AND block Smart Fill
+//   - Smart Fill only ever touches fields neither of the above claimed
 
 public struct EntryComposerSheet: View {
     public enum Mode { case quick, full }
@@ -18,7 +29,6 @@ public struct EntryComposerSheet: View {
     @State private var isRecurring = false
     @State private var isAvoidable = false
     @State private var recurringFrequency: RecurringFrequency?
-    @State private var showMoreDetails: Bool
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var showDuplicateWarning = false
@@ -26,6 +36,11 @@ public struct EntryComposerSheet: View {
     @State private var pendingDraft: ExpenseDraft?
     @State private var pendingDuplicateMode: DuplicateMode?
     @State private var showNewCategorySheet = false
+
+    // MARK: Canvas State
+    @State private var showAllCategories = false
+    @State private var showDatePicker = false
+    @State private var showNoteField: Bool
 
     @FocusState private var focusedField: Field?
 
@@ -41,19 +56,54 @@ public struct EntryComposerSheet: View {
     private let userId: String?
     private let onSubmit: (ExpenseDraft) async -> Bool
     private let onSaveAndAddAnother: ((ExpenseDraft) async -> Bool)?
+    /// Learned merchant→category model (on-device). Used as a fallback when
+    /// history cannot provide a stronger smart-fill suggestion.
+    private let onSuggestCategory: ((String) -> CategorySuggestion?)?
 
-    private enum Field: Hashable { case amount, merchant, note }
+    private enum Field: Hashable { case quickAdd, amount, merchant, note }
     private enum DuplicateMode { case submit, addAnother }
 
     // MARK: Category Usage
     @State private var topCategories: [SpendCategory] = []
     @State private var restCategories: [SpendCategory] = []
 
-    // MARK: Last-used category persistence
+    // MARK: Magic bar (command field)
+    @State private var quickAddText: String = ""
+    @State private var parsedQuickEntry: ParsedQuickEntry?
+    @State private var isApplyingQuickAdd = false
+    /// onChange is delivered asynchronously — after `isApplyingQuickAdd`
+    /// has already been reset. These markers carry "the machine just wrote
+    /// exactly this value" across that gap, so live parsing keeps ownership
+    /// while the user keeps typing the phrase.
+    @State private var machineAmountWrite: String?
+    @State private var machineMerchantWrite: String?
+    @State private var commandOwnsAmount = false
+    @State private var commandOwnsDate = false
+    @State private var commandOwnsMerchant = false
+    @State private var commandOwnsRecurring = false
+
+    // MARK: Smart Fill
+    @State private var smartFillSuggestion: SmartExpenseFillSuggestion?
+    @State private var categorySuggestion: CategorySuggestion?
+    @State private var userPickedCategory = false
+    @State private var userEditedAmount = false
+    @State private var userEditedDate = false
+    @State private var isApplyingSmartFill = false
+    @State private var smartFilledAmount = false
+    @State private var smartFilledDate = false
+    @State private var smartFilledCategory = false
+    @State private var amountBeforeSmartFill = ""
+    @State private var dateBeforeSmartFill = Date()
+    @State private var categoryIdBeforeSmartFill = ""
+    @State private var categoryNameBeforeSmartFill = ""
+
+    // MARK: Persistence
     @AppStorage("lastCategoryId_expense") private var lastExpenseCategoryId: String = ""
     @AppStorage("lastCategoryId_income") private var lastIncomeCategoryId: String = ""
     @AppStorage("lastCategoryName_expense") private var lastExpenseCategoryName: String = ""
     @AppStorage("lastCategoryName_income") private var lastIncomeCategoryName: String = ""
+    /// Magic-bar coaching fades out after a few sessions.
+    @AppStorage("quickAddCoachSessions") private var coachSessions: Int = 0
 
     private static let fallbackExpenseCategories = [
         "food", "transport", "rent", "entertainment",
@@ -79,10 +129,14 @@ public struct EntryComposerSheet: View {
 
     private var recurringToggleSubtitle: String {
         if editingExpense?.recurringId != nil {
-            return "Changes here will also update the linked recurring bill in Plan."
+            return "Changes here also update the linked bill in Plan."
         }
-        return "Turn this on to create a recurring bill in Plan."
+        return "Creates a recurring bill in Plan."
     }
+
+    private var isNewEntry: Bool { editingExpense == nil }
+
+    private var showsMagicBar: Bool { mode == .quick && isNewEntry }
 
     // MARK: - Init
 
@@ -97,7 +151,8 @@ public struct EntryComposerSheet: View {
         categoryViewModel: CategoryViewModel? = nil,
         userId: String? = nil,
         onSubmit: @escaping (ExpenseDraft) async -> Bool,
-        onSaveAndAddAnother: ((ExpenseDraft) async -> Bool)? = nil
+        onSaveAndAddAnother: ((ExpenseDraft) async -> Bool)? = nil,
+        onSuggestCategory: ((String) -> CategorySuggestion?)? = nil
     ) {
         self.entryType = editingExpense?.type == .income ? .income : (editingExpense?.type == .expense ? .expense : entryType)
         self.mode = editingExpense != nil ? .full : mode
@@ -110,6 +165,7 @@ public struct EntryComposerSheet: View {
         self.userId = userId
         self.onSubmit = onSubmit
         self.onSaveAndAddAnother = onSaveAndAddAnother
+        self.onSuggestCategory = onSuggestCategory
 
         let existingRecurringRule = editingExpense.flatMap { expense in
             recurringRules.first { $0.id == expense.recurringId }
@@ -132,11 +188,11 @@ public struct EntryComposerSheet: View {
             _isRecurring = State(initialValue: expense.isRecurring || existingRecurringRule != nil)
             _isAvoidable = State(initialValue: expense.isAvoidable)
             _recurringFrequency = State(initialValue: initialRecurringFrequency)
-            _showMoreDetails = State(initialValue: true)
+            _showNoteField = State(initialValue: !expense.note.isEmpty)
         } else {
             _isRecurring = State(initialValue: false)
             _recurringFrequency = State(initialValue: .monthly)
-            _showMoreDetails = State(initialValue: false)
+            _showNoteField = State(initialValue: false)
         }
     }
 
@@ -145,26 +201,30 @@ public struct EntryComposerSheet: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: SpendWiseSpacing.xxl) {
-                    amountSection
-                    merchantSection
-                    categorySection
-                    recurringSection
-                    avoidableSection
-                    detailsSection
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
+                    if showsMagicBar {
+                        magicBar
+                    }
+                    heroAmount
+                    smartFillUndoPill
+                    entryCard
+                    if showAllCategories {
+                        allCategoriesGrid
+                    }
                     if let error = errorMessage {
                         errorView(error)
                     }
-                    actionButtons
                 }
                 .padding(SpendWiseSpacing.xl)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .spendWiseScreenBackground()
             .navigationTitle(navigationTitle)
             .interactiveDismissDisabled(isSubmitting)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottomDock }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -184,7 +244,6 @@ public struct EntryComposerSheet: View {
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             #endif
             .alert("Possible Duplicate", isPresented: $showDuplicateWarning) {
                 Button("Add Anyway", role: .destructive) {
@@ -205,8 +264,11 @@ public struct EntryComposerSheet: View {
                     if success {
                         // Auto-select the newly created category
                         if let newCat = vm.categories.last(where: { $0.name == name && $0.type == categoryType }) {
-                            selectedCategoryId = newCat.id
-                            selectedCategoryName = newCat.name
+                            applyCategory(
+                                categoryKey: newCat.name,
+                                categoryId: newCat.id,
+                                markUserPicked: true
+                            )
                             rebuildCategoryRanking()
                         }
                     }
@@ -216,8 +278,18 @@ public struct EntryComposerSheet: View {
             .onAppear {
                 setupInitialCategory()
                 rebuildCategoryRanking()
-                if editingExpense == nil {
-                    focusedField = .amount
+                if isNewEntry {
+                    // Phrase-first: the magic bar opens focused with the
+                    // keyboard up. One line in, everything below fills in
+                    // for the user to confirm — or tap to edit.
+                    focusedField = showsMagicBar ? .quickAdd : .amount
+                    if showsMagicBar, coachSessions < 5 {
+                        coachSessions += 1
+                    }
+                    AnalyticsTracker.shared.track(.addExpenseStarted(
+                        type: entryType.rawValue,
+                        mode: mode == .quick ? "quick" : "full"
+                    ))
                 }
             }
         }
@@ -230,114 +302,1007 @@ public struct EntryComposerSheet: View {
         return entryType == .income ? "New Income" : "New Expense"
     }
 
-    // MARK: - Amount Section
+    // MARK: - Magic bar
 
-    private var amountSection: some View {
-        VStack(spacing: SpendWiseSpacing.sm) {
+    private static let expensePlaceholders = [
+        "starbucks 6.50 june 5",
+        "chai 20 daily",
+        "uber 250 yesterday",
+        "netflix 199 monthly"
+    ]
+    private static let incomePlaceholders = [
+        "salary 50000 yesterday",
+        "freelance 12000 june 1"
+    ]
+
+    private var magicPlaceholder: String {
+        let options = entryType == .income ? Self.incomePlaceholders : Self.expensePlaceholders
+        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
+        return options[day % options.count]
+    }
+
+    private var magicBar: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            HStack(spacing: SpendWiseSpacing.md) {
+                Image(systemName: "sparkles")
+                    .font(SpendWiseFont.scaled(size: 16, weight: .medium))
+                    .foregroundStyle(accentColor)
+
+                TextField(magicPlaceholder, text: $quickAddText)
+                    .focused($focusedField, equals: .quickAdd)
+                    .font(SpendWiseFont.headline)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .tint(accentColor)
+                    .autocorrectionDisabled()
+                    .onChange(of: quickAddText) { _, newValue in
+                        parsedQuickEntry = QuickEntryParser.parse(newValue)
+                        applyParsedLive(parsedQuickEntry)
+                    }
+                    .onSubmit {
+                        // Return: jump to whatever's missing, or settle.
+                        if amountText.isEmpty {
+                            focusedField = .amount
+                        } else {
+                            focusedField = nil
+                        }
+                    }
+            }
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.lg)
+            .background(SpendWiseColors.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .strokeBorder(
+                        parsedQuickEntry != nil ? accentColor.opacity(0.5) : SpendWiseColors.surfaceBorder,
+                        lineWidth: parsedQuickEntry != nil ? 1.5 : 0.5
+                    )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+            .accessibilityLabel("Magic bar. Type the whole entry in one line — amount, place, and when.")
+
+            coachingRow
+        }
+    }
+
+    /// First few sessions: tappable ghost examples that demonstrate the
+    /// magic bar by doing, not explaining.
+    @ViewBuilder
+    private var coachingRow: some View {
+        if coachSessions <= 3, quickAddText.isEmpty {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                Text("Try")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                ForEach(coachExamples, id: \.self) { example in
+                    Button {
+                        HapticFeedback.light()
+                        quickAddText = example
+                        focusedField = .quickAdd
+                    } label: {
+                        Text("\u{201C}\(example)\u{201D}")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, SpendWiseSpacing.md)
+                            .padding(.vertical, 5)
+                            .background(accentColor.opacity(0.08))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                }
+            }
+            .transition(.opacity)
+        } else {
+            Text("Type it in one line — amount, place, and when.")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+        }
+    }
+
+    private var coachExamples: [String] {
+        entryType == .income
+            ? ["salary 50000 yesterday"]
+            : ["chai 20 daily", "uber 250 yesterday"]
+    }
+
+    // MARK: - Hero amount
+
+    private var heroAmount: some View {
+        VStack(spacing: 6) {
             Text(currencyCode)
                 .font(SpendWiseFont.caption)
                 .foregroundStyle(SpendWiseColors.textTertiary)
+                .tracking(1)
 
-            TextField("0.00", text: $amountText)
+            TextField("0", text: $amountText)
                 .focused($focusedField, equals: .amount)
-                .font(SpendWiseFont.heroAmount)
+                .font(SpendWiseFont.largeTitle)
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .multilineTextAlignment(.center)
-                .minimumScaleFactor(0.5)
                 .lineLimit(1)
-                .accessibilityLabel("Amount in \(currencyCode)")
+                .minimumScaleFactor(0.5)
                 #if os(iOS)
                 .keyboardType(.decimalPad)
                 #endif
                 .tint(accentColor)
+                .accessibilityLabel("Amount in \(currencyCode)")
                 .onChange(of: amountText) { _, newValue in
-                    amountText = formatAmountInput(newValue)
+                    let formatted = formatAmountInput(newValue)
+                    if amountText != formatted {
+                        amountText = formatted
+                    }
+                    // The machine wrote this value — consume the marker and
+                    // keep the magic bar's ownership intact.
+                    if formatted == machineAmountWrite {
+                        machineAmountWrite = nil
+                        return
+                    }
+                    guard !isApplyingSmartFill, !isApplyingQuickAdd else { return }
+                    // Direct edit: revoke every other writer.
+                    userEditedAmount = !formatted.isEmpty
+                    smartFilledAmount = false
+                    commandOwnsAmount = false
                 }
 
-            if let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 {
-                Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .transition(.opacity)
+            HStack(spacing: 6) {
+                if let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 {
+                    Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
+                        .font(SpendWiseFont.moneyCaption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+                if smartFilledAmount {
+                    HStack(spacing: 3) {
+                        Image(systemName: "sparkles")
+                            .font(.caption2)
+                        Text("from history")
+                            .font(SpendWiseFont.label)
+                    }
+                    .foregroundStyle(accentColor)
+                }
             }
+            .animation(SpendWiseAnimation.quick, value: smartFilledAmount)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, SpendWiseSpacing.lg)
         .animation(SpendWiseAnimation.snappy, value: amountText)
     }
 
-    // MARK: - Merchant Section
+    // MARK: - Smart fill undo
 
-    private var merchantSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(entryType == .income ? "SOURCE / PAYEE" : "MERCHANT / PAYEE")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
-
-            TextField(entryType == .income ? "e.g. Employer, Client" : "e.g. Starbucks, Amazon", text: $merchant)
-                .focused($focusedField, equals: .merchant)
-                .font(SpendWiseFont.body)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-                .tint(accentColor)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(SpendWiseColors.surface)
-                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                        .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-                )
+    /// Smart Fill announces itself and offers a single undo — trust is the
+    /// currency in a money app. Reverts every field it touched.
+    @ViewBuilder
+    private var smartFillUndoPill: some View {
+        if smartFilledAmount || smartFilledDate || smartFilledCategory {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                Image(systemName: "sparkles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
+                Text(smartFillNoticeText)
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Button {
+                    HapticFeedback.light()
+                    withAnimation(SpendWiseAnimation.quick) {
+                        clearSmartFill(restoreFields: true)
+                    }
+                } label: {
+                    Text("Undo")
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                }
+                .buttonStyle(.spendWiseTappable)
+            }
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .background(accentColor.opacity(0.07))
+            .clipShape(Capsule())
+            .transition(.opacity.combined(with: .move(edge: .top)))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(smartFillNoticeText). Double tap Undo to revert.")
         }
     }
 
-    // MARK: - Category Section
+    private var smartFillNoticeText: String {
+        if let suggestion = smartFillSuggestion {
+            let noun = suggestion.matchCount == 1 ? "entry" : "entries"
+            return "Filled from \(suggestion.matchCount) past \(noun)"
+        }
+        return "Category filled from your history"
+    }
 
-    private var categorySection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            // Top recent categories (if any)
-            if !topCategories.isEmpty {
-                Text("RECENT")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .tracking(1)
+    // MARK: - Entry card (the form IS the entry)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: SpendWiseSpacing.sm) {
-                        ForEach(topCategories) { cat in
-                            quickCategoryChip(cat)
-                        }
-                    }
+    private var entryCard: some View {
+        GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg, elevation: .raised) {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                merchantRow
+                merchantStatusLine
+                Divider().overlay(SpendWiseColors.surfaceBorder)
+                categoryChipRow
+                dateChipRow
+                if showDatePicker {
+                    inlineDatePicker
+                }
+                optionChipRow
+                if isRecurring, entryType == .expense {
+                    recurringDetail
+                }
+                if showNoteField {
+                    noteField
                 }
             }
+        }
+    }
 
-            // Full category grid
+    private var merchantRow: some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            MerchantLogoView(
+                merchant: merchant.isEmpty ? "?" : merchant,
+                category: selectedCategoryName.isEmpty ? "other" : selectedCategoryName,
+                size: 40
+            )
+
+            TextField(
+                entryType == .income ? "Source — employer, client…" : "Where was this? Starbucks, Amazon…",
+                text: $merchant
+            )
+            .focused($focusedField, equals: .merchant)
+            .font(SpendWiseFont.subheadline)
+            .foregroundStyle(SpendWiseColors.textPrimary)
+            .tint(accentColor)
+            .onChange(of: merchant) { _, newValue in
+                if newValue == machineMerchantWrite {
+                    // The magic bar wrote this — it keeps ownership.
+                    machineMerchantWrite = nil
+                } else if !isApplyingQuickAdd {
+                    // Direct edit: the magic bar stops owning merchant.
+                    commandOwnsMerchant = false
+                }
+                // Smart Fill reacts to ALL merchant changes (including
+                // command-parsed ones) — that's how a parsed merchant
+                // still gets its learned category and history fill.
+                refreshSmartFill(for: newValue)
+            }
+        }
+    }
+
+    /// One quiet line about what the app understood about this merchant.
+    @ViewBuilder
+    private var merchantStatusLine: some View {
+        let trimmed = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 3 {
+            HStack(spacing: 5) {
+                if smartFillSuggestion != nil || categorySuggestion != nil {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                }
+                Text(merchantPreviewTitle)
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .lineLimit(1)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    // MARK: Category chips
+
+    private var categoryChipRow: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
             Text("CATEGORY")
                 .font(SpendWiseFont.label)
                 .foregroundStyle(SpendWiseColors.textSecondary)
                 .tracking(1)
 
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3),
-                spacing: SpendWiseSpacing.sm
-            ) {
-                if let cats = activeCategories {
-                    ForEach(cats) { cat in
-                        categoryButtonEntity(cat)
-                    }
-                } else {
-                    ForEach(fallbackCategories, id: \.self) { category in
-                        categoryButtonLegacy(category)
-                    }
-                }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SpendWiseSpacing.sm) {
+                    suggestionChip
 
-                // Inline "+ New" button
-                if categoryViewModel != nil && userId != nil {
-                    newCategoryButton
+                    if let cats = activeCategories {
+                        ForEach(rankedChipCategories(cats)) { cat in
+                            quickCategoryChip(cat)
+                        }
+                    } else {
+                        ForEach(fallbackCategories.prefix(5), id: \.self) { category in
+                            legacyCategoryChip(category)
+                        }
+                    }
+
+                    allCategoriesChip
                 }
             }
         }
     }
+
+    /// Selected category always rides in the chip row, followed by the
+    /// most-used ones.
+    private func rankedChipCategories(_ cats: [SpendCategory]) -> [SpendCategory] {
+        var chips = topCategories
+        if !selectedCategoryId.isEmpty,
+           !chips.contains(where: { $0.id == selectedCategoryId }),
+           let selected = cats.first(where: { $0.id == selectedCategoryId }) {
+            chips.insert(selected, at: 0)
+        }
+        if chips.isEmpty {
+            chips = Array(cats.prefix(4))
+        }
+        return chips
+    }
+
+    private var allCategoriesChip: some View {
+        Button {
+            HapticFeedback.light()
+            withAnimation(SpendWiseAnimation.standard) {
+                showAllCategories.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text("All")
+                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                Image(systemName: showAllCategories ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(SpendWiseColors.textSecondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(SpendWiseColors.surface)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityLabel(showAllCategories ? "Hide all categories" : "Show all categories")
+    }
+
+    private var allCategoriesGrid: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: SpendWiseSpacing.sm), count: 3),
+            spacing: SpendWiseSpacing.sm
+        ) {
+            if let cats = activeCategories {
+                ForEach(cats) { cat in
+                    categoryButtonEntity(cat)
+                }
+            } else {
+                ForEach(fallbackCategories, id: \.self) { category in
+                    categoryButtonLegacy(category)
+                }
+            }
+
+            if categoryViewModel != nil && userId != nil {
+                newCategoryButton
+            }
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    // MARK: Date chips
+
+    private var dateChipRow: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            Text("WHEN")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .tracking(1)
+
+            HStack(spacing: SpendWiseSpacing.sm) {
+                dateQuickChip(label: "Today", offset: 0)
+                dateQuickChip(label: "Yesterday", offset: -1)
+
+                Button {
+                    HapticFeedback.light()
+                    withAnimation(SpendWiseAnimation.standard) {
+                        showDatePicker.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "calendar")
+                            .font(.caption.weight(.semibold))
+                        Text(customDateLabel)
+                            .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(isCustomDateSelected ? .white : SpendWiseColors.textSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(isCustomDateSelected ? accentColor.opacity(0.9) : SpendWiseColors.surface)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isCustomDateSelected ? accentColor.opacity(0.35) : SpendWiseColors.surfaceBorder,
+                            lineWidth: isCustomDateSelected ? 1.2 : 0.5
+                        )
+                    )
+                }
+                .buttonStyle(.spendWiseTappable)
+                .accessibilityLabel("Pick a date. Currently \(customDateLabel)")
+
+                if smartFilledDate {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                        .accessibilityLabel("Date filled from history")
+                }
+            }
+        }
+    }
+
+    private func dateQuickChip(label: String, offset: Int) -> some View {
+        let target = Calendar.current.startOfDay(
+            for: Calendar.current.date(byAdding: .day, value: offset, to: Date()) ?? Date()
+        )
+        let isSelected = Calendar.current.isDate(date, inSameDayAs: target)
+
+        return Button {
+            HapticFeedback.selection()
+            withAnimation(SpendWiseAnimation.quick) {
+                setDateManually(target)
+                showDatePicker = false
+            }
+        } label: {
+            Text(label)
+                .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                .foregroundStyle(isSelected ? .white : SpendWiseColors.textSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(isSelected ? accentColor.opacity(0.9) : SpendWiseColors.surface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        isSelected ? accentColor.opacity(0.35) : SpendWiseColors.surfaceBorder,
+                        lineWidth: isSelected ? 1.2 : 0.5
+                    )
+                )
+        }
+        .buttonStyle(.spendWiseTappable)
+    }
+
+    private var isCustomDateSelected: Bool {
+        !Calendar.current.isDateInToday(date) && !Calendar.current.isDateInYesterday(date)
+    }
+
+    private var customDateLabel: String {
+        if isCustomDateSelected {
+            return date.formatted(date: .abbreviated, time: .omitted)
+        }
+        return "Pick"
+    }
+
+    /// Adapts to the app theme — no forced color scheme (the old composer
+    /// hardcoded .dark and rendered wrong in light mode).
+    private var inlineDatePicker: some View {
+        DatePicker(
+            "Date",
+            selection: Binding(
+                get: { date },
+                set: { setDateManually($0) }
+            ),
+            displayedComponents: .date
+        )
+        .datePickerStyle(.compact)
+        .labelsHidden()
+        .tint(accentColor)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, SpendWiseSpacing.sm)
+        .background(SpendWiseColors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func setDateManually(_ newDate: Date) {
+        date = newDate
+        userEditedDate = true
+        smartFilledDate = false
+        commandOwnsDate = false
+    }
+
+    // MARK: Option chips (repeats / avoidable / note)
+
+    private var optionChipRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                if entryType == .expense {
+                    optionChip(
+                        icon: "arrow.trianglehead.2.clockwise",
+                        label: isRecurring
+                            ? "Repeats · \((recurringFrequency ?? .monthly).entryComposerLabel)"
+                            : "Repeats",
+                        isOn: isRecurring,
+                        tint: accentColor
+                    ) {
+                        withAnimation(SpendWiseAnimation.snappy) {
+                            isRecurring.toggle()
+                            // Manual touch = the user owns recurring now.
+                            commandOwnsRecurring = false
+                            if isRecurring, recurringFrequency == nil {
+                                recurringFrequency = .monthly
+                            }
+                        }
+                    }
+
+                    optionChip(
+                        icon: "hand.raised",
+                        label: "Avoidable",
+                        isOn: isAvoidable,
+                        tint: .orange
+                    ) {
+                        withAnimation(SpendWiseAnimation.quick) {
+                            isAvoidable.toggle()
+                        }
+                    }
+                }
+
+                optionChip(
+                    icon: "text.alignleft",
+                    label: note.isEmpty ? "Note" : "Note added",
+                    isOn: !note.isEmpty || showNoteField,
+                    tint: accentColor
+                ) {
+                    withAnimation(SpendWiseAnimation.standard) {
+                        showNoteField.toggle()
+                    }
+                    if showNoteField {
+                        focusedField = .note
+                    }
+                }
+            }
+        }
+    }
+
+    private func optionChip(
+        icon: String,
+        label: String,
+        isOn: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticFeedback.selection()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                Text(label)
+                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+            }
+            .foregroundStyle(isOn ? tint : SpendWiseColors.textSecondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(isOn ? tint.opacity(0.12) : SpendWiseColors.surface)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().strokeBorder(
+                    isOn ? tint.opacity(0.4) : SpendWiseColors.surfaceBorder,
+                    lineWidth: isOn ? 1.2 : 0.5
+                )
+            )
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
+    }
+
+    private var recurringDetail: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            if recurringFrequency == nil {
+                Text("Current frequency isn't loaded yet. Save to keep the existing bill cadence, or choose a new one.")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+
+            HStack(spacing: SpendWiseSpacing.sm) {
+                ForEach(Self.recurringFrequencies, id: \.self) { frequency in
+                    recurringFrequencyButton(frequency)
+                }
+            }
+
+            Text(recurringToggleSubtitle)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func recurringFrequencyButton(_ frequency: RecurringFrequency) -> some View {
+        let isSelected = recurringFrequency == frequency
+
+        return Button {
+            HapticFeedback.selection()
+            recurringFrequency = frequency
+        } label: {
+            Text(frequency.entryComposerLabel)
+                .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                .foregroundStyle(isSelected ? .white : SpendWiseColors.textSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(isSelected ? accentColor.opacity(0.9) : SpendWiseColors.surface)
+                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                        .strokeBorder(isSelected ? accentColor.opacity(0.35) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.2 : 0.5)
+                )
+        }
+        .buttonStyle(.spendWiseTappable)
+    }
+
+    private var noteField: some View {
+        TextField("Add a note (optional)", text: $note)
+            .focused($focusedField, equals: .note)
+            .font(SpendWiseFont.body)
+            .foregroundStyle(SpendWiseColors.textPrimary)
+            .tint(accentColor)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(SpendWiseColors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+            .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    // MARK: - Bottom dock (pinned actions)
+
+    private var bottomDock: some View {
+        actionBar
+            .background(
+                SpendWiseColors.background
+                    .opacity(0.97)
+                    .ignoresSafeArea()
+                    .spendWiseDockShadow()
+            )
+    }
+
+    /// Always visible, always reachable — the save action never hides
+    /// behind a scroll or a keyboard again.
+    private var actionBar: some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            if isNewEntry, onSaveAndAddAnother != nil {
+                Button {
+                    guard beginSubmission() else { return }
+                    Task { await submitAndAddAnother(onSaveAndAddAnother!) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.square.on.square")
+                            .font(.caption.weight(.semibold))
+                        Text("Save & New")
+                            .font(SpendWiseFont.callout)
+                    }
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, SpendWiseSpacing.lg)
+                    .padding(.vertical, 15)
+                    .background(accentColor.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                            .strokeBorder(accentColor.opacity(0.25), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.spendWiseTappable)
+                .disabled(isSubmitting)
+                .accessibilityLabel("Save and add another")
+            }
+
+            Button {
+                guard beginSubmission() else { return }
+                Task { await submit() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                    }
+                    Text(submitLabel)
+                        .font(SpendWiseFont.subheadline)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(accentColor)
+                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+            }
+            .buttonStyle(.spendWiseTappable)
+            .disabled(isSubmitting)
+        }
+        .padding(.horizontal, SpendWiseSpacing.xl)
+        .padding(.vertical, SpendWiseSpacing.md)
+    }
+
+    private var submitLabel: String {
+        if editingExpense != nil { return "Save Changes" }
+        return entryType == .income ? "Add Income" : "Add Expense"
+    }
+
+    /// Machine writers (magic bar, smart fill) route amount changes here.
+    private func machineSetAmount(_ text: String) {
+        let formatted = formatAmountInput(text)
+        machineAmountWrite = formatted
+        amountText = formatted
+    }
+
+    // MARK: - Magic bar → live fill
+
+    /// Live application: the magic bar fills any field it parsed, unless
+    /// the user already edited that field directly.
+    private func applyParsedLive(_ parsed: ParsedQuickEntry?) {
+        guard let parsed else { return }
+        isApplyingQuickAdd = true
+        defer { isApplyingQuickAdd = false }
+
+        withAnimation(SpendWiseAnimation.quick) {
+            if let amount = parsed.amount, commandOwnsAmount || !userEditedAmount {
+                machineSetAmount("\(amount)")
+                commandOwnsAmount = true
+                // A typed amount is explicit intent — Smart Fill stays away.
+                userEditedAmount = true
+                smartFilledAmount = false
+            }
+            if !parsed.merchant.isEmpty, commandOwnsMerchant || merchant.isEmpty {
+                let next = parsed.merchant.capitalized
+                if merchant != next {
+                    machineMerchantWrite = next
+                    merchant = next
+                }
+                commandOwnsMerchant = true
+            }
+            if let parsedDate = parsed.date, commandOwnsDate || !userEditedDate {
+                date = parsedDate
+                commandOwnsDate = true
+                userEditedDate = true
+                smartFilledDate = false
+            }
+            // "iphone hafta", "netflix mahine", "gym roj" — a recurrence word
+            // in the phrase flips the recurring switch and picks the cadence.
+            // Only while the magic bar owns recurring (the user hasn't
+            // touched the chip themselves).
+            if let cadence = parsed.recurrence,
+               let frequency = RecurringFrequency(rawValue: cadence),
+               commandOwnsRecurring || !isRecurring {
+                isRecurring = true
+                recurringFrequency = frequency
+                commandOwnsRecurring = true
+            } else if parsed.recurrence == nil, commandOwnsRecurring {
+                // The phrase no longer says recurring — release it.
+                isRecurring = false
+                commandOwnsRecurring = false
+            }
+        }
+    }
+
+    // MARK: - Smart Fill
+
+    /// Fills untouched fields from matching recent merchant behavior. New
+    /// entries only — edits already carry the user's intentional values.
+    private func refreshSmartFill(for merchantText: String) {
+        guard editingExpense == nil else {
+            clearSmartFill(restoreFields: false)
+            return
+        }
+
+        let trimmed = merchantText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3 else {
+            clearSmartFill(restoreFields: true)
+            return
+        }
+
+        let learnedCategory = onSuggestCategory?(trimmed)
+        let brandCategory = entryType == .expense
+            ? MerchantLogoCatalog.suggestedCategory(for: trimmed).map { CategorySuggestion(categoryKey: $0, confidence: 0.7) }
+            : nil
+        let categoryFallback = learnedCategory ?? brandCategory
+        let historySuggestion = SmartExpenseFillEngine.suggestion(
+            for: trimmed,
+            recentExpenses: existingExpenses,
+            entryType: entryType,
+            currencyCode: currencyCode,
+            referenceDate: Date()
+        )
+
+        if let historySuggestion {
+            withAnimation(SpendWiseAnimation.quick) {
+                smartFillSuggestion = historySuggestion
+                categorySuggestion = categoryFallback
+            }
+            applySmartFill(historySuggestion, fallbackCategory: categoryFallback)
+        } else if let categoryFallback {
+            clearSmartFill(restoreFields: true, clearCategorySuggestion: false)
+            withAnimation(SpendWiseAnimation.quick) {
+                categorySuggestion = categoryFallback
+            }
+            applyCategory(
+                categoryKey: categoryFallback.categoryKey,
+                categoryId: nil,
+                markUserPicked: false,
+                isSmartFill: true
+            )
+        } else {
+            clearSmartFill(restoreFields: true)
+        }
+    }
+
+    private func applySmartFill(
+        _ suggestion: SmartExpenseFillSuggestion,
+        fallbackCategory: CategorySuggestion?
+    ) {
+        isApplyingSmartFill = true
+        defer { isApplyingSmartFill = false }
+
+        let highConfidenceMemory = fallbackCategory?.confidence ?? 0 >= 0.9
+        let categoryKey: String
+        let categoryId: String?
+        if highConfidenceMemory, let fallbackCategory {
+            categoryKey = fallbackCategory.categoryKey
+            categoryId = nil
+        } else if suggestion.category == "other" {
+            categoryKey = fallbackCategory?.categoryKey ?? suggestion.category
+            categoryId = fallbackCategory == nil ? suggestion.categoryId : nil
+        } else {
+            categoryKey = suggestion.category
+            categoryId = suggestion.categoryId
+        }
+
+        if categoryKey != "other", !userPickedCategory {
+            applyCategory(
+                categoryKey: categoryKey,
+                categoryId: categoryId,
+                markUserPicked: false,
+                isSmartFill: true
+            )
+        }
+
+        if let amount = suggestion.amount,
+           !userEditedAmount || smartFilledAmount {
+            if !smartFilledAmount {
+                amountBeforeSmartFill = amountText
+            }
+            machineSetAmount(NSDecimalNumber(decimal: amount).stringValue)
+            smartFilledAmount = true
+        }
+
+        if let suggestedDate = suggestion.date,
+           !userEditedDate || smartFilledDate {
+            if !smartFilledDate {
+                dateBeforeSmartFill = date
+            }
+            date = suggestedDate
+            smartFilledDate = true
+        }
+    }
+
+    private func clearSmartFill(
+        restoreFields: Bool,
+        clearCategorySuggestion: Bool = true
+    ) {
+        if restoreFields {
+            isApplyingSmartFill = true
+            if smartFilledAmount && !userEditedAmount {
+                machineSetAmount(amountBeforeSmartFill)
+            }
+            if smartFilledDate && !userEditedDate {
+                date = dateBeforeSmartFill
+            }
+            if smartFilledCategory && !userPickedCategory {
+                selectedCategoryId = categoryIdBeforeSmartFill
+                selectedCategoryName = categoryNameBeforeSmartFill
+            }
+            isApplyingSmartFill = false
+        }
+
+        smartFillSuggestion = nil
+        smartFilledAmount = false
+        smartFilledDate = false
+        smartFilledCategory = false
+        amountBeforeSmartFill = ""
+        categoryIdBeforeSmartFill = ""
+        categoryNameBeforeSmartFill = ""
+        dateBeforeSmartFill = Date()
+
+        if clearCategorySuggestion {
+            categorySuggestion = nil
+        }
+    }
+
+    private func applySuggestion(_ suggestion: CategorySuggestion) {
+        HapticFeedback.selection()
+        withAnimation(SpendWiseAnimation.springTight) {
+            applyCategory(categoryKey: suggestion.categoryKey, markUserPicked: true)
+            categorySuggestion = nil
+        }
+    }
+
+    private func applyCategory(
+        categoryKey: String,
+        categoryId: String? = nil,
+        markUserPicked: Bool,
+        isSmartFill: Bool = false
+    ) {
+        if isSmartFill, !smartFilledCategory {
+            categoryIdBeforeSmartFill = selectedCategoryId
+            categoryNameBeforeSmartFill = selectedCategoryName
+        }
+
+        if let entity = activeCategories?.first(where: { category in
+            category.id == categoryId
+                || category.id == categoryKey
+                || category.name.caseInsensitiveCompare(categoryKey) == .orderedSame
+        }) {
+            selectedCategoryId = entity.id
+            selectedCategoryName = entity.name
+        } else {
+            selectedCategoryId = categoryId ?? ""
+            selectedCategoryName = categoryKey
+        }
+
+        if markUserPicked {
+            userPickedCategory = true
+            smartFilledCategory = false
+        } else if isSmartFill {
+            smartFilledCategory = true
+        }
+    }
+
+    private var merchantPreviewTitle: String {
+        if let correction = merchantCorrectionName {
+            if let suggestion = smartFillSuggestion {
+                let noun = suggestion.matchCount == 1 ? "entry" : "entries"
+                return "Smart filled from \(suggestion.matchCount) past \(noun) • corrected to \(correction)"
+            }
+            return "Will save as \(correction)"
+        }
+        if let suggestion = smartFillSuggestion {
+            let noun = suggestion.matchCount == 1 ? "entry" : "entries"
+            return "Smart filled from \(suggestion.matchCount) past \(noun)"
+        }
+        if let categorySuggestion {
+            return "Looks like \(CategoryIcon.info(for: categorySuggestion.categoryKey).label)"
+        }
+        if MerchantLogoCatalog.domain(for: merchant) != nil {
+            return "Brand recognized"
+        }
+        return "New merchant"
+    }
+
+    private var merchantCorrectionName: String? {
+        let trimmed = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3 else { return nil }
+        return MerchantLogoCatalog.correctedDisplayName(for: trimmed)
+    }
+
+    private var normalizedDraftMerchant: String {
+        MerchantCleanup.cleanedDisplayName(for: merchant)
+    }
+
+    @ViewBuilder
+    private var suggestionChip: some View {
+        if let suggestion = categorySuggestion, !userPickedCategory {
+            let info = CategoryIcon.info(for: suggestion.categoryKey)
+            Button {
+                applySuggestion(suggestion)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                    Image(systemName: info.symbol)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(info.color)
+                    Text(info.label)
+                        .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                }
+                .foregroundStyle(SpendWiseColors.textPrimary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(info.color.opacity(0.12))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(info.color.opacity(0.35), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.spendWiseTappable)
+            .transition(.opacity)
+            .accessibilityLabel("Suggested category: \(info.label). Based on your past entries. Tap to apply.")
+        }
+    }
+
+    // MARK: Category chips & grid pieces
 
     private var activeCategories: [SpendCategory]? {
         guard let cats = userCategories else { return nil }
@@ -352,16 +1317,20 @@ public struct EntryComposerSheet: View {
         return Button {
             HapticFeedback.selection()
             withAnimation(SpendWiseAnimation.springTight) {
-                selectedCategoryId = cat.id
-                selectedCategoryName = cat.name
+                applyCategory(
+                    categoryKey: cat.name,
+                    categoryId: cat.id,
+                    markUserPicked: true
+                )
+                categorySuggestion = nil
             }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: info.symbol)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
                     .foregroundStyle(info.color)
                 Text(info.label)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
             }
             .padding(.horizontal, 14)
@@ -373,7 +1342,44 @@ public struct EntryComposerSheet: View {
                     .strokeBorder(isSelected ? info.color.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.5 : 0.5)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private func legacyCategoryChip(_ category: String) -> some View {
+        let info = CategoryIcon.info(for: category)
+        let isSelected = selectedCategoryName == category && selectedCategoryId.isEmpty
+
+        return Button {
+            HapticFeedback.selection()
+            withAnimation(SpendWiseAnimation.springTight) {
+                applyCategory(
+                    categoryKey: category,
+                    categoryId: nil,
+                    markUserPicked: true
+                )
+                categorySuggestion = nil
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: info.symbol)
+                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                    .foregroundStyle(info.color)
+                Text(info.label)
+                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                    .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(isSelected ? info.color.opacity(0.15) : SpendWiseColors.surface)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(isSelected ? info.color.opacity(0.4) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.5 : 0.5)
+            )
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     private func categoryButtonEntity(_ cat: SpendCategory) -> some View {
@@ -383,8 +1389,12 @@ public struct EntryComposerSheet: View {
         return Button {
             HapticFeedback.selection()
             withAnimation(SpendWiseAnimation.springTight) {
-                selectedCategoryId = cat.id
-                selectedCategoryName = cat.name
+                applyCategory(
+                    categoryKey: cat.name,
+                    categoryId: cat.id,
+                    markUserPicked: true
+                )
+                categorySuggestion = nil
             }
         } label: {
             VStack(spacing: 6) {
@@ -393,11 +1403,11 @@ public struct EntryComposerSheet: View {
                         .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
                         .frame(width: 44, height: 44)
                     Image(systemName: info.symbol)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
                         .foregroundStyle(info.color)
                 }
                 Text(info.label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 11, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
             }
             .frame(maxWidth: .infinity)
@@ -409,7 +1419,7 @@ public struct EntryComposerSheet: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
     }
 
     private func categoryButtonLegacy(_ category: String) -> some View {
@@ -419,8 +1429,12 @@ public struct EntryComposerSheet: View {
         return Button {
             HapticFeedback.selection()
             withAnimation(SpendWiseAnimation.springTight) {
-                selectedCategoryId = ""
-                selectedCategoryName = category
+                applyCategory(
+                    categoryKey: category,
+                    categoryId: nil,
+                    markUserPicked: true
+                )
+                categorySuggestion = nil
             }
         } label: {
             VStack(spacing: 6) {
@@ -429,11 +1443,11 @@ public struct EntryComposerSheet: View {
                         .fill(info.color.opacity(isSelected ? 0.25 : 0.12))
                         .frame(width: 44, height: 44)
                     Image(systemName: info.symbol)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
                         .foregroundStyle(info.color)
                 }
                 Text(info.label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 11, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
             }
             .frame(maxWidth: .infinity)
@@ -445,7 +1459,7 @@ public struct EntryComposerSheet: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
     }
 
     private var newCategoryButton: some View {
@@ -459,11 +1473,11 @@ public struct EntryComposerSheet: View {
                         .fill(SpendWiseColors.surface)
                         .frame(width: 44, height: 44)
                     Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.textSecondary)
                 }
                 Text("New")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 11, weight: .medium))
                     .foregroundStyle(SpendWiseColors.textSecondary)
             }
             .frame(maxWidth: .infinity)
@@ -472,192 +1486,10 @@ public struct EntryComposerSheet: View {
             .overlay(
                 RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
                     .strokeBorder(SpendWiseColors.surfaceBorder.opacity(0.5), lineWidth: 0.5)
-                    .foregroundStyle(.clear)
             )
             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - More Details
-
-    @ViewBuilder
-    private var recurringSection: some View {
-        if entryType == .expense {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                Text("RECURRING")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .tracking(1)
-
-                Toggle(isOn: recurringToggleBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Track in Bills automatically")
-                            .font(SpendWiseFont.body)
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                        Text(recurringToggleSubtitle)
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                    }
-                }
-                .toggleStyle(SwitchToggleStyle(tint: accentColor))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(SpendWiseColors.surface)
-                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                        .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-                )
-
-                if isRecurring {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if recurringFrequency == nil {
-                            Text("Current frequency isn't loaded yet. Save to keep the existing bill cadence, or choose a new one.")
-                                .font(SpendWiseFont.caption)
-                                .foregroundStyle(SpendWiseColors.textSecondary)
-                        }
-
-                        Text("FREQUENCY")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                            .tracking(1)
-
-                        HStack(spacing: SpendWiseSpacing.sm) {
-                            ForEach(Self.recurringFrequencies, id: \.self) { frequency in
-                                recurringFrequencyButton(frequency)
-                            }
-                        }
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
-            .animation(SpendWiseAnimation.snappy, value: isRecurring)
-        }
-    }
-
-    private var recurringToggleBinding: Binding<Bool> {
-        Binding(
-            get: { isRecurring },
-            set: { newValue in
-                isRecurring = newValue
-                if newValue, recurringFrequency == nil {
-                    recurringFrequency = .monthly
-                }
-            }
-        )
-    }
-
-    private func recurringFrequencyButton(_ frequency: RecurringFrequency) -> some View {
-        let isSelected = recurringFrequency == frequency
-
-        return Button {
-            HapticFeedback.selection()
-            recurringFrequency = frequency
-        } label: {
-            Text(frequency.entryComposerLabel)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isSelected ? .white : SpendWiseColors.textSecondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(isSelected ? accentColor.opacity(0.9) : SpendWiseColors.surface)
-                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                        .strokeBorder(isSelected ? accentColor.opacity(0.35) : SpendWiseColors.surfaceBorder, lineWidth: isSelected ? 1.2 : 0.5)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var avoidableSection: some View {
-        if entryType == .expense {
-            Toggle(isOn: $isAvoidable) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Avoidable")
-                        .font(SpendWiseFont.body)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Text("Mark if this expense could have been avoided.")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                }
-            }
-            .toggleStyle(SwitchToggleStyle(tint: .orange))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(SpendWiseColors.surface)
-            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                    .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-            )
-        }
-    }
-
-    private var detailsSection: some View {
-        VStack(spacing: SpendWiseSpacing.lg) {
-            if mode == .quick && editingExpense == nil {
-                Button {
-                    withAnimation(SpendWiseAnimation.spring) {
-                        showMoreDetails.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: showMoreDetails ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("More Details")
-                            .font(SpendWiseFont.callout)
-                    }
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if showMoreDetails || mode == .full || editingExpense != nil {
-                VStack(spacing: SpendWiseSpacing.lg) {
-                    // Note field
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("NOTE")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                            .tracking(1)
-                        TextField("Add a note (optional)", text: $note)
-                            .focused($focusedField, equals: .note)
-                            .font(SpendWiseFont.body)
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                            .tint(accentColor)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(SpendWiseColors.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                                    .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-                            )
-                    }
-
-                    // Date picker
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("DATE")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                            .tracking(1)
-                        DatePicker("", selection: $date, displayedComponents: .date)
-                            .datePickerStyle(.compact)
-                            .labelsHidden()
-                            .tint(accentColor)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(SpendWiseColors.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                            .colorScheme(.dark)
-                    }
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
+        .buttonStyle(.spendWiseTappable)
     }
 
     // MARK: - Error View
@@ -674,63 +1506,6 @@ public struct EntryComposerSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SpendWiseColors.accentRed.opacity(0.1))
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-    }
-
-    // MARK: - Action Buttons
-
-    private var actionButtons: some View {
-        VStack(spacing: SpendWiseSpacing.md) {
-            // Primary submit
-            Button {
-                guard beginSubmission() else { return }
-                Task { await submit() }
-            } label: {
-                HStack(spacing: 8) {
-                    if isSubmitting {
-                        ProgressView()
-                            .tint(.white)
-                            .controlSize(.small)
-                    }
-                    Text(submitLabel)
-                        .font(SpendWiseFont.subheadline)
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(accentColor)
-                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(isSubmitting)
-
-            // "Save & Add Another" — only in quick mode for new entries
-            if editingExpense == nil, let saveAndAdd = onSaveAndAddAnother {
-                Button {
-                    guard beginSubmission() else { return }
-                    Task { await submitAndAddAnother(saveAndAdd) }
-                } label: {
-                    Text("Save & Add Another")
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(accentColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(accentColor.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                                .strokeBorder(accentColor.opacity(0.25), lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(isSubmitting)
-            }
-        }
-        .padding(.top, SpendWiseSpacing.sm)
-    }
-
-    private var submitLabel: String {
-        if editingExpense != nil { return "Save Changes" }
-        return entryType == .income ? "Add Income" : "Add Expense"
     }
 
     // MARK: - Duplicate Alert
@@ -788,9 +1563,10 @@ public struct EntryComposerSheet: View {
 
     private func advanceFocus() {
         switch focusedField {
+        case .quickAdd: focusedField = .amount
         case .amount: focusedField = .merchant
         case .merchant:
-            if showMoreDetails || mode == .full {
+            if showNoteField {
                 focusedField = .note
             } else {
                 focusedField = nil
@@ -826,6 +1602,11 @@ public struct EntryComposerSheet: View {
             return "\(formatted)."
         }
         return formatted
+    }
+
+    private func amountInputString(for amount: Decimal) -> String {
+        let raw = NSDecimalNumber(decimal: amount).stringValue
+        return formatAmountInput(raw)
     }
 
     // MARK: - Submit
@@ -880,7 +1661,7 @@ public struct EntryComposerSheet: View {
             resetForNextEntry()
         } else {
             HapticFeedback.error()
-            errorMessage = "Failed to save. Please try again."
+            errorMessage = Strings.EntryComposer.failedToSave
         }
     }
 
@@ -903,11 +1684,12 @@ public struct EntryComposerSheet: View {
             let success = await handler(draft)
             if success {
                 HapticFeedback.success()
+                trackQuickAddOutcome()
                 persistLastUsedCategory()
                 resetForNextEntry()
             } else {
                 HapticFeedback.error()
-                errorMessage = "Failed to save. Please try again."
+                errorMessage = Strings.EntryComposer.failedToSave
             }
         }
     }
@@ -916,11 +1698,33 @@ public struct EntryComposerSheet: View {
         let success = await onSubmit(draft)
         if success {
             HapticFeedback.success()
+            trackQuickAddOutcome()
             persistLastUsedCategory()
             dismiss()
         } else {
             HapticFeedback.error()
-            errorMessage = "Failed to save. Please try again."
+            errorMessage = Strings.EntryComposer.failedToSave
+        }
+    }
+
+    /// Did the magic bar do its job this session? Fired once per save;
+    /// counts fields only (privacy contract: never the text).
+    private func trackQuickAddOutcome() {
+        let typed = quickAddText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return }
+        if let parsed = parsedQuickEntry {
+            var fields = 0
+            if parsed.amount != nil { fields += 1 }
+            if !parsed.merchant.isEmpty { fields += 1 }
+            if parsed.date != nil { fields += 1 }
+            if parsed.recurrence != nil { fields += 1 }
+            if fields > 0 {
+                AnalyticsTracker.shared.track(.quickAddUsed(fieldsParsed: fields))
+            } else {
+                AnalyticsTracker.shared.track(.quickAddParseFailed)
+            }
+        } else {
+            AnalyticsTracker.shared.track(.quickAddParseFailed)
         }
     }
 
@@ -937,7 +1741,7 @@ public struct EntryComposerSheet: View {
             category: selectedCategoryName,
             categoryId: selectedCategoryId.isEmpty ? nil : selectedCategoryId,
             note: note,
-            merchant: merchant,
+            merchant: normalizedDraftMerchant,
             date: date,
             currency: currencyCode,
             type: entryType,
@@ -968,8 +1772,32 @@ public struct EntryComposerSheet: View {
         isAvoidable = false
         recurringFrequency = .monthly
         errorMessage = nil
-        showMoreDetails = false
-        focusedField = .amount
+        showAllCategories = false
+        showDatePicker = false
+        showNoteField = false
+        // "Save & New" restarts the pipeline at the magic bar — the next
+        // entry begins with a phrase, same as the first.
+        quickAddText = ""
+        parsedQuickEntry = nil
+        commandOwnsAmount = false
+        commandOwnsDate = false
+        commandOwnsMerchant = false
+        commandOwnsRecurring = false
+        machineAmountWrite = nil
+        machineMerchantWrite = nil
+        focusedField = showsMagicBar ? .quickAdd : .amount
+        smartFillSuggestion = nil
+        categorySuggestion = nil
+        userPickedCategory = false
+        userEditedAmount = false
+        userEditedDate = false
+        smartFilledAmount = false
+        smartFilledDate = false
+        smartFilledCategory = false
+        amountBeforeSmartFill = ""
+        dateBeforeSmartFill = Date()
+        categoryIdBeforeSmartFill = ""
+        categoryNameBeforeSmartFill = ""
     }
 
     // MARK: - Duplicate Detection

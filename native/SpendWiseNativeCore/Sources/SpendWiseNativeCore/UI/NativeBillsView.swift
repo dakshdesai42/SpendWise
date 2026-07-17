@@ -42,7 +42,7 @@ public struct NativeBillsView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: SpendWiseSpacing.xxl) {
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
                 if viewModel.isLoading && !hasBillContent {
                     loadingState
                 } else if let error = viewModel.errorMessage, !hasBillContent {
@@ -51,7 +51,6 @@ public struct NativeBillsView: View {
                     if let error = viewModel.errorMessage {
                         errorBanner(error)
                     }
-                    DataFreshnessText(date: viewModel.lastUpdatedAt)
                     summaryRow
                     upcomingSection
                     activeRulesSection
@@ -66,7 +65,7 @@ public struct NativeBillsView: View {
             }
             .padding(SpendWiseSpacing.xl)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
         .refreshable {
             HapticFeedback.light()
             await viewModel.load(userId: userId)
@@ -182,7 +181,7 @@ public struct NativeBillsView: View {
                     VStack(spacing: 2) {
                         ForEach(Array(viewModel.upcomingBills.prefix(10).enumerated()), id: \.element.id) { index, bill in
                             if index > 0 {
-                                Divider().background(Color.white.opacity(0.06))
+                                Divider().overlay(SpendWiseColors.separator)
                             }
                             billRow(bill)
                         }
@@ -196,66 +195,48 @@ public struct NativeBillsView: View {
         let isDueSoon = Calendar.current.dateComponents([.day], from: Date(), to: bill.dueDate).day ?? 99 < 7
 
         return HStack(spacing: SpendWiseSpacing.md) {
-            CategoryIconView(category: bill.category, size: 34)
+            MerchantLogoView(merchant: bill.cleanedMerchantName, category: bill.category, size: 34)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(bill.cleanedMerchantName)
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                HStack(spacing: 4) {
-                    Text(Self.billDateFormatter.string(from: bill.dueDate))
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(isDueSoon ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
-                    if isDueSoon {
-                        Text("Soon")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(SpendWiseColors.accentOrange)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(SpendWiseColors.accentOrange.opacity(0.15))
-                            .clipShape(Capsule())
-                    }
-                }
-            }
-
-            Spacer()
-
-            Text(CurrencyFormatter.format(bill.amount, currencyCode: bill.currency))
-                .font(SpendWiseFont.amount)
+            Text(bill.cleanedMerchantName)
+                .font(SpendWiseFont.callout)
                 .foregroundStyle(SpendWiseColors.textPrimary)
+                .lineLimit(1)
 
-            HStack(spacing: 6) {
-                Button {
-                    HapticFeedback.light()
-                    payingBill = bill
-                } label: {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(SpendWiseColors.accentGreen)
-                        .frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isMutating)
-                .accessibilityLabel("Mark \(bill.cleanedMerchantName) as paid")
+            Spacer(minLength: SpendWiseSpacing.md)
 
-                Button {
-                    HapticFeedback.light()
-                    Task { await viewModel.skipBill(bill: bill) }
-                } label: {
-                    Image(systemName: "forward.circle.fill")
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(SpendWiseColors.accentOrange)
-                        .frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isMutating)
-                .accessibilityLabel("Skip \(bill.cleanedMerchantName)")
+            MoneyStatusColumn(
+                label: "due \(Self.billDateFormatter.string(from: bill.dueDate))",
+                amount: bill.amount,
+                currencyCode: bill.currency,
+                tint: isDueSoon ? SpendWiseColors.accentOrange : SpendWiseColors.textPrimary
+            )
+
+            Button {
+                HapticFeedback.light()
+                payingBill = bill
+            } label: {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(SpendWiseFont.scaled(size: 24, weight: .medium))
+                    .foregroundStyle(SpendWiseColors.accentGreen)
+                    .minTouchTarget()
             }
+            .buttonStyle(.spendWiseTappable)
+            .disabled(viewModel.isMutating)
             .opacity(viewModel.isMutating ? 0.4 : 1)
+            .accessibilityLabel("Mark \(bill.cleanedMerchantName) as paid")
         }
         .padding(.vertical, SpendWiseSpacing.sm)
+        .contentShape(Rectangle())
+        // Skip is a considered action — long-press, out of the fast path.
+        .contextMenu {
+            Button {
+                Task { await viewModel.skipBill(bill: bill) }
+            } label: {
+                Label("Skip this occurrence", systemImage: "forward.circle")
+            }
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(bill.cleanedMerchantName), \(CurrencyFormatter.format(bill.amount, currencyCode: bill.currency)), due \(Self.billDateFormatter.string(from: bill.dueDate))\(isDueSoon ? ", due soon" : "")")
+        .accessibilityLabel("\(bill.cleanedMerchantName), \(CurrencyFormatter.format(bill.amount, currencyCode: bill.currency)), due \(Self.billDateFormatter.string(from: bill.dueDate))\(isDueSoon ? ", due soon" : ""). Long press to skip.")
     }
 
     // MARK: - Active Rules Section
@@ -281,8 +262,15 @@ public struct NativeBillsView: View {
                     }
                 )
             } else {
-                ForEach(viewModel.activeRules) { rule in
-                    ruleRow(rule, dimmed: false)
+                GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(viewModel.activeRules.enumerated()), id: \.element.id) { index, rule in
+                            if index > 0 {
+                                Divider().overlay(SpendWiseColors.separator)
+                            }
+                            ruleRow(rule, dimmed: false)
+                        }
+                    }
                 }
             }
         }
@@ -297,8 +285,15 @@ public struct NativeBillsView: View {
                 trailing: viewModel.pausedRules.isEmpty ? .none : .count(viewModel.pausedRules.count)
             )
 
-            ForEach(viewModel.pausedRules) { rule in
-                ruleRow(rule, dimmed: true)
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.pausedRules.enumerated()), id: \.element.id) { index, rule in
+                        if index > 0 {
+                            Divider().overlay(SpendWiseColors.separator)
+                        }
+                        ruleRow(rule, dimmed: true)
+                    }
+                }
             }
         }
     }
@@ -306,36 +301,35 @@ public struct NativeBillsView: View {
     private func ruleRow(_ rule: RecurringRule, dimmed: Bool) -> some View {
         let info = CategoryIcon.info(for: rule.categoryId ?? rule.category)
 
-        return GlassCard(cornerRadius: SpendWiseRadius.md, padding: SpendWiseSpacing.lg) {
-            HStack(spacing: SpendWiseSpacing.md) {
-                ZStack {
-                    Circle()
-                        .fill(info.color.opacity(0.15))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: info.symbol)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(info.color)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(rule.note.isEmpty ? info.label : rule.note)
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Text(Self.frequencyLabels[rule.frequency] ?? "Monthly")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                }
-
-                Spacer()
-
-                Text(CurrencyFormatter.format(rule.amount, currencyCode: rule.currency))
-                    .font(SpendWiseFont.amount)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-
-                // Inline action menu — discoverable alternative to context menu
-                ruleActionMenu(rule)
+        return HStack(spacing: SpendWiseSpacing.md) {
+            ZStack {
+                Circle()
+                    .fill(info.color.opacity(0.15))
+                    .frame(width: 40, height: 40)
+                Image(systemName: info.symbol)
+                    .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
+                    .foregroundStyle(info.color)
             }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rule.note.isEmpty ? info.label : rule.note)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text(Self.frequencyLabels[rule.frequency] ?? "Monthly")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+
+            Spacer()
+
+            Text(CurrencyFormatter.format(rule.amount, currencyCode: rule.currency))
+                .font(SpendWiseFont.amount)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+
+            // Inline action menu — discoverable alternative to context menu
+            ruleActionMenu(rule)
         }
+        .padding(.vertical, SpendWiseSpacing.sm)
         .opacity(dimmed ? 0.5 : 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(rule.note.isEmpty ? info.label : rule.note), \(CurrencyFormatter.format(rule.amount, currencyCode: rule.currency)), \(Self.frequencyLabels[rule.frequency] ?? "Monthly")\(dimmed ? ", paused" : "")")
@@ -373,12 +367,11 @@ public struct NativeBillsView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
+                .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
                 .foregroundStyle(SpendWiseColors.textTertiary)
-                .frame(width: 32, height: 32)
-                .contentShape(Rectangle())
+                .minTouchTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
         .disabled(viewModel.isMutating)
         .accessibilityLabel("Actions for \(rule.note.isEmpty ? CategoryIcon.info(for: rule.categoryId ?? rule.category).label : rule.note)")
     }
@@ -391,13 +384,14 @@ public struct NativeBillsView: View {
             showAddSheet = true
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 14, weight: .bold))
+                .font(SpendWiseFont.scaled(size: 14, weight: .bold))
                 .foregroundStyle(SpendWiseColors.accentBlue)
                 .frame(width: 28, height: 28)
-                .background(SpendWiseColors.accentBlue.opacity(0.12))
+                .background(SpendWiseColors.blueSelectedSurface)
                 .clipShape(Circle())
+                .minTouchTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
         .accessibilityLabel("Add new bill")
         .accessibilityHint("Opens a sheet to create a recurring bill")
     }

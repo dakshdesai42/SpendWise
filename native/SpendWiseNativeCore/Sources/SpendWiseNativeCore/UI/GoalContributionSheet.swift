@@ -1,9 +1,13 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
+// Contribution sheet in the money-entry family: hero amount + in-app
+// keypad with quick math ("2000+500"), pinned action dock, and a live
+// preview of where the goal lands after this contribution.
 public struct GoalContributionSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var amountText = ""
+    @State private var engine = AmountKeypadEngine()
+    @State private var showKeypad = true
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
@@ -14,11 +18,15 @@ public struct GoalContributionSheet: View {
     public init(
         goal: SavingsGoal,
         currencyCode: String,
+        initialAmount: Decimal? = nil,
         onAdd: @escaping (Decimal) async -> Bool
     ) {
         self.goal = goal
         self.currencyCode = currencyCode
         self.onAdd = onAdd
+        if let initialAmount, initialAmount > 0 {
+            _engine = State(initialValue: AmountKeypadEngine(amount: initialAmount))
+        }
     }
 
     private var progressColor: Color {
@@ -27,10 +35,11 @@ public struct GoalContributionSheet: View {
             : SpendWiseColors.accentOrange
     }
 
-    private var parsedAmount: Decimal? {
-        let cleaned = amountText.replacingOccurrences(of: ",", with: "")
-        guard let value = Decimal(string: cleaned), value > 0 else { return nil }
-        return value
+    /// Where the ring lands if this contribution saves.
+    private var projectedProgress: Double {
+        guard goal.targetAmount > 0, let amount = engine.amount else { return goal.progress }
+        let projected = (goal.currentSaved + amount) / goal.targetAmount
+        return min((projected as NSDecimalNumber).doubleValue, 1)
     }
 
     public var body: some View {
@@ -43,11 +52,18 @@ public struct GoalContributionSheet: View {
                 .padding(.bottom, SpendWiseSpacing.lg)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: SpendWiseSpacing.xl) {
+                VStack(spacing: SpendWiseSpacing.lg) {
                     headerSection
                     progressRing
                     amountSummary
-                    amountEntry
+                    KeypadHeroAmount(
+                        engine: engine,
+                        currencyCode: currencyCode,
+                        accent: SpendWiseColors.accentGreen,
+                        keypadVisible: showKeypad
+                    ) {
+                        withAnimation(SpendWiseAnimation.standard) { showKeypad.toggle() }
+                    }
                     quickAmounts
                     if let errorMessage {
                         Text(errorMessage)
@@ -55,13 +71,26 @@ public struct GoalContributionSheet: View {
                             .foregroundStyle(SpendWiseColors.accentRed)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    addButton
                 }
                 .padding(.horizontal, SpendWiseSpacing.xl)
-                .padding(.bottom, 40)
+                .padding(.bottom, SpendWiseSpacing.lg)
             }
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MoneySheetDock(
+                accent: SpendWiseColors.accentGreen,
+                keypadVisible: showKeypad,
+                onKey: { key in
+                    HapticFeedback.light()
+                    if engine.handle(key) {
+                        withAnimation(SpendWiseAnimation.standard) { showKeypad = false }
+                    }
+                }
+            ) {
+                addButton
+            }
+        }
+        .spendWiseScreenBackground()
     }
 
     // MARK: - Header
@@ -73,7 +102,7 @@ public struct GoalContributionSheet: View {
                     .fill(progressColor.opacity(0.15))
                     .frame(width: 44, height: 44)
                 Image(systemName: goal.icon)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
                     .foregroundStyle(progressColor)
             }
 
@@ -92,41 +121,59 @@ public struct GoalContributionSheet: View {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(SpendWiseFont.scaled(size: 14, weight: .bold))
                     .foregroundStyle(SpendWiseColors.textTertiary)
                     .frame(width: 32, height: 32)
                     .background(SpendWiseColors.surface)
                     .clipShape(Circle())
+                    .minTouchTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.spendWiseTappable)
         }
     }
 
     // MARK: - Progress Ring
+    //
+    // Two arcs: solid = saved today, soft = where this contribution lands.
 
     private var progressRing: some View {
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.06), lineWidth: 10)
-                .frame(width: 120, height: 120)
+                .stroke(SpendWiseColors.progressTrack, lineWidth: 10)
+                .frame(width: 110, height: 110)
+
+            // Projection preview — fills ahead of the solid arc.
+            Circle()
+                .trim(from: 0, to: projectedProgress)
+                .stroke(progressColor.opacity(0.35), style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                .frame(width: 110, height: 110)
+                .rotationEffect(.degrees(-90))
+                .animation(SpendWiseAnimation.snappy, value: projectedProgress)
 
             Circle()
                 .trim(from: 0, to: goal.progress)
                 .stroke(progressColor, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                .frame(width: 120, height: 120)
+                .frame(width: 110, height: 110)
                 .rotationEffect(.degrees(-90))
 
             VStack(spacing: 2) {
-                Text("\(Int(goal.progress * 100))%")
+                Text("\(Int((engine.amount == nil ? goal.progress : projectedProgress) * 100))%")
                     .font(SpendWiseFont.sectionAmount)
                     .foregroundStyle(progressColor)
-                Text("saved")
+                    .contentTransition(.numericText())
+                Text(engine.amount == nil ? "saved" : "after this")
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
             }
+            .animation(SpendWiseAnimation.quick, value: projectedProgress)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, SpendWiseSpacing.sm)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            engine.amount == nil
+                ? "\(Int(goal.progress * 100)) percent saved"
+                : "After this contribution: \(Int(projectedProgress * 100)) percent saved"
+        )
     }
 
     // MARK: - Amount Summary
@@ -138,7 +185,7 @@ public struct GoalContributionSheet: View {
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
                 Text(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode))
-                    .font(SpendWiseFont.callout)
+                    .font(SpendWiseFont.moneyCallout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
             }
 
@@ -149,7 +196,7 @@ public struct GoalContributionSheet: View {
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
                 Text(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode))
-                    .font(SpendWiseFont.callout)
+                    .font(SpendWiseFont.moneyCallout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
             }
 
@@ -160,47 +207,13 @@ public struct GoalContributionSheet: View {
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
                 Text(CurrencyFormatter.format(goal.remainingAmount, currencyCode: currencyCode))
-                    .font(SpendWiseFont.callout)
+                    .font(SpendWiseFont.moneyCallout)
                     .foregroundStyle(progressColor)
             }
         }
         .padding(SpendWiseSpacing.lg)
         .background(SpendWiseColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
-    }
-
-    // MARK: - Amount Entry
-
-    private var amountEntry: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            Text("AMOUNT")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .tracking(1)
-
-            HStack(spacing: SpendWiseSpacing.sm) {
-                Text(CurrencyFormatter.symbol(for: currencyCode))
-                    .font(SpendWiseFont.sectionAmount)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-
-                TextField("0", text: $amountText)
-                    .font(SpendWiseFont.heroAmountCompact)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .tint(SpendWiseColors.accentBlue)
-                    .accessibilityLabel("Contribution amount in \(currencyCode)")
-            }
-            .padding(.horizontal, SpendWiseSpacing.lg)
-            .padding(.vertical, SpendWiseSpacing.md)
-            .background(SpendWiseColors.surface)
-            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous)
-                    .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 1)
-            )
-        }
     }
 
     // MARK: - Quick Amounts
@@ -222,25 +235,27 @@ public struct GoalContributionSheet: View {
     private func quickAmountButton(_ amount: Decimal, label: String? = nil) -> some View {
         Button {
             HapticFeedback.selection()
-            amountText = "\(amount)"
+            withAnimation(SpendWiseAnimation.quick) {
+                engine.setAmount(amount)
+            }
         } label: {
             Text(label ?? CurrencyFormatter.format(amount, currencyCode: currencyCode))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(SpendWiseColors.accentBlue)
+                .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                .foregroundStyle(SpendWiseColors.accentGreen)
                 .padding(.horizontal, SpendWiseSpacing.md)
                 .padding(.vertical, SpendWiseSpacing.sm)
-                .background(SpendWiseColors.accentBlue.opacity(0.1))
+                .background(SpendWiseColors.accentGreen.opacity(0.1))
                 .clipShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.spendWiseTappable)
     }
 
     // MARK: - Add Button
 
     private var addButton: some View {
-        Button {
-            HapticFeedback.medium()
-            guard let amount = parsedAmount else { return }
+        PrimaryButton("Add Savings", isLoading: isSubmitting, isEnabled: engine.amount != nil) {
+            engine.collapse()
+            guard let amount = engine.amount else { return }
             errorMessage = nil
             Task {
                 isSubmitting = true
@@ -251,27 +266,10 @@ public struct GoalContributionSheet: View {
                     dismiss()
                 } else {
                     HapticFeedback.error()
-                    errorMessage = "Failed to add savings. Please try again."
+                    errorMessage = "That contribution did not save. Check the amount and try again."
                 }
             }
-        } label: {
-            HStack(spacing: 8) {
-                if isSubmitting {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                }
-                Text("Add Savings")
-                    .font(SpendWiseFont.subheadline)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .glassEffect(.regular.tint(.blue).interactive(), in: .rect(cornerRadius: SpendWiseRadius.lg))
         }
-        .buttonStyle(.plain)
-        .disabled(parsedAmount == nil || isSubmitting)
-        .opacity(parsedAmount == nil ? 0.5 : 1)
     }
 }
 #endif

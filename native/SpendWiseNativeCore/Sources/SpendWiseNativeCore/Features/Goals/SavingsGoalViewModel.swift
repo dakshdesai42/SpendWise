@@ -75,16 +75,23 @@ public final class SavingsGoalViewModel {
             icon: icon
         )
 
-        do {
-            try await goalsService.addGoal(goal)
-            AnalyticsTracker.shared.track(.goalCreated(name: name, targetAmount: targetAmount))
-            goals.insert(goal, at: 0)
-            lastUpdatedAt = Date()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
+        // SYNC HONESTY: land it now, confirm behind the shared strip,
+        // roll back with an explanation if the network says no.
+        goals.insert(goal, at: 0)
+        lastUpdatedAt = Date()
+        AnalyticsTracker.shared.track(.goalCreated)
+
+        Task { [goalsService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await goalsService.addGoal(goal)
+                }
+            } catch {
+                goals.removeAll { $0.id == goal.id }
+                errorMessage = error.localizedDescription
+            }
         }
+        return true
     }
 
     public func addSavings(userId: String, goalId: String, amount: Decimal) async -> Bool {
@@ -98,21 +105,32 @@ public final class SavingsGoalViewModel {
         defer { isMutating = false }
         errorMessage = nil
 
-        do {
-            try await goalsService.addSavings(userId: userId, goalId: goalId, amount: amount)
-            AnalyticsTracker.shared.track(.goalContribution(goalId: goalId, amount: amount))
-            if let index = goals.firstIndex(where: { $0.id == goalId }) {
-                goals[index].currentSaved += amount
-            } else {
-                // Goal not in local array — reload to stay in sync.
-                await load(userId: userId)
+        guard let index = goals.firstIndex(where: { $0.id == goalId }) else {
+            // Goal not in local array — reload, then let the caller retry.
+            await load(userId: userId)
+            if !goals.contains(where: { $0.id == goalId }) {
+                errorMessage = "That goal isn't available right now. Try again in a moment."
             }
-            lastUpdatedAt = Date()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
             return false
         }
+
+        goals[index].currentSaved += amount
+        lastUpdatedAt = Date()
+        AnalyticsTracker.shared.track(.goalContribution(goalId: goalId))
+
+        Task { [goalsService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await goalsService.addSavings(userId: userId, goalId: goalId, amount: amount)
+                }
+            } catch {
+                if let currentIndex = goals.firstIndex(where: { $0.id == goalId }) {
+                    goals[currentIndex].currentSaved -= amount
+                }
+                errorMessage = error.localizedDescription
+            }
+        }
+        return true
     }
 
     public func updateGoal(goalId: String, name: String, targetAmount: Decimal, deadline: Date?, icon: String) async -> Bool {
@@ -147,15 +165,23 @@ public final class SavingsGoalViewModel {
         updated.deadline = deadline
         updated.icon = icon
 
-        do {
-            try await goalsService.updateGoal(updated)
-            goals[index] = updated
-            lastUpdatedAt = Date()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
+        let previous = goals[index]
+        goals[index] = updated
+        lastUpdatedAt = Date()
+
+        Task { [goalsService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await goalsService.updateGoal(updated)
+                }
+            } catch {
+                if let currentIndex = goals.firstIndex(where: { $0.id == goalId }) {
+                    goals[currentIndex] = previous
+                }
+                errorMessage = error.localizedDescription
+            }
         }
+        return true
     }
 
     public func deleteGoal(userId: String, goalId: String) async -> Bool {
@@ -164,15 +190,24 @@ public final class SavingsGoalViewModel {
         defer { isMutating = false }
         errorMessage = nil
 
-        do {
-            try await goalsService.deleteGoal(userId: userId, goalId: goalId)
-            AnalyticsTracker.shared.track(.goalDeleted(goalId: goalId))
-            goals.removeAll { $0.id == goalId }
-            lastUpdatedAt = Date()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
+        guard let index = goals.firstIndex(where: { $0.id == goalId }) else { return false }
+        let removed = goals[index]
+
+        goals.remove(at: index)
+        lastUpdatedAt = Date()
+        AnalyticsTracker.shared.track(.goalDeleted(goalId: goalId))
+
+        Task { [goalsService] in
+            do {
+                try await SyncStatusCenter.shared.track {
+                    try await goalsService.deleteGoal(userId: userId, goalId: goalId)
+                }
+            } catch {
+                let insertAt = min(index, goals.count)
+                goals.insert(removed, at: insertAt)
+                errorMessage = error.localizedDescription
+            }
         }
+        return true
     }
 }

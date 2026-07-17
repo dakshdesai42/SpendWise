@@ -6,15 +6,11 @@ import SwiftUI
 // The hero header shared across data-heavy screens (Expenses, Bills, Heatmap,
 // and anywhere else that needs a "here's the state of this screen" top line).
 //
-// Structure:
-//   - One primary metric (large rounded amount, label above)
-//   - Up to two secondary metrics aligned right
-//   - Optional trailing label tint on each metric (e.g. red for overspend)
-//
-// Why this exists: before this component, Dashboard and Budget had big heroes
-// but Expenses / Bills / Heatmap had none, and the app felt uneven when
-// tabbing between screens. A SummaryBand lets those screens declare
-// "this is what you're looking at" without inventing new typography.
+// Structure mirrors the Dashboard hero exactly — open and centered, no card
+// chrome: uppercase tertiary caption, big rounded amount, then a single
+// caption row of secondary metrics separated by dots. Screens read as
+// siblings of Home instead of introducing a one-off gradient card (the
+// previous design, which stuck out as the only gradient surface in the app).
 
 public struct SummaryBand: View {
     public struct Metric {
@@ -31,8 +27,10 @@ public struct SummaryBand: View {
 
     private let primary: Metric
     private let secondary: [Metric]
-    private let accentTint: Color
 
+    /// `accentTint` is kept for source compatibility with existing call sites
+    /// but no longer paints anything — the open hero carries identity through
+    /// the amount tint instead of a background wash.
     public init(
         primary: Metric,
         secondary: [Metric] = [],
@@ -40,71 +38,53 @@ public struct SummaryBand: View {
     ) {
         self.primary = primary
         self.secondary = Array(secondary.prefix(2))
-        self.accentTint = accentTint
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(primary.label.uppercased())
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .tracking(0.6)
-                Text(primary.value)
-                    .font(SpendWiseFont.heroAmountCompact)
-                    .foregroundStyle(primary.tint)
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(1)
-                    .accessibilityLabel("\(primary.label): \(primary.value)")
-            }
+        VStack(spacing: SpendWiseSpacing.md) {
+            // Caption + amount: same recipe as the Dashboard hero.
+            Text(primary.label)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .textCase(.uppercase)
+                .tracking(1)
 
+            Text(primary.value)
+                .font(SpendWiseFont.heroAmountCompact)
+                .foregroundStyle(primary.tint)
+                .contentTransition(.numericText())
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
+                .accessibilityLabel("\(primary.label): \(primary.value)")
+
+            // Secondary metrics: one quiet caption row, dot-separated,
+            // mirroring the Dashboard's metadata line under its hero amount.
             if !secondary.isEmpty {
-                HStack(spacing: 0) {
+                HStack(spacing: SpendWiseSpacing.sm) {
                     ForEach(Array(secondary.enumerated()), id: \.offset) { index, metric in
                         if index > 0 {
-                            Rectangle()
-                                .fill(SpendWiseColors.surfaceBorder)
-                                .frame(width: 1, height: 28)
-                                .padding(.horizontal, SpendWiseSpacing.md)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(metric.label.uppercased())
-                                .font(SpendWiseFont.label)
+                            Text("·")
+                                .font(SpendWiseFont.caption)
                                 .foregroundStyle(SpendWiseColors.textTertiary)
-                                .tracking(0.6)
-                            Text(metric.value)
-                                .font(SpendWiseFont.callout)
-                                .foregroundStyle(metric.tint)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(metric.label): \(metric.value)")
+                        Text("\(metric.value) \(metric.label.lowercased())")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(secondaryColor(for: metric))
+                            .lineLimit(1)
+                            .accessibilityLabel("\(metric.label): \(metric.value)")
                     }
                 }
             }
         }
-        .padding(SpendWiseSpacing.xl)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Custom accent-tinted gradient fill (not a generic elevation) — still
-        // uses the `.base` stroke token so borders stay consistent with plain
-        // GlassCards.
-        .background(
-            LinearGradient(
-                colors: [
-                    accentTint.opacity(0.14),
-                    SpendWiseColors.surface
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous)
-                .strokeBorder(SpendWiseElevation.base.stroke, lineWidth: 1)
-        )
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, SpendWiseSpacing.lg)
+    }
+
+    /// Untinted metrics read as quiet metadata (tertiary, like Dashboard's
+    /// transaction count); explicitly tinted ones (income green, overspend
+    /// red) keep their color.
+    private func secondaryColor(for metric: Metric) -> Color {
+        metric.tint == SpendWiseColors.textPrimary ? SpendWiseColors.textTertiary : metric.tint
     }
 }
 #endif

@@ -11,7 +11,8 @@ public struct BillPaySheet: View {
     private let currencyCode: String
     private let onConfirm: (Decimal?) async -> Void
 
-    @State private var amountText: String
+    @State private var engine: AmountKeypadEngine
+    @State private var showKeypad = true
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
@@ -29,22 +30,35 @@ public struct BillPaySheet: View {
         self.bill = bill
         self.currencyCode = currencyCode
         self.onConfirm = onConfirm
-        self._amountText = State(initialValue: "\(bill.amount)")
+        self._engine = State(initialValue: AmountKeypadEngine(amount: bill.amount))
     }
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: SpendWiseSpacing.xxl) {
+            VStack(spacing: SpendWiseSpacing.xl) {
                 headerSection
                 amountSection
                 if let error = errorMessage {
                     errorView(error)
                 }
-                confirmButton
                 Spacer()
             }
             .padding(SpendWiseSpacing.xl)
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MoneySheetDock(
+                    accent: SpendWiseColors.accentGreen,
+                    keypadVisible: showKeypad,
+                    onKey: { key in
+                        HapticFeedback.light()
+                        if engine.handle(key) {
+                            withAnimation(SpendWiseAnimation.standard) { showKeypad = false }
+                        }
+                    }
+                ) {
+                    confirmButton
+                }
+            }
+            .spendWiseScreenBackground()
             .navigationTitle("Mark as Paid")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -58,12 +72,11 @@ public struct BillPaySheet: View {
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             #endif
         }
         #if os(iOS)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.hidden)
         #endif
     }
 
@@ -71,7 +84,7 @@ public struct BillPaySheet: View {
 
     private var headerSection: some View {
         HStack(spacing: SpendWiseSpacing.md) {
-            CategoryIconView(category: bill.category, size: 40)
+            MerchantLogoView(merchant: bill.cleanedMerchantName, category: bill.category, size: 40)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(bill.cleanedMerchantName)
@@ -89,34 +102,15 @@ public struct BillPaySheet: View {
     // MARK: - Amount
 
     private var amountSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("AMOUNT")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .tracking(1)
-                Spacer()
-                Text(currencyCode)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
+        VStack(spacing: 6) {
+            KeypadHeroAmount(
+                engine: engine,
+                currencyCode: currencyCode,
+                accent: SpendWiseColors.accentGreen,
+                keypadVisible: showKeypad
+            ) {
+                withAnimation(SpendWiseAnimation.standard) { showKeypad.toggle() }
             }
-
-            TextField("0.00", text: $amountText)
-                .font(SpendWiseFont.sectionAmount)
-                .foregroundStyle(SpendWiseColors.accentGreen)
-                #if os(iOS)
-                .keyboardType(.decimalPad)
-                #endif
-                .accessibilityLabel("Payment amount")
-                .tint(SpendWiseColors.accentGreen)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(SpendWiseColors.surface)
-                .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                        .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-                )
 
             if parsedAmount != bill.amount, let parsed = parsedAmount {
                 let diff = parsed - bill.amount
@@ -149,41 +143,20 @@ public struct BillPaySheet: View {
     // MARK: - Confirm
 
     private var confirmButton: some View {
-        Button {
+        PrimaryButton("Confirm Payment", isLoading: isSubmitting) {
             Task { await confirm() }
-        } label: {
-            HStack(spacing: 8) {
-                if isSubmitting {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                }
-                Text("Confirm Payment")
-                    .font(SpendWiseFont.subheadline)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background(SpendWiseColors.accentGreen)
-            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .disabled(isSubmitting)
     }
 
     // MARK: - Logic
 
     private var parsedAmount: Decimal? {
-        let cleaned = amountText
-            .replacingOccurrences(of: ",", with: "")
-            .replacingOccurrences(of: "$", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
-        return Decimal(string: cleaned)
+        engine.amount
     }
 
     private func confirm() async {
         errorMessage = nil
+        engine.collapse()
 
         guard let amount = parsedAmount, amount > 0 else {
             errorMessage = "Enter a valid amount."

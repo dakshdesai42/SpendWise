@@ -81,8 +81,24 @@ public final class ExpensesFeatureViewModel {
     public private(set) var isMutating = false
     public private(set) var errorMessage: String?
     public private(set) var syncMessage: String?
-    public private(set) var pendingOfflineMutations: Int = 0
+    public private(set) var pendingOfflineMutations: Int = 0 {
+        didSet {
+            // One source of truth: the shared strip at the app root shows
+            // queued-change state; no tab draws its own.
+            SyncStatusCenter.shared.reportPendingOffline(pendingOfflineMutations)
+        }
+    }
     public private(set) var lastUpdatedAt: Date?
+
+    /// True while a search whose date range falls outside the displayed month is
+    /// fetching the extra month(s) from the backend.
+    public private(set) var isSearchingOtherMonths = false
+    /// True when the active search targets one or more months beyond the displayed
+    /// month (regardless of whether those months have finished loading).
+    public private(set) var searchSpansOtherMonths = false
+    /// How many months beyond the displayed month are currently merged into the
+    /// search results.
+    public private(set) var otherMonthsInResults: Int = 0
 
     public var hasActiveSearchFilters: Bool {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -100,9 +116,28 @@ public final class ExpensesFeatureViewModel {
     private let upcomingBillsCalculator: UpcomingBillsCalculator
     private let calendar: Calendar
     private let offlineQueue: OfflineExpenseMutationQueue
+    /// How many months before/after the search reference date a cross-month fetch
+    /// is allowed to reach. Bounds unbounded ranges like "before March" so a single
+    /// query can never trigger an unbounded sweep of the backend.
+    private let maxCrossMonthLookback: Int
+    private let maxCrossMonthLookahead: Int
     @ObservationIgnored private var loadRequestID = 0
     @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored private var lastSuccessfulMonth: String?
+    @ObservationIgnored private var searchReferenceDate = Date()
+    /// User id captured on the most recent `load`, so background search fetches can
+    /// run without the caller threading it through `searchQuery` changes.
+    @ObservationIgnored private var currentUserId: String?
+    /// Expenses fetched for months other than the displayed one, keyed by month
+    /// key. Populated lazily by cross-month searches and cleared on every `load`.
+    @ObservationIgnored private var crossMonthCache: [String: [Expense]] = [:]
+    /// Insertion order of cached months, for LRU-style eviction so a long
+    /// session of date searches can't accumulate unbounded months in memory.
+    @ObservationIgnored private var crossMonthCacheOrder: [String] = []
+    /// Most months of out-of-view expenses kept resident at once.
+    private let maxCachedCrossMonths = 6
+    @ObservationIgnored private var crossMonthFetchTask: Task<Void, Never>?
+    @ObservationIgnored private var crossMonthRequestID = 0
 
     public init(
         month: String = MonthKeyFormatter.monthKey(for: Date()),
@@ -110,7 +145,9 @@ public final class ExpensesFeatureViewModel {
         recurringService: RecurringService,
         upcomingBillsCalculator: UpcomingBillsCalculator = UpcomingBillsCalculator(),
         calendar: Calendar = .current,
-        offlineQueue: OfflineExpenseMutationQueue = .shared
+        offlineQueue: OfflineExpenseMutationQueue = .shared,
+        maxCrossMonthLookback: Int = 24,
+        maxCrossMonthLookahead: Int = 12
     ) {
         self.month = month
         self.expensesService = expensesService
@@ -118,6 +155,8 @@ public final class ExpensesFeatureViewModel {
         self.upcomingBillsCalculator = upcomingBillsCalculator
         self.calendar = calendar
         self.offlineQueue = offlineQueue
+        self.maxCrossMonthLookback = max(0, maxCrossMonthLookback)
+        self.maxCrossMonthLookahead = max(0, maxCrossMonthLookahead)
     }
 
     public func load(
@@ -134,6 +173,14 @@ public final class ExpensesFeatureViewModel {
         if let requestedMonth {
             month = requestedMonth
         }
+        searchReferenceDate = referenceDate
+        currentUserId = userId
+        // A fresh load (or month switch) invalidates any cross-month results we
+        // cached for an earlier displayed month; drop them and let `applyFilter`
+        // re-fetch on demand for the current query.
+        crossMonthCache.removeAll()
+        crossMonthCacheOrder.removeAll()
+        resetCrossMonthSearchState()
         let didChangeMonth = previousSuccessfulMonth != nil && previousSuccessfulMonth != month
 
         isLoading = true
@@ -145,7 +192,7 @@ public final class ExpensesFeatureViewModel {
         guard requestID == loadRequestID else { isLoading = false; return }
         pendingOfflineMutations = initialPendingCount
         if flushedOfflineChanges > 0 {
-            syncMessage = "Synced \(flushedOfflineChanges) offline \(flushedOfflineChanges == 1 ? "change" : "changes")."
+            syncMessage = Strings.Sync.synced(flushedOfflineChanges)
         }
 
         do {
@@ -188,7 +235,7 @@ public final class ExpensesFeatureViewModel {
             lastUpdatedAt = Date()
             isLoading = false
             if pendingOfflineMutations > 0 {
-                syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                syncMessage = Strings.Sync.pendingChanges(pendingOfflineMutations)
             }
         } catch {
             guard requestID == loadRequestID else { isLoading = false; return }
@@ -212,9 +259,9 @@ public final class ExpensesFeatureViewModel {
                 guard requestID == loadRequestID else { return }
                 pendingOfflineMutations = refreshedPendingCount
                 if pendingOfflineMutations > 0 {
-                    syncMessage = "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                    syncMessage = Strings.Sync.pendingChanges(pendingOfflineMutations)
                 }
-                errorMessage = "You're offline. New entries save locally and sync when connection returns."
+                errorMessage = Strings.Sync.offlineNotice
             } else {
                 if didChangeMonth {
                     clearMonthScopedState()
@@ -264,12 +311,12 @@ public final class ExpensesFeatureViewModel {
 
         let id = UUID().uuidString
         let normalizedDate = calendar.startOfDay(for: draft.date)
-        let trimmedMerchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedMerchant = MerchantCleanup.cleanedDisplayName(for: draft.merchant)
         let expense = Expense(
             id: id,
             userId: userId,
             note: draft.note.trimmingCharacters(in: .whitespacesAndNewlines),
-            merchant: trimmedMerchant.isEmpty ? nil : trimmedMerchant,
+            merchant: cleanedMerchant.isEmpty ? nil : cleanedMerchant,
             category: draft.category.trimmingCharacters(in: .whitespacesAndNewlines),
             categoryId: draft.categoryId,
             amount: draft.amount,
@@ -283,7 +330,7 @@ public final class ExpensesFeatureViewModel {
             isAvoidable: draft.isAvoidable,
             recurringId: draft.recurringId,
             recurringOccurrenceKey: draft.recurringOccurrenceKey
-        )
+        ).withResolvedMerchantIdentity()
         mergeOrAppend(expense)
         ExpenseMutationCenter.post(.added(expense))
 
@@ -292,7 +339,6 @@ public final class ExpensesFeatureViewModel {
                 try await expensesService.addExpense(expense)
             }
             AnalyticsTracker.shared.track(.expenseAdded(
-                amount: expense.amount,
                 category: expense.category,
                 currency: expense.currency,
                 isRecurring: expense.isRecurring,
@@ -300,7 +346,7 @@ public final class ExpensesFeatureViewModel {
             ))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
-                ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                ? Strings.Sync.pendingChanges(pendingOfflineMutations)
                 : nil
             lastUpdatedAt = Date()
             return true
@@ -348,11 +394,20 @@ public final class ExpensesFeatureViewModel {
         } else {
             updatedRecurringId = existing.recurringId
         }
+        // The occurrence key is the expense's claim on one bill occurrence.
+        // It follows the recurring link: detached expenses must not keep a
+        // stale claim, or a future occurrence would be silently swallowed.
+        let updatedOccurrenceKey: String?
+        if patch.isRecurring == false || updatedRecurringId == nil {
+            updatedOccurrenceKey = nil
+        } else {
+            updatedOccurrenceKey = patch.recurringOccurrenceKey ?? existing.recurringOccurrenceKey
+        }
         let updated = Expense(
             id: existing.id,
             userId: existing.userId,
             note: patch.note ?? existing.note,
-            merchant: patch.merchant ?? existing.merchant,
+            merchant: Self.updatedMerchant(from: patch.merchant, existing: existing.merchant),
             category: patch.category ?? existing.category,
             categoryId: patch.categoryId ?? existing.categoryId,
             amount: patch.amount ?? existing.amount,
@@ -365,8 +420,12 @@ public final class ExpensesFeatureViewModel {
             isRecurring: patch.isRecurring ?? existing.isRecurring,
             isAvoidable: patch.isAvoidable ?? existing.isAvoidable,
             recurringId: updatedRecurringId,
-            recurringOccurrenceKey: patch.recurringOccurrenceKey ?? existing.recurringOccurrenceKey
-        )
+            recurringOccurrenceKey: updatedOccurrenceKey,
+            // The Split link survives edits — it's set/cleared by the
+            // bridge flow, not by this form.
+            splitShareAmount: existing.splitShareAmount,
+            splitExpenseId: existing.splitExpenseId
+        ).withResolvedMerchantIdentity()
         removeExpenseIfNeeded(id: expenseId)
         mergeOrAppend(updated)
         ExpenseMutationCenter.post(.updated(previous: existing, current: updated))
@@ -378,7 +437,7 @@ public final class ExpensesFeatureViewModel {
             AnalyticsTracker.shared.track(.expenseUpdated(expenseId: updated.id, category: updated.category))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
-                ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                ? Strings.Sync.pendingChanges(pendingOfflineMutations)
                 : nil
             lastUpdatedAt = Date()
             return true
@@ -408,6 +467,106 @@ public final class ExpensesFeatureViewModel {
         }
     }
 
+    /// The personal↔Split bridge: marks a personal expense as split with
+    /// friends. From here on, budget and spending math count `share`
+    /// (what the dinner cost YOU) instead of the full fronted amount.
+    @discardableResult
+    public func linkExpenseToSplit(
+        userId: String,
+        expenseId: String,
+        share: Decimal,
+        splitExpenseId: String
+    ) async -> Bool {
+        guard let existing = expenses.first(where: { $0.id == expenseId }) else {
+            errorMessage = Strings.Expenses.expenseNotFound
+            return false
+        }
+
+        var updated = existing
+        updated.splitShareAmount = share
+        updated.splitExpenseId = splitExpenseId
+
+        removeExpenseIfNeeded(id: expenseId)
+        mergeOrAppend(updated)
+        ExpenseMutationCenter.post(.updated(previous: existing, current: updated))
+
+        do {
+            try await retryWithBackoff { [expensesService] in
+                try await expensesService.updateExpense(updated)
+            }
+            lastUpdatedAt = Date()
+            return true
+        } catch {
+            guard isLikelyOfflineError(error) else {
+                removeExpenseIfNeeded(id: updated.id)
+                mergeOrAppend(existing)
+                ExpenseMutationCenter.post(.updated(previous: updated, current: existing))
+                errorMessage = Self.userFacingMessage(from: error)
+                return false
+            }
+
+            await offlineQueue.enqueue(
+                OfflineExpenseMutation(
+                    userId: userId,
+                    month: updated.month ?? month,
+                    type: .update,
+                    expense: updated
+                )
+            )
+            removeExpenseIfNeeded(id: expenseId)
+            mergeOrAppend(updated)
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = Strings.Sync.updateSavedOffline
+            lastUpdatedAt = Date()
+            return true
+        }
+    }
+
+    /// Puts a just-deleted expense back — the other half of undo-delete.
+    /// Recreates the SAME document id, so the Split link, recurring link,
+    /// and any references survive the round trip.
+    public func restoreExpense(userId: String, expense: Expense) async -> Bool {
+        guard !isMutating else { return false }
+        isMutating = true
+        defer { isMutating = false }
+        errorMessage = nil
+
+        mergeOrAppend(normalizeExpense(expense))
+        ExpenseMutationCenter.post(.added(expense))
+
+        do {
+            try await retryWithBackoff { [expensesService] in
+                try await expensesService.addExpense(expense)
+            }
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = pendingOfflineMutations > 0
+                ? Strings.Sync.pendingChanges(pendingOfflineMutations)
+                : nil
+            lastUpdatedAt = Date()
+            return true
+        } catch {
+            guard isLikelyOfflineError(error) else {
+                removeExpenseIfNeeded(id: expense.id)
+                ExpenseMutationCenter.post(.deleted(expense))
+                errorMessage = Self.userFacingMessage(from: error)
+                return false
+            }
+
+            await offlineQueue.enqueue(
+                OfflineExpenseMutation(
+                    userId: userId,
+                    month: expense.month ?? month,
+                    type: .add,
+                    expense: expense
+                )
+            )
+            pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
+            syncMessage = Strings.Sync.pendingChanges(pendingOfflineMutations)
+            lastUpdatedAt = Date()
+            return true
+        }
+    }
+
     public func deleteExpense(userId: String, expenseId: String) async -> Bool {
         guard !isMutating else { return false }
         guard let existing = expenses.first(where: { $0.id == expenseId }) else {
@@ -428,7 +587,7 @@ public final class ExpensesFeatureViewModel {
             AnalyticsTracker.shared.track(.expenseDeleted(expenseId: expenseId))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
             syncMessage = pendingOfflineMutations > 0
-                ? "\(pendingOfflineMutations) offline \(pendingOfflineMutations == 1 ? "change is" : "changes are") waiting for connection."
+                ? Strings.Sync.pendingChanges(pendingOfflineMutations)
                 : nil
             lastUpdatedAt = Date()
             return true
@@ -454,6 +613,30 @@ public final class ExpensesFeatureViewModel {
             lastUpdatedAt = Date()
             return true
         }
+    }
+
+    /// Replaces the cached recurring rules and recomputes upcoming bills.
+    /// Called by the host after rule mutations made elsewhere (entry
+    /// composer, Bills tab) so this feed never hands the composer a stale
+    /// rules list.
+    public func applyRecurringRules(
+        userId: String,
+        rules: [RecurringRule],
+        referenceDate: Date = Date(),
+        daysAhead: Int = 30
+    ) async {
+        recurringRules = rules
+        let skippedKeys = (try? await loadSkippedOccurrenceKeys(
+            userId: userId,
+            start: referenceDate,
+            daysAhead: daysAhead
+        )) ?? []
+        upcomingBills = upcomingBillsCalculator.calculate(
+            rules: rules,
+            from: referenceDate,
+            daysAhead: daysAhead,
+            skippedOccurrenceKeys: skippedKeys
+        )
     }
 
     public func deleteRecurringRule(userId: String, ruleId: String) async -> Bool {
@@ -548,12 +731,178 @@ public final class ExpensesFeatureViewModel {
     private func applyFilter() {
         let minimumAmount = parsedAmount(from: minimumAmountText)
         let maximumAmount = parsedAmount(from: maximumAmountText)
+        let naturalSearch = NaturalLanguageExpenseSearch.parse(
+            searchQuery,
+            calendar: calendar,
+            referenceDate: searchReferenceDate
+        )
 
-        filteredExpenses = expenses.filter { expense in
+        let pool = searchPool(for: naturalSearch)
+        let matches = pool.expenses.filter { expense in
             matchesPrimaryFilter(expense)
-            && MerchantNormalizer.matchesSearch(searchQuery, expense: expense, calendar: calendar)
+            && NaturalLanguageExpenseSearch.matches(expense, parsed: naturalSearch, calendar: calendar)
             && matchesAmountFilter(expense, minimumAmount: minimumAmount, maximumAmount: maximumAmount)
         }
+        // `expenses` is already date-descending, so in the common case (no
+        // cross-month merge) the filtered slice keeps that order for free. Only
+        // the merge can disturb ordering, so only pay for a sort then.
+        filteredExpenses = pool.didMerge ? sortByDateDescending(matches) : matches
+
+        scheduleCrossMonthFetchIfNeeded(for: naturalSearch)
+    }
+
+    // MARK: - Cross-Month Search
+
+    /// Expenses the active search runs over. Always the current month; when the
+    /// parsed query targets months outside the displayed one, any already-fetched
+    /// months for that range are merged in (deduped by id, current month wins).
+    private func searchPool(for parsed: ParsedExpenseSearch) -> (expenses: [Expense], didMerge: Bool) {
+        guard let range = parsed.dateRange else { return (expenses, false) }
+        let extraMonths = requiredMonthsOutsideCurrent(for: range)
+        guard !extraMonths.isEmpty else { return (expenses, false) }
+
+        var merged: [String: Expense] = [:]
+        var didMerge = false
+        for monthKey in extraMonths {
+            guard let cached = crossMonthCache[monthKey] else { continue }
+            didMerge = true
+            for expense in cached { merged[expense.id] = expense }
+        }
+        // Nothing fetched yet for the out-of-month range: keep the (already
+        // sorted) current month untouched so the common path stays allocation-free.
+        guard didMerge else { return (expenses, false) }
+
+        // Current month overrides any cached duplicate so live edits stay authoritative.
+        for expense in expenses { merged[expense.id] = expense }
+        return (Array(merged.values), true)
+    }
+
+    /// Kicks off (or skips) a background fetch of the months a date-ranged query
+    /// needs but that aren't loaded yet, then re-runs `applyFilter` when they land.
+    private func scheduleCrossMonthFetchIfNeeded(for parsed: ParsedExpenseSearch) {
+        guard let userId = currentUserId, !userId.isEmpty,
+              let range = parsed.dateRange else {
+            resetCrossMonthSearchState()
+            return
+        }
+
+        let extraMonths = requiredMonthsOutsideCurrent(for: range)
+        guard !extraMonths.isEmpty else {
+            resetCrossMonthSearchState()
+            return
+        }
+
+        searchSpansOtherMonths = true
+        otherMonthsInResults = extraMonths.reduce(into: 0) { count, monthKey in
+            if crossMonthCache[monthKey] != nil { count += 1 }
+        }
+
+        let missingMonths = extraMonths.filter { crossMonthCache[$0] == nil }
+        guard !missingMonths.isEmpty else {
+            isSearchingOtherMonths = false
+            return
+        }
+
+        crossMonthFetchTask?.cancel()
+        crossMonthRequestID += 1
+        let requestID = crossMonthRequestID
+        let queryAtDispatch = searchQuery
+        isSearchingOtherMonths = true
+
+        crossMonthFetchTask = Task { [weak self] in
+            guard let self else { return }
+            var fetched: [String: [Expense]] = [:]
+            for monthKey in missingMonths {
+                if Task.isCancelled { break }
+                do {
+                    let items = try await self.expensesService.expenses(userId: userId, month: monthKey)
+                    fetched[monthKey] = items
+                } catch {
+                    // Per-month failure: leave the month uncached so a later search
+                    // can retry. Stop early on a clear offline error.
+                    if self.isLikelyOfflineError(error) { break }
+                }
+            }
+
+            guard !Task.isCancelled, requestID == self.crossMonthRequestID else { return }
+            for (key, items) in fetched {
+                if self.crossMonthCache[key] == nil {
+                    self.crossMonthCacheOrder.append(key)
+                }
+                self.crossMonthCache[key] = items.map(self.normalizeExpense)
+            }
+            self.pruneCrossMonthCache()
+            self.isSearchingOtherMonths = false
+            // Only re-filter if the user hasn't moved on to a different query.
+            if self.searchQuery == queryAtDispatch {
+                self.applyFilter()
+            }
+        }
+    }
+
+    private func resetCrossMonthSearchState() {
+        crossMonthFetchTask?.cancel()
+        crossMonthFetchTask = nil
+        if isSearchingOtherMonths { isSearchingOtherMonths = false }
+        if searchSpansOtherMonths { searchSpansOtherMonths = false }
+        if otherMonthsInResults != 0 { otherMonthsInResults = 0 }
+    }
+
+    /// Evict the oldest cached months once the cache exceeds its cap, so a long
+    /// session of date-ranged searches can't grow memory without bound.
+    private func pruneCrossMonthCache() {
+        guard crossMonthCacheOrder.count > maxCachedCrossMonths else { return }
+        let overflow = crossMonthCacheOrder.count - maxCachedCrossMonths
+        let evicted = crossMonthCacheOrder.prefix(overflow)
+        for monthKey in evicted {
+            crossMonthCache.removeValue(forKey: monthKey)
+        }
+        crossMonthCacheOrder.removeFirst(overflow)
+    }
+
+    /// Month keys intersected by `range` (bounded by the look-back/ahead window)
+    /// minus the currently displayed month.
+    private func requiredMonthsOutsideCurrent(for range: DateInterval) -> [String] {
+        monthsIntersecting(range).filter { $0 != month }
+    }
+
+    /// Enumerates the month keys a date range touches, clamped to a window around
+    /// both the search reference date and the displayed month so unbounded ranges
+    /// (`before`, `after`) stay safe while still covering historical browsing.
+    func monthsIntersecting(_ range: DateInterval) -> [String] {
+        let referenceMonthStart = calendar.dateInterval(of: .month, for: searchReferenceDate)?.start
+            ?? calendar.startOfDay(for: searchReferenceDate)
+        let displayedMonthStart = MonthKeyNavigator.date(from: month, calendar: calendar) ?? referenceMonthStart
+        let anchorLow = min(referenceMonthStart, displayedMonthStart)
+        let anchorHigh = max(referenceMonthStart, displayedMonthStart)
+        guard
+            let lowerBound = calendar.date(byAdding: .month, value: -maxCrossMonthLookback, to: anchorLow),
+            let upperBoundExclusive = calendar.date(byAdding: .month, value: maxCrossMonthLookahead + 1, to: anchorHigh)
+        else {
+            return []
+        }
+
+        let start = max(range.start, lowerBound)
+        let end = min(range.end, upperBoundExclusive)
+        guard start < end, let firstMonthStart = calendar.dateInterval(of: .month, for: start)?.start else {
+            return []
+        }
+
+        // Safety valve against pathological calendar arithmetic: never iterate
+        // more than the bounded window's own month span.
+        let spanMonths = calendar.dateComponents([.month], from: lowerBound, to: upperBoundExclusive).month ?? 0
+        let maxIterations = max(0, spanMonths) + 2
+
+        var months: [String] = []
+        var cursor = firstMonthStart
+        var iterations = 0
+        while cursor < end, iterations <= maxIterations {
+            months.append(MonthKeyFormatter.monthKey(for: cursor, calendar: calendar))
+            guard let next = calendar.date(byAdding: .month, value: 1, to: cursor) else { break }
+            cursor = next
+            iterations += 1
+        }
+        return months
     }
 
     public func clearSearchFilters() {
@@ -569,6 +918,11 @@ public final class ExpensesFeatureViewModel {
             userId: expense.userId,
             note: expense.note,
             merchant: expense.merchant,
+            merchantId: expense.merchantId,
+            merchantNormalizedKey: expense.merchantNormalizedKey,
+            merchantDomain: expense.merchantDomain,
+            merchantIdentitySource: expense.merchantIdentitySource,
+            merchantIdentityConfidence: expense.merchantIdentityConfidence,
             category: expense.category,
             categoryId: expense.categoryId,
             amount: expense.amount,
@@ -582,7 +936,7 @@ public final class ExpensesFeatureViewModel {
             isAvoidable: expense.isAvoidable,
             recurringId: expense.recurringId,
             recurringOccurrenceKey: expense.recurringOccurrenceKey
-        )
+        ).withResolvedMerchantIdentity()
     }
 
     private func sortByDateDescending(_ items: [Expense]) -> [Expense] {
@@ -615,9 +969,9 @@ public final class ExpensesFeatureViewModel {
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost:
                 return Strings.Sync.offlineNotice
             case NSURLErrorTimedOut:
-                return "Request timed out. Please try again."
+                return "The connection is taking longer than usual. Pull to refresh again."
             default:
-                return "Network error. Check your connection and try again."
+                return "SpendWise cannot reach the network right now. Your saved data is still available."
             }
         }
         if let localized = error as? LocalizedError,
@@ -629,7 +983,13 @@ public final class ExpensesFeatureViewModel {
         if !fallback.isEmpty {
             return fallback
         }
-        return "Something went wrong. Please try again."
+        return "SpendWise could not finish that update. Try again in a moment."
+    }
+
+    private static func updatedMerchant(from patchMerchant: String?, existing: String?) -> String? {
+        guard let patchMerchant else { return existing }
+        let cleaned = MerchantCleanup.cleanedDisplayName(for: patchMerchant)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     private func matchesPrimaryFilter(_ expense: Expense) -> Bool {
@@ -675,6 +1035,7 @@ public final class ExpensesFeatureViewModel {
         guard !pending.isEmpty else { return 0 }
 
         var flushedIds: [String] = []
+        var discardedIds: [String] = []
 
         for mutation in pending {
             do {
@@ -702,15 +1063,22 @@ public final class ExpensesFeatureViewModel {
                 flushedIds.append(mutation.id)
             } catch {
                 if isLikelyOfflineError(error) {
+                    // Still offline — stop and retry the remainder later.
                     break
                 }
-                // Keep the failed mutation in the queue to avoid data loss.
-                break
+                // PERMANENT failure (e.g. replaying an edit of an expense
+                // that was deleted on another device → NOT_FOUND). Discard
+                // the poisoned mutation and keep flushing: one bad record
+                // must never dam the queue forever, silently blocking every
+                // mutation queued behind it.
+                discardedIds.append(mutation.id)
+                CrashReporter.shared.record(error, context: "offline_queue.discarded_poisoned_mutation")
             }
         }
 
-        if !flushedIds.isEmpty {
-            await offlineQueue.remove(ids: flushedIds)
+        let removable = flushedIds + discardedIds
+        if !removable.isEmpty {
+            await offlineQueue.remove(ids: removable)
         }
         return flushedIds.count
     }

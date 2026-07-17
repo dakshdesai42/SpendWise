@@ -11,11 +11,20 @@ let package = Package(
         .library(
             name: "SpendWiseNativeCore",
             targets: ["SpendWiseNativeCore"]
+        ),
+        .library(
+            name: "SpendWiseShared",
+            targets: ["SpendWiseShared"]
         )
     ],
     targets: [
         .target(
+            name: "SpendWiseShared",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
             name: "SpendWiseNativeCore",
+            dependencies: ["SpendWiseShared"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

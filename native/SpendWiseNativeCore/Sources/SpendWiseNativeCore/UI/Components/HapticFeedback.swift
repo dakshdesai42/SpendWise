@@ -5,6 +5,13 @@ import SwiftUI
 import UIKit
 #endif
 
+// HAPTIC HIERARCHY — one rule, no exceptions:
+//   selection()  browsing/toggling between options (pickers, chips, tabs)
+//   light()      opening or navigating (rows, cards, sheets)
+//   medium()     committing an action (save, settle, close, pay)
+//   success()    money landed (expense saved, settlement recorded, goal fed)
+//   warning()/error() the app pushing back
+// The same gesture must buzz the same on every screen.
 public enum HapticFeedback {
     public static func light() {
         #if canImport(UIKit) && os(iOS)

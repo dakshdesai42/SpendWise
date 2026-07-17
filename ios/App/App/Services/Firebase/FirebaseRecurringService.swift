@@ -50,8 +50,26 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
         guard !activeRules.isEmpty else { return }
 
         let expensesService = FirebaseExpensesService()
-        let monthExpenses = try await expensesService.expenses(userId: userId, month: month)
-        let existingKeys = Set(monthExpenses.compactMap { $0.recurringOccurrenceKey })
+        var monthExpenses = try await expensesService.expenses(userId: userId, month: month)
+
+        // Heal duplicates that older builds created (manual expense + an
+        // auto-posted twin claiming the same occurrence). Keep the manual
+        // entry — it carries the user's note/merchant — and delete the
+        // auto-posted "rec_" twin(s).
+        let removedDuplicates = try await cleanupDuplicateOccurrences(
+            userId: userId,
+            expenses: &monthExpenses
+        )
+
+        // An occurrence is covered if any expense claims it — either via an
+        // explicit occurrence key, or (for expenses saved by older builds)
+        // derived from its recurring link + date. Mirrors the web app.
+        var existingKeys = Set(monthExpenses.compactMap { $0.recurringOccurrenceKey })
+        for expense in monthExpenses where expense.isRecurring {
+            if let ruleId = expense.recurringId {
+                existingKeys.insert("\(ruleId):\(DayKeyFormatter.dayKey(for: expense.date))")
+            }
+        }
 
         let skipsSnapshot = try await skipsRef(userId)
             .whereField("month", isEqualTo: month)
@@ -121,6 +139,46 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                 return nil
             }
         }
+
+        if removedDuplicates > 0 {
+            try await FirebaseExpensesService().updateMonthlySummary(userId: userId, month: month)
+        }
+    }
+
+    /// Groups this month's recurring expenses by the occurrence they claim
+    /// and deletes all but one per occurrence, preferring the user's manual
+    /// entry over auto-posted "rec_" docs.
+    private func cleanupDuplicateOccurrences(
+        userId: String,
+        expenses: inout [Expense]
+    ) async throws -> Int {
+        var groups: [String: [Expense]] = [:]
+        for expense in expenses where expense.isRecurring {
+            let key = expense.recurringOccurrenceKey
+                ?? expense.recurringId.map { "\($0):\(DayKeyFormatter.dayKey(for: expense.date))" }
+            guard let key else { continue }
+            groups[key, default: []].append(expense)
+        }
+
+        var deletedIds: Set<String> = []
+        let expensesRef = db.collection("users").document(userId).collection("expenses")
+        for (_, group) in groups where group.count > 1 {
+            let ordered = group.sorted { lhs, rhs in
+                let lhsAuto = lhs.id.hasPrefix("rec_")
+                let rhsAuto = rhs.id.hasPrefix("rec_")
+                if lhsAuto != rhsAuto { return !lhsAuto } // manual entries first
+                return lhs.id < rhs.id
+            }
+            for duplicate in ordered.dropFirst() {
+                try await expensesRef.document(duplicate.id).delete()
+                deletedIds.insert(duplicate.id)
+            }
+        }
+
+        if !deletedIds.isEmpty {
+            expenses.removeAll { deletedIds.contains($0.id) }
+        }
+        return deletedIds.count
     }
 
     func markOccurrencePaid(userId: String, bill: UpcomingBill, customAmount: Decimal? = nil) async throws {
@@ -133,6 +191,19 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
         let docRef = expensesRef.document(docId)
         let paidAmount = customAmount ?? bill.amount
 
+        // The deterministic "rec_" doc id only guards against OUR auto-posted
+        // twin. A manual expense (user logged it, then toggled recurring) or a
+        // web-created occurrence lives under a different id, so check by
+        // recurring link before creating anything.
+        let claimed = try await occurrenceIsClaimed(
+            userId: userId,
+            recurringRuleId: bill.recurringRuleId,
+            occurrenceKey: occurrenceKey,
+            dueDate: bill.dueDate,
+            calendar: calendar
+        )
+
+        if !claimed {
         _ = try await db.runTransaction { tx, errorPointer in
             let existing: DocumentSnapshot
             do {
@@ -163,6 +234,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
 
             return nil
         }
+        }
 
         let skipDocId = "\(bill.recurringRuleId)_\(dayKey)"
         try await skipsRef(userId).document(skipDocId).setData([
@@ -175,6 +247,47 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
         ], merge: true)
 
         try await FirebaseExpensesService().updateMonthlySummary(userId: userId, month: month)
+    }
+
+    /// True if any expense already claims this occurrence — by explicit key
+    /// or by recurring link + same day (older builds / web entries).
+    private func occurrenceIsClaimed(
+        userId: String,
+        recurringRuleId: String,
+        occurrenceKey: String,
+        dueDate: Date,
+        calendar: Calendar
+    ) async throws -> Bool {
+        let expensesRef = db.collection("users").document(userId).collection("expenses")
+
+        let byKey = try await expensesRef
+            .whereField("recurringOccurrenceKey", isEqualTo: occurrenceKey)
+            .limit(to: 1)
+            .getDocuments()
+        if !byKey.documents.isEmpty { return true }
+
+        let byRule = try await expensesRef
+            .whereField("recurringId", isEqualTo: recurringRuleId)
+            .getDocuments()
+        let dueDay = calendar.startOfDay(for: dueDate)
+        return byRule.documents.contains { doc in
+            guard let date = FirestoreHelpers.toDate(doc.data()["date"]) else { return false }
+            return calendar.startOfDay(for: date) == dueDay
+        }
+    }
+
+    func recordOccurrenceCovered(userId: String, recurringRuleId: String, dueDate: Date) async throws {
+        let calendar = Calendar.current
+        let dayKey = DayKeyFormatter.dayKey(for: dueDate, calendar: calendar)
+        let occurrenceKey = "\(recurringRuleId):\(dayKey)"
+        try await skipsRef(userId).document("\(recurringRuleId)_\(dayKey)").setData([
+            "recurringId": recurringRuleId,
+            "recurringOccurrenceKey": occurrenceKey,
+            "month": MonthKeyFormatter.monthKey(for: dueDate, calendar: calendar),
+            "date": Timestamp(date: dueDate),
+            "reason": "paid",
+            "createdAt": FieldValue.serverTimestamp(),
+        ], merge: true)
     }
 
     func skipOccurrence(userId: String, recurringRuleId: String, dueDate: Date) async throws {

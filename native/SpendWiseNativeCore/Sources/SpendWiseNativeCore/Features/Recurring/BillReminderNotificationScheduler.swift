@@ -250,6 +250,7 @@ public actor BillReminderNotificationScheduler {
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
         content.userInfo = [
+            "route": "bills",
             payloadTypeKey: payloadTypeValue,
             "userId": payload.userId,
             "recurringRuleId": payload.recurringRuleId,

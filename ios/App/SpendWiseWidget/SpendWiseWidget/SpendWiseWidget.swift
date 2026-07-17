@@ -1,10 +1,35 @@
 import WidgetKit
 import SwiftUI
 
+import AppIntents
+
 @main
 struct SpendWiseWidgetBundle: WidgetBundle {
     var body: some Widget {
         SpendWiseMonthlyWidget()
+        // Control Center / Lock Screen / Action Button quick-add (iOS 18+).
+        if #available(iOS 18.0, *) {
+            SpendWiseQuickAddControl()
+        }
+    }
+}
+
+// MARK: - Control Center / Lock Screen control
+//
+// A one-tap "log my usual" control: it logs the user's most frequent preset
+// (read from the shared snapshot) without opening the app. For arbitrary
+// amounts, "Hey Siri, add $12 lunch" handles it via the app's LogExpenseIntent.
+
+@available(iOS 18.0, *)
+struct SpendWiseQuickAddControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.spendwise42.app.quickadd") {
+            ControlWidgetButton(action: LogTopQuickAddIntent()) {
+                Label("Quick Add", systemImage: "plus.circle.fill")
+            }
+        }
+        .displayName("SpendWise Quick Add")
+        .description("Log your most frequent purchase in one tap.")
     }
 }
 
@@ -14,10 +39,17 @@ struct SpendWiseMonthlyWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: SpendWiseWidgetProvider()) { entry in
             SpendWiseWidgetEntryView(entry: entry)
-                .containerBackground(.black, for: .widget)
+                .containerBackground(for: .widget) {
+                    // The app's Midnight canvas — the widget reads as a
+                    // window into SpendWise, not a generic dark tile.
+                    WidgetPalette.background
+                }
         }
         .configurationDisplayName("Monthly Snapshot")
-        .description("See your spending, income, and budget at a glance.")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .description("Spending, budget, safe-to-spend, and one-tap logging.")
+        .supportedFamilies([
+            .systemSmall, .systemMedium, .systemLarge,
+            .accessoryCircular, .accessoryRectangular, .accessoryInline
+        ])
     }
 }

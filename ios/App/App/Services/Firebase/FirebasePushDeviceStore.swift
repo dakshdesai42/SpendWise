@@ -53,6 +53,26 @@ actor FirebasePushDeviceStore {
         try await ref.setData(data, merge: true)
     }
 
+    /// Writes a queued notification the `deliverQueuedPushNotifications`
+    /// Cloud Function picks up — the client's only way to exercise the full
+    /// push pipeline against itself.
+    func enqueueSelfTest(userId: String) async throws {
+        try await db.collection("users")
+            .document(userId)
+            .collection("notificationQueue")
+            .document()
+            .setData([
+                "userId": userId,
+                "type": "self_test",
+                "title": "SpendWise push test",
+                "body": "Push notifications are working on this device.",
+                "destination": "settings",
+                "status": "queued",
+                "sendAt": FieldValue.serverTimestamp(),
+                "createdAt": FieldValue.serverTimestamp(),
+            ])
+    }
+
     func deleteDeviceRegistration(userId: String, deviceId: String) async throws {
         try await db.collection("users")
             .document(userId)

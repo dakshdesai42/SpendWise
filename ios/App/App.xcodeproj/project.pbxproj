@@ -7,26 +7,26 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
-		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
-		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
-		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
+		FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2120000000000000002 /* SpendWiseAppIntents.swift */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
-		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		C49ABB5A2F635C790088066B /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C49ABB592F635C790088066B /* WidgetKit.framework */; };
 		C49ABB5C2F635C790088066B /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C49ABB5B2F635C790088066B /* SwiftUI.framework */; };
 		C49ABB672F635C7A0088066B /* SpendWiseWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E1A44A2F3C6B4D5E9A102201 /* SpendWiseNativeCore in Frameworks */ = {isa = PBXBuildFile; productRef = E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */; };
+		E1A44A2F3C6B4D5E9A102205 /* SpendWiseShared in Frameworks */ = {isa = PBXBuildFile; productRef = E1A44A2F3C6B4D5E9A102204 /* SpendWiseShared */; };
 		FB00A1000000000000000001 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FB00A1000000000000000002 /* GoogleService-Info.plist */; };
+		FB00A1010000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FB00A1010000000000000002 /* PrivacyInfo.xcprivacy */; };
 		FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2010000000000000002 /* FirestoreHelpers.swift */; };
 		FB00A2020000000000000001 /* FirebaseAuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2020000000000000002 /* FirebaseAuthService.swift */; };
 		FB00A2030000000000000001 /* FirebaseExpensesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2030000000000000002 /* FirebaseExpensesService.swift */; };
 		FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2040000000000000002 /* FirebaseRecurringService.swift */; };
 		FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2050000000000000002 /* FirebaseBudgetService.swift */; };
+		FB00CF050000000000000001 /* FirebaseCashflowService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00CF050000000000000002 /* FirebaseCashflowService.swift */; };
 		FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2060000000000000002 /* FirebaseGoalsService.swift */; };
 		FB00A2070000000000000001 /* FirebaseProfilePhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */; };
+		FB00A2110000000000000001 /* FirebaseGroupPhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */; };
 		FB00A2080000000000000001 /* FirebaseCategoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2080000000000000002 /* FirebaseCategoryService.swift */; };
 		FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2090000000000000002 /* CategoryMigrationService.swift */; };
 		FB00A20A0000000000000001 /* FirebasePushDeviceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */; };
@@ -65,28 +65,28 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
-		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
+		FB00A2120000000000000002 /* SpendWiseAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpendWiseAppIntents.swift; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		958DCC732DB07C7200EA8C5F /* release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = release.xcconfig; path = ../release.xcconfig; sourceTree = SOURCE_ROOT; };
 		C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SpendWiseWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C49ABB592F635C790088066B /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		C49ABB5B2F635C790088066B /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		FB00A1000000000000000002 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
+		FB00A1010000000000000002 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FB00A2010000000000000002 /* FirestoreHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirestoreHelpers.swift; sourceTree = "<group>"; };
 		FB00A2020000000000000002 /* FirebaseAuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseAuthService.swift; sourceTree = "<group>"; };
 		FB00A2030000000000000002 /* FirebaseExpensesService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseExpensesService.swift; sourceTree = "<group>"; };
 		FB00A2040000000000000002 /* FirebaseRecurringService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseRecurringService.swift; sourceTree = "<group>"; };
 		FB00A2050000000000000002 /* FirebaseBudgetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseBudgetService.swift; sourceTree = "<group>"; };
+		FB00CF050000000000000002 /* FirebaseCashflowService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseCashflowService.swift; sourceTree = "<group>"; };
 		FB00A2060000000000000002 /* FirebaseGoalsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGoalsService.swift; sourceTree = "<group>"; };
 		FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseProfilePhotoService.swift; sourceTree = "<group>"; };
+		FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGroupPhotoService.swift; sourceTree = "<group>"; };
 		FB00A2080000000000000002 /* FirebaseCategoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseCategoryService.swift; sourceTree = "<group>"; };
 		FB00A2090000000000000002 /* CategoryMigrationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryMigrationService.swift; sourceTree = "<group>"; };
 		FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebasePushDeviceStore.swift; sourceTree = "<group>"; };
@@ -113,7 +113,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
 				E1A44A2F3C6B4D5E9A102201 /* SpendWiseNativeCore in Frameworks */,
 				FB00A3000000000000000001 /* FirebaseAuth in Frameworks */,
 				FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */,
@@ -128,6 +127,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E1A44A2F3C6B4D5E9A102205 /* SpendWiseShared in Frameworks */,
 				C49ABB5C2F635C790088066B /* SwiftUI.framework in Frameworks */,
 				C49ABB5A2F635C790088066B /* WidgetKit.framework in Frameworks */,
 			);
@@ -161,15 +161,13 @@
 			isa = PBXGroup;
 			children = (
 				FB00A4000000000000000001 /* Services */,
-				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
-				504EC30B1FED79650016851F /* Main.storyboard */,
+				FB00A2120000000000000002 /* SpendWiseAppIntents.swift */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
 				504EC3131FED79650016851F /* Info.plist */,
 				FB00A1000000000000000002 /* GoogleService-Info.plist */,
-				2FAD9762203C412B000D30F8 /* config.xml */,
-				50B271D01FEDC1A000F3C39B /* public */,
+				FB00A1010000000000000002 /* PrivacyInfo.xcprivacy */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -199,8 +197,10 @@
 				FB00A2030000000000000002 /* FirebaseExpensesService.swift */,
 				FB00A2040000000000000002 /* FirebaseRecurringService.swift */,
 				FB00A2050000000000000002 /* FirebaseBudgetService.swift */,
+				FB00CF050000000000000002 /* FirebaseCashflowService.swift */,
 				FB00A2060000000000000002 /* FirebaseGoalsService.swift */,
 				FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */,
+				FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */,
 				FB00A2080000000000000002 /* FirebaseCategoryService.swift */,
 				FB00A2090000000000000002 /* CategoryMigrationService.swift */,
 				FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */,
@@ -229,7 +229,6 @@
 			);
 			name = App;
 			packageProductDependencies = (
-				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
 				E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */,
 				FB00A3000000000000000002 /* FirebaseAuth */,
 				FB00A3000000000000000004 /* FirebaseFirestore */,
@@ -259,6 +258,7 @@
 			);
 			name = SpendWiseWidgetExtension;
 			packageProductDependencies = (
+				E1A44A2F3C6B4D5E9A102204 /* SpendWiseShared */,
 			);
 			productName = SpendWiseWidgetExtension;
 			productReference = C49ABB572F635C790088066B /* SpendWiseWidgetExtension.appex */;
@@ -270,8 +270,9 @@
 		504EC2FC1FED79650016851F /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
+				BuildIndependentTargetsInParallel = YES;
 				LastSwiftUpdateCheck = 2630;
-				LastUpgradeCheck = 0920;
+				LastUpgradeCheck = 2640;
 				TargetAttributes = {
 					504EC3031FED79650016851F = {
 						CreatedOnToolsVersion = 9.2;
@@ -293,7 +294,6 @@
 			);
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
-				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
 				E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */,
 				FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 			);
@@ -313,12 +313,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */,
-				50B271D11FEDC1A000F3C39B /* public in Resources */,
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */,
-				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
-				504EC30D1FED79650016851F /* Main.storyboard in Resources */,
-				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
 				FB00A1000000000000000001 /* GoogleService-Info.plist in Resources */,
+				FB00A1010000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -337,13 +334,16 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */,
 				FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */,
 				FB00A2020000000000000001 /* FirebaseAuthService.swift in Sources */,
 				FB00A2030000000000000001 /* FirebaseExpensesService.swift in Sources */,
 				FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */,
 				FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */,
+				FB00CF050000000000000001 /* FirebaseCashflowService.swift in Sources */,
 				FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */,
 				FB00A2070000000000000001 /* FirebaseProfilePhotoService.swift in Sources */,
+				FB00A2110000000000000001 /* FirebaseGroupPhotoService.swift in Sources */,
 				FB00A2080000000000000001 /* FirebaseCategoryService.swift in Sources */,
 				FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */,
 				FB00A20A0000000000000001 /* FirebasePushDeviceStore.swift in Sources */,
@@ -370,14 +370,6 @@
 /* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
-		504EC30B1FED79650016851F /* Main.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				504EC30C1FED79650016851F /* Base */,
-			);
-			name = Main.storyboard;
-			sourceTree = "<group>";
-		};
 		504EC3101FED79650016851F /* LaunchScreen.storyboard */ = {
 			isa = PBXVariantGroup;
 			children = (
@@ -394,6 +386,7 @@
 			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -404,6 +397,7 @@
 				CLANG_WARN_BOOL_CONVERSION = YES;
 				CLANG_WARN_COMMA = YES;
 				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
 				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
 				CLANG_WARN_EMPTY_BODY = YES;
@@ -411,17 +405,20 @@
 				CLANG_WARN_INFINITE_RECURSION = YES;
 				CLANG_WARN_INT_CONVERSION = YES;
 				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
 				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
 				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
 				CLANG_WARN_STRICT_PROTOTYPES = YES;
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_IDENTITY = "Apple Development";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 9PV995QYXS;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -442,6 +439,8 @@
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -452,6 +451,7 @@
 			baseConfigurationReference = 958DCC732DB07C7200EA8C5F /* release.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -462,6 +462,7 @@
 				CLANG_WARN_BOOL_CONVERSION = YES;
 				CLANG_WARN_COMMA = YES;
 				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
 				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
 				CLANG_WARN_EMPTY_BODY = YES;
@@ -469,17 +470,20 @@
 				CLANG_WARN_INFINITE_RECURSION = YES;
 				CLANG_WARN_INT_CONVERSION = YES;
 				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
 				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
 				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
 				CLANG_WARN_STRICT_PROTOTYPES = YES;
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_IDENTITY = "Apple Development";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 9PV995QYXS;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -493,6 +497,8 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				VALIDATE_PRODUCT = YES;
@@ -504,20 +510,21 @@
 			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
-				DEVELOPMENT_TEAM = 9PV995QYXS;
+				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2;
+				MARKETING_VERSION = 3;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SPENDWISE_LAUNCH_MODE = web;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -529,19 +536,20 @@
 			baseConfigurationReference = 958DCC732DB07C7200EA8C5F /* release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
-				DEVELOPMENT_TEAM = 9PV995QYXS;
+				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2;
+				MARKETING_VERSION = 3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SPENDWISE_LAUNCH_MODE = native;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -559,9 +567,9 @@
 				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
 				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CODE_SIGN_ENTITLEMENTS = SpendWiseWidget/SpendWiseWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
-				DEVELOPMENT_TEAM = 9PV995QYXS;
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -575,13 +583,14 @@
 					"@executable_path/../../Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 2;
+				MARKETING_VERSION = 3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app.SpendWiseWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -602,9 +611,9 @@
 				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
 				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CODE_SIGN_ENTITLEMENTS = SpendWiseWidget/SpendWiseWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
-				DEVELOPMENT_TEAM = 9PV995QYXS;
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -618,12 +627,13 @@
 					"@executable_path/../../Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 2;
+				MARKETING_VERSION = 3;
 				MTL_FAST_MATH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.spendwise42.app.SpendWiseWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
@@ -665,10 +675,6 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = "CapApp-SPM";
-		};
 		E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../native/SpendWiseNativeCore;
@@ -687,15 +693,15 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */;
-			productName = "CapApp-SPM";
-		};
 		E1A44A2F3C6B4D5E9A102202 /* SpendWiseNativeCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */;
 			productName = SpendWiseNativeCore;
+		};
+		E1A44A2F3C6B4D5E9A102204 /* SpendWiseShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */;
+			productName = SpendWiseShared;
 		};
 		FB00A3000000000000000002 /* FirebaseAuth */ = {
 			isa = XCSwiftPackageProductDependency;

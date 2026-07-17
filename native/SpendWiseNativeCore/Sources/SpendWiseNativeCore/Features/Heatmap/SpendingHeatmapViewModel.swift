@@ -53,7 +53,7 @@ public final class SpendingHeatmapViewModel {
                 )
             } catch {
                 guard requestID == self.loadRequestID else { return }
-                self.errorMessage = error.localizedDescription
+                self.errorMessage = Self.userFacingMessage(from: error)
             }
         }
         activeLoadTask = task
@@ -62,6 +62,20 @@ public final class SpendingHeatmapViewModel {
 
     public func selectDay(_ day: DaySpending?) {
         selectedDay = day
+    }
+
+    private static func userFacingMessage(from error: Error) -> String {
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = fallback.lowercased()
+        if normalized.contains("offline")
+            || normalized.contains("network")
+            || normalized.contains("internet")
+            || normalized.contains("connection") {
+            return "Heatmap is showing saved data. Pull to refresh when you're back online."
+        }
+        return fallback.isEmpty
+            ? "Heatmap could not update. Try again in a moment."
+            : fallback
     }
 
     public func moveToPreviousMonth() {

@@ -29,7 +29,7 @@ public struct SpendingHeatmapDaySheet: View {
                 }
                 .padding(SpendWiseSpacing.xl)
             }
-            .background(SpendWiseColors.background.ignoresSafeArea())
+            .spendWiseScreenBackground()
             .navigationTitle("Daily Breakdown")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -43,12 +43,11 @@ public struct SpendingHeatmapDaySheet: View {
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             #endif
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .presentationDragIndicator(.hidden)
         #endif
     }
 
@@ -60,7 +59,7 @@ public struct SpendingHeatmapDaySheet: View {
                 .font(SpendWiseFont.caption)
                 .foregroundStyle(SpendWiseColors.textTertiary)
             Text(CurrencyFormatter.format(day.total, currencyCode: currencyCode))
-                .font(.system(size: 32, weight: .bold, design: .rounded))
+                .font(SpendWiseFont.scaled(size: 32, weight: .bold, design: .rounded))
                 .foregroundStyle(SpendWiseColors.textPrimary)
             Text("\(day.expenses.count) transaction\(day.expenses.count == 1 ? "" : "s")")
                 .font(SpendWiseFont.caption)
@@ -88,13 +87,12 @@ public struct SpendingHeatmapDaySheet: View {
                             .foregroundStyle(SpendWiseColors.textPrimary)
                         Spacer()
                         Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .font(SpendWiseFont.scaled(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(SpendWiseColors.textPrimary)
                     }
 
                     if key != sorted.last?.key {
-                        Divider()
-                            .background(SpendWiseColors.surfaceBorder)
+                        Divider().overlay(SpendWiseColors.separator)
                     }
                 }
             }
@@ -113,7 +111,7 @@ public struct SpendingHeatmapDaySheet: View {
 
                 ForEach(day.expenses.sorted(by: { $0.amount > $1.amount }), id: \.id) { expense in
                     HStack(spacing: SpendWiseSpacing.md) {
-                        CategoryIconView(category: CategoryResolver.key(for: expense), size: 28)
+                        MerchantLogoView(merchant: expense.cleanedMerchantName, category: CategoryResolver.key(for: expense), size: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(expense.note.isEmpty ? expense.category : expense.note)
                                 .font(SpendWiseFont.body)
@@ -128,13 +126,12 @@ public struct SpendingHeatmapDaySheet: View {
                         }
                         Spacer()
                         Text(CurrencyFormatter.format(expense.amount, currencyCode: currencyCode))
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .font(SpendWiseFont.scaled(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(SpendWiseColors.accentRed)
                     }
 
                     if expense.id != day.expenses.sorted(by: { $0.amount > $1.amount }).last?.id {
-                        Divider()
-                            .background(SpendWiseColors.surfaceBorder)
+                        Divider().overlay(SpendWiseColors.separator)
                     }
                 }
             }

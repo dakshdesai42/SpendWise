@@ -131,7 +131,9 @@ struct RecurringCenterViewModelTests {
         let success = await vm.createRule(userId: "u1", draft: draft)
 
         #expect(success)
-        #expect(createdRule != nil)
+        #expect(vm.recurringRules.count == 1) // landed immediately
+        await Self.settleBackgroundTasks()
+        #expect(createdRule != nil) // confirmed in the background
         #expect(vm.recurringRules.count == 1)
         #expect(vm.recurringRules.first?.note == "Gym")
     }
@@ -216,6 +218,8 @@ struct RecurringCenterViewModelTests {
 
         await vm.markBillPaid(bill: bill)
 
+        // The bill leaves "upcoming" immediately; the service confirms behind.
+        await Self.settleBackgroundTasks()
         #expect(markPaidCalled)
     }
 
@@ -238,7 +242,14 @@ struct RecurringCenterViewModelTests {
 
         await vm.skipBill(bill: bill)
 
+        await Self.settleBackgroundTasks()
         #expect(skipCalled)
+    }
+
+    /// Lets fire-and-forget confirm tasks run to completion.
+    static func settleBackgroundTasks() async {
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
     }
 
     @Test("load preserves skipped bills when skipped-state refresh fails")

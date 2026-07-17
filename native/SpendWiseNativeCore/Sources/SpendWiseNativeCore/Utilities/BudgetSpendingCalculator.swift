@@ -22,8 +22,11 @@ public enum BudgetSpendingCalculator {
 
         for expense in expenses where expense.type == .expense {
             let key = CategoryResolver.key(for: expense)
-            categoryTotals[key, default: .zero] += expense.amount
-            totalSpent += expense.amount
+            // `budgetAmount` = your share when the expense was split with
+            // friends — a ₹2,000 dinner you fronted only costs your budget
+            // your ₹500 share.
+            categoryTotals[key, default: .zero] += expense.budgetAmount
+            totalSpent += expense.budgetAmount
         }
 
         return BudgetSpendingSummary(totalSpent: totalSpent, categoryTotals: categoryTotals)

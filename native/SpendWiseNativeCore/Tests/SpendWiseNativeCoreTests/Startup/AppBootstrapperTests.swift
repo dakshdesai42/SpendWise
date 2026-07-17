@@ -4,6 +4,12 @@ import Testing
 
 @MainActor
 struct AppBootstrapperTests {
+    /// A clean, isolated defaults store per test so the launch profile cache
+    /// can't leak between tests (which would change phase expectations).
+    private func isolatedDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "test.bootstrap.\(UUID().uuidString)")!
+    }
+
     @Test
     func unauthenticatedUserTransitionsToAuthRequired() async {
         let state = AppStateStore()
@@ -21,7 +27,8 @@ struct AppBootstrapperTests {
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
-            goalsService: GoalsServiceStub(goalsHandler: { _ in 0 })
+            goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
+            userDefaults: isolatedDefaults()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -61,7 +68,8 @@ struct AppBootstrapperTests {
             goalsService: GoalsServiceStub(goalsHandler: { _ in
                 Issue.record("Startup should not block on goals")
                 return 0
-            })
+            }),
+            userDefaults: isolatedDefaults()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -87,7 +95,8 @@ struct AppBootstrapperTests {
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
-            goalsService: GoalsServiceStub(goalsHandler: { _ in 0 })
+            goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
+            userDefaults: isolatedDefaults()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -134,7 +143,8 @@ struct AppBootstrapperTests {
             goalsService: GoalsServiceStub(goalsHandler: { _ in
                 Issue.record("Startup should defer goals")
                 return 0
-            })
+            }),
+            userDefaults: isolatedDefaults()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -145,5 +155,56 @@ struct AppBootstrapperTests {
         #expect(bootstrapper.snapshot?.recurringCount == 0)
         #expect(bootstrapper.snapshot?.activeGoalsCount == 0)
         #expect(bootstrapper.snapshot?.monthlyBudget == nil)
+    }
+
+    @Test
+    func cachedProfileServesInstantlyOnNextLaunch() async {
+        // Shared store across the two "launches" so the cache persists.
+        let defaults = isolatedDefaults()
+        let profile = UserProfile(
+            id: "u1",
+            displayName: "Daksh",
+            email: "daksh@example.com",
+            currency: "USD"
+        )
+
+        // First launch: cold, blocking load — populates the cache.
+        let firstState = AppStateStore()
+        let first = AppBootstrapper(
+            stateStore: firstState,
+            authService: AuthServiceStub(
+                currentUserIdHandler: { "u1" },
+                loadProfileHandler: { _ in profile }
+            ),
+            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
+            recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
+            budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
+            goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
+            userDefaults: defaults
+        )
+        await first.bootstrap(month: "2026-03")
+        #expect(firstState.phase == .ready)
+
+        // Second launch: cache hit → ready immediately, even though the network
+        // profile fetch now fails (background refresh failure is swallowed).
+        let secondState = AppStateStore()
+        let second = AppBootstrapper(
+            stateStore: secondState,
+            authService: AuthServiceStub(
+                currentUserIdHandler: { "u1" },
+                loadProfileHandler: { _ in throw StubError.forced }
+            ),
+            expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [] }),
+            recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
+            budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
+            goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
+            userDefaults: defaults
+        )
+        await second.bootstrap(month: "2026-04")
+
+        #expect(secondState.phase == .ready)
+        #expect(second.snapshot?.userId == "u1")
+        #expect(second.snapshot?.profile == profile)
+        #expect(second.snapshot?.month == "2026-04")
     }
 }

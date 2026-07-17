@@ -169,6 +169,68 @@ struct DashboardViewModelTests {
     }
 
     @Test
+    func loadTrendsUsesMonthlySummariesInsteadOfHistoricalRawExpenses() async throws {
+        let userId = "dashboard-summary-trends-user"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let referenceDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15))!
+        let recorder = DashboardRequestRecorder()
+        let summaries: [String: MonthlySummary] = [
+            "2026-01": trendSummary(spent: 100, income: 10),
+            "2026-02": trendSummary(spent: 200, income: 20),
+            "2026-03": trendSummary(spent: 300, income: 30),
+            "2026-04": trendSummary(spent: 400, income: 40),
+            "2026-05": trendSummary(spent: 500, income: 50),
+            "2026-06": trendSummary(spent: 600, income: 60),
+        ]
+
+        let expensesService = ExpensesServiceStub(
+            expensesHandler: { _, month in
+                await recorder.recordExpenseMonth(month)
+                if month == "2026-06" {
+                    return [
+                        Expense(
+                            id: "current",
+                            userId: userId,
+                            note: "Lunch",
+                            category: "food",
+                            amount: 12,
+                            currency: "USD",
+                            date: referenceDate,
+                            month: "2026-06",
+                            type: .expense
+                        )
+                    ]
+                }
+                return []
+            },
+            monthlySummaryHandler: { _, month in
+                await recorder.recordSummaryMonth(month)
+                return summaries[month] ?? .empty
+            }
+        )
+        let recurringService = RecurringServiceStub(recurringRulesHandler: { _ in [] })
+        let viewModel = DashboardViewModel(
+            expensesService: expensesService,
+            recurringService: recurringService,
+            referenceDateProvider: { referenceDate }
+        )
+
+        try await viewModel.load(userId: userId, month: "2026-06", referenceDate: referenceDate)
+
+        let summaryMonths = await recorder.summaryMonths()
+        let rawExpenseMonths = await recorder.expenseMonths()
+
+        #expect(Set(summaryMonths) == Set(["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06"]))
+        #expect(!rawExpenseMonths.contains("2026-01"))
+        #expect(!rawExpenseMonths.contains("2026-02"))
+        #expect(!rawExpenseMonths.contains("2026-03"))
+        #expect(!rawExpenseMonths.contains("2026-04"))
+        #expect(viewModel.monthlyTrends.map(\.spending) == [100, 200, 300, 400, 500, 600])
+        #expect(viewModel.monthlyTrends.map(\.income) == [10, 20, 30, 40, 50, 60])
+    }
+
+    @Test
     func loadGoalsSilentlyHandlesServiceError() async throws {
         let userId = "dashboard-goal-error-user"
         var calendar = Calendar(identifier: .gregorian)
@@ -317,5 +379,36 @@ struct DashboardViewModelTests {
 
         #expect(viewModel.errorMessage == "Couldn't update bill")
         #expect(viewModel.isProcessingBillAction == false)
+    }
+
+    private func trendSummary(spent: Decimal, income: Decimal) -> MonthlySummary {
+        MonthlySummary(
+            categoryTotals: [:],
+            totalSpent: spent,
+            totalSpentHome: spent,
+            totalIncome: income,
+            transactionCount: 1
+        )
+    }
+}
+
+private actor DashboardRequestRecorder {
+    private var recordedExpenseMonths: [String] = []
+    private var recordedSummaryMonths: [String] = []
+
+    func recordExpenseMonth(_ month: String) {
+        recordedExpenseMonths.append(month)
+    }
+
+    func recordSummaryMonth(_ month: String) {
+        recordedSummaryMonths.append(month)
+    }
+
+    func expenseMonths() -> [String] {
+        recordedExpenseMonths
+    }
+
+    func summaryMonths() -> [String] {
+        recordedSummaryMonths
     }
 }

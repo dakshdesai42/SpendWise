@@ -29,12 +29,7 @@ public struct AmountText: View {
     }
 
     private var formatted: String {
-        let number = NSDecimalNumber(decimal: amount)
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = currencyCode
-        formatter.maximumFractionDigits = 2
-        let base = formatter.string(from: number) ?? "$0.00"
+        let base = CurrencyFormatter.format(amount, currencyCode: currencyCode)
         if showSign && type == .income {
             return "+\(base)"
         }
@@ -46,21 +41,37 @@ public struct AmountText: View {
     }
 }
 
+// MARK: - CurrencyFormatter
+//
+// `NumberFormatter` construction is one of Foundation's most expensive
+// allocations, and currency strings render dozens of times per frame on
+// every screen. Formatters are cached per currency code behind a lock —
+// this is the app's single hottest path.
+
 public struct CurrencyFormatter {
-    public static func format(_ amount: Decimal, currencyCode: String = "USD") -> String {
-        let number = NSDecimalNumber(decimal: amount)
+    nonisolated(unsafe) private static var formatterCache: [String: NumberFormatter] = [:]
+    private static let lock = NSLock()
+
+    private static func formatter(for currencyCode: String) -> NumberFormatter {
+        if let cached = formatterCache[currencyCode] { return cached }
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
         formatter.currencyCode = currencyCode
         formatter.maximumFractionDigits = 2
-        return formatter.string(from: number) ?? "$0.00"
+        formatterCache[currencyCode] = formatter
+        return formatter
+    }
+
+    public static func format(_ amount: Decimal, currencyCode: String = "USD") -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter(for: currencyCode).string(from: NSDecimalNumber(decimal: amount)) ?? "$0.00"
     }
 
     public static func symbol(for currencyCode: String) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = currencyCode
-        return formatter.currencySymbol ?? currencyCode
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter(for: currencyCode).currencySymbol ?? currencyCode
     }
 }
 #endif

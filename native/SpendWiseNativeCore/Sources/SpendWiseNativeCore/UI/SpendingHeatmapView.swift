@@ -36,13 +36,12 @@ public struct SpendingHeatmapView: View {
             }
             .padding(SpendWiseSpacing.xl)
         }
-        .background(SpendWiseColors.background.ignoresSafeArea())
+        .spendWiseScreenBackground()
         .navigationTitle("Spending Heatmap")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
         #endif
         .task { await viewModel.load(userId: userId) }
         .sheet(isPresented: $showDaySheet) {
@@ -63,35 +62,40 @@ public struct SpendingHeatmapView: View {
 
     // MARK: - Month Navigator
 
+    // Shared `MonthNavigator` component — keeps month controls identical
+    // across Dashboard / Activity / Budget / Heatmap.
     private var monthNavigator: some View {
-        HStack {
-            IconButton("chevron.left", size: .small) {
+        MonthNavigator(
+            monthKey: viewModel.month,
+            isAtCurrentMonth: !viewModel.canMoveToNextMonth,
+            onPrevious: {
                 Task {
                     viewModel.moveToPreviousMonth()
                     await viewModel.load(userId: userId)
                 }
-            }
-
-            Spacer()
-
-            Text(viewModel.monthDisplayLabel)
-                .font(SpendWiseFont.headline)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-
-            Spacer()
-
-            IconButton(
-                "chevron.right",
-                size: .small,
-                isEnabled: viewModel.canMoveToNextMonth
-            ) {
+            },
+            onNext: {
                 Task {
                     viewModel.moveToNextMonth()
                     await viewModel.load(userId: userId)
                 }
+            },
+            onSelectMonth: { month in
+                Task {
+                    // Single-step VM API — walk to the target, then load once.
+                    var steps = 0
+                    while viewModel.month != month, steps < 240 {
+                        if month < viewModel.month {
+                            viewModel.moveToPreviousMonth()
+                        } else {
+                            viewModel.moveToNextMonth()
+                        }
+                        steps += 1
+                    }
+                    await viewModel.load(userId: userId)
+                }
             }
-        }
-        .padding(.horizontal, SpendWiseSpacing.sm)
+        )
     }
 
     // MARK: - Summary Hero
@@ -125,7 +129,7 @@ public struct SpendingHeatmapView: View {
                 HStack(spacing: 0) {
                     ForEach(0..<7, id: \.self) { i in
                         Text(Self.weekdaySymbols[i])
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(SpendWiseFont.scaled(size: 11, weight: .semibold))
                             .foregroundStyle(SpendWiseColors.textTertiary)
                             .frame(maxWidth: .infinity)
                     }
@@ -156,7 +160,7 @@ public struct SpendingHeatmapView: View {
                 } label: {
                     VStack(spacing: 2) {
                         Text("\(cell.dayNumber)")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .font(SpendWiseFont.scaled(size: 12, weight: .medium, design: .rounded))
                             .foregroundStyle(day.total > 0 ? SpendWiseColors.textPrimary : SpendWiseColors.textTertiary)
 
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -168,7 +172,7 @@ public struct SpendingHeatmapView: View {
                             )
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.spendWiseTappable)
             } else {
                 Color.clear
                     .frame(height: 44)
@@ -181,7 +185,7 @@ public struct SpendingHeatmapView: View {
     private var legendRow: some View {
         HStack(spacing: SpendWiseSpacing.sm) {
             Text("Less")
-                .font(.system(size: 10, weight: .medium))
+                .font(SpendWiseFont.scaled(size: 10, weight: .medium))
                 .foregroundStyle(SpendWiseColors.textTertiary)
             ForEach(SpendingIntensity.allCases, id: \.rawValue) { intensity in
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -189,7 +193,7 @@ public struct SpendingHeatmapView: View {
                     .frame(width: 16, height: 16)
             }
             Text("More")
-                .font(.system(size: 10, weight: .medium))
+                .font(SpendWiseFont.scaled(size: 10, weight: .medium))
                 .foregroundStyle(SpendWiseColors.textTertiary)
         }
     }
@@ -216,7 +220,7 @@ public struct SpendingHeatmapView: View {
     private func errorState(_ message: String) -> some View {
         VStack(spacing: SpendWiseSpacing.md) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 32))
+                .font(SpendWiseFont.scaled(size: 32))
                 .foregroundStyle(SpendWiseColors.accentOrange)
             Text(message)
                 .font(SpendWiseFont.caption)

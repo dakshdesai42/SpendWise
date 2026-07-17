@@ -1,5 +1,4 @@
 import UIKit
-import Capacitor
 import WebKit
 import ObjectiveC.runtime
 import LocalAuthentication
@@ -17,6 +16,7 @@ import FirebaseMessaging
 #endif
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
+import AppIntents
 @preconcurrency import SpendWiseNativeCore
 
 private final class FirebaseTelemetryService: AnalyticsService, CrashReportingService, @unchecked Sendable {
@@ -39,7 +39,8 @@ private final class FirebaseTelemetryService: AnalyticsService, CrashReportingSe
         #if canImport(FirebaseCrashlytics)
         let crashlytics = Crashlytics.crashlytics()
         crashlytics.setUserID(id ?? "")
-        crashlytics.setCustomValue(email ?? "", forKey: "email")
+        // Deliberately NOT the email: crash logs need an identifier for
+        // support lookups, not PII. The uid is enough to find the account.
         crashlytics.setCustomValue(currency ?? "", forKey: "currency")
         #endif
     }
@@ -124,10 +125,23 @@ private enum SpendWiseBuildInfo {
 class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
 
     var window: UIWindow?
-    private var didConfigureRootWebView = false
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // Long-press the app icon → straight into the composer.
+        application.shortcutItems = [
+            UIApplicationShortcutItem(
+                type: (Bundle.main.bundleIdentifier ?? "app") + ".addExpense",
+                localizedTitle: "Add Expense",
+                localizedSubtitle: nil,
+                icon: UIApplicationShortcutIcon(systemImageName: "plus.circle.fill")
+            )
+        ]
         FirebaseApp.configure()
+        #if canImport(SpendWiseNativeCore)
+        // Re-register Siri phrases on every launch — App Shortcuts sometimes
+        // miss registration on fresh installs / reinstalls otherwise.
+        SpendWiseShortcuts.updateAppShortcutParameters()
+        #endif
         #if canImport(FirebaseCrashlytics)
         Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(SpendWiseBuildInfo.configuration == "Release")
         #endif
@@ -154,12 +168,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         Task {
             await BillReminderNotificationScheduler.shared.configureCategories()
         }
+        SpendWiseUIKitAppearance.apply(SpendWiseUIKitAppearance.storedPreference, window: window)
         #endif
-        window?.backgroundColor = .black
-        DispatchQueue.main.async { [weak self] in
-            self?.configureRootWebView()
-            self?.presentNativePrototypeIfNeeded()
-        }
+        // NATIVE-ONLY BOOT: no storyboard, no webview, no launch-mode flag.
+        // The window is created here and handed the SwiftUI app directly.
+        let window = self.window ?? UIWindow(frame: UIScreen.main.bounds)
+        self.window = window
+        window.backgroundColor = .black
+        #if canImport(SpendWiseNativeCore)
+        let storedPreference = SpendWiseUIKitAppearance.storedPreference
+        let host = UIHostingController(rootView: SpendWiseNativePrototypeHostView())
+        host.overrideUserInterfaceStyle = SpendWiseUIKitAppearance.style(for: storedPreference)
+        window.rootViewController = host
+        SpendWiseUIKitAppearance.apply(storedPreference, window: window)
+        #endif
+        window.makeKeyAndVisible()
         return true
     }
 
@@ -167,6 +190,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         #if canImport(FirebaseMessaging)
         Messaging.messaging().apnsToken = deviceToken
+        // Close the first-launch race: the FCM token fetched at app start can
+        // fail with "no APNS token" — now that APNs registration completed,
+        // fetch again so the device doc always ends up with a valid token.
+        Messaging.messaging().token { token, _ in
+            Task {
+                await PushNotificationManager.shared.didReceiveFCMToken(token)
+            }
+        }
         #endif
     }
 
@@ -190,8 +221,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        // Re-apply tuning after lifecycle transitions (keyboard/orientation/background).
-        configureRootWebView()
+        #if canImport(SpendWiseNativeCore)
+        SpendWiseUIKitAppearance.apply(SpendWiseUIKitAppearance.storedPreference, window: window)
+        #endif
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
@@ -200,16 +232,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     @available(iOS, introduced: 2.0, deprecated: 26.0)
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        // Called when the app was launched with a url. Feel free to add additional processing here,
-        // but if you want the App API to support tracking app url opens, make sure to keep this call
-        return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+        // Widget / external deep links (spendwise://add etc.) route through
+        // the same navigation channel push notifications use.
+        if url.scheme == "spendwise" {
+            let destination = url.host ?? url.lastPathComponent
+            NotificationCenter.default.post(
+                name: .spendWisePushNavigationRequested,
+                object: nil,
+                userInfo: ["destination": destination]
+            )
+            return true
+        }
+        // No web layer: unrecognized URLs have nowhere to go.
+        return false
     }
 
     func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
-        // Called when the app was launched with an activity, including Universal Links.
-        // Feel free to add additional processing here, but if you want the App API to support
-        // tracking app url opens, make sure to keep this call
-        return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
+        // Universal Links land on the native app itself; nothing extra to do.
+        return false
     }
 
     func userNotificationCenter(
@@ -235,60 +275,27 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         #endif
     }
 
-    private func configureRootWebView() {
-        guard !didConfigureRootWebView else { return }
+    // MARK: - Home-screen quick action ("Add Expense")
 
-        guard
-            let rootView = window?.rootViewController?.view,
-            let webView = findWebView(in: rootView)
-        else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                self?.configureRootWebView()
-            }
+    func application(
+        _ application: UIApplication,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        if shortcutItem.type.hasSuffix(".addExpense") {
+            NotificationCenter.default.post(
+                name: .spendWisePushNavigationRequested,
+                object: nil,
+                userInfo: ["destination": "add"]
+            )
+            completionHandler(true)
             return
         }
-
-        didConfigureRootWebView = true
-
-        webView.backgroundColor = .black
-        webView.isOpaque = false
-
-        let scrollView = webView.scrollView
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.bounces = false
-        scrollView.alwaysBounceVertical = false
-        scrollView.alwaysBounceHorizontal = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.keyboardDismissMode = .interactive
-        scrollView.contentInset = .zero
-        scrollView.scrollIndicatorInsets = .zero
+        completionHandler(false)
     }
 
-    private func findWebView(in view: UIView) -> WKWebView? {
-        if let webView = view as? WKWebView {
-            return webView
-        }
-        for subview in view.subviews {
-            if let webView = findWebView(in: subview) {
-                return webView
-            }
-        }
-        return nil
-    }
 
-    private func presentNativePrototypeIfNeeded() {
-        #if canImport(SpendWiseNativeCore)
-        guard NativePrototypeLaunchOptions.shouldPresent else { return }
-        guard #available(iOS 17.0, *) else { return }
-        guard let rootViewController = window?.rootViewController else { return }
-        guard rootViewController.presentedViewController == nil else { return }
 
-        let host = UIHostingController(rootView: SpendWiseNativePrototypeHostView())
-        host.modalPresentationStyle = .fullScreen
-        rootViewController.present(host, animated: false)
-        #endif
-    }
 
     #if canImport(SpendWiseNativeCore)
     private func handleReminderNotificationAction(_ response: UNNotificationResponse) async {
@@ -330,9 +337,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     #endif
 
     private func routePushNotification(from userInfo: [AnyHashable: Any]) {
-        guard let destination = userInfo["destination"] as? String, !destination.isEmpty else {
+        var resolved = userInfo["destination"] as? String
+        if resolved == nil { resolved = userInfo["route"] as? String }
+        if resolved == nil, let type = userInfo["type"] as? String {
+            // Server split pushes: land INSIDE the group they mention.
+            switch type {
+            case "split_expense_added", "split_expense_updated",
+                 "split_expense_deleted", "split_settlement":
+                if let groupId = userInfo["groupId"] as? String, !groupId.isEmpty {
+                    resolved = "group:\(groupId)"
+                } else {
+                    resolved = "split"
+                }
+            case "split_friend_request", "split_friend_accepted":
+                resolved = "split"
+            default:
+                break
+            }
+        }
+        guard let destination = resolved, !destination.isEmpty else {
             return
         }
+
+        AnalyticsTracker.shared.track(.appOpenedFromNotification(destination: destination))
 
         NotificationCenter.default.post(
             name: .spendWisePushNavigationRequested,
@@ -383,1404 +410,101 @@ private struct PendingEntryToast {
     let style: ToastStyle
 }
 
-private enum SpendWiseTabItem: String, CaseIterable {
-    case dashboard = "/dashboard"
-    case expenses = "/expenses"
-    case budgets = "/budgets"
-    case settings = "/settings"
-
-    var title: String {
-        switch self {
-        case .dashboard: return "Home"
-        case .expenses: return "Expenses"
-        case .budgets: return "Budgets"
-        case .settings: return "Settings"
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .dashboard: return "house.fill"
-        case .expenses: return "creditcard.fill"
-        case .budgets: return "chart.pie.fill"
-        case .settings: return "gearshape.fill"
-        }
-    }
-}
-
-class SpendWiseBridgeViewController: CAPBridgeViewController, WKScriptMessageHandler, UIDocumentPickerDelegate {
-    private let routeHandlerName = "spendwiseRoute"
-    private let modalHandlerName = "spendwiseModal"
-    private let toastHandlerName = "spendwiseToast"
-    private let confirmHandlerName = "spendwiseConfirm"
-    private let csvImportHandlerName = "spendwiseCSVImport"
-    private let demoModeHandlerName = "spendwiseDemoMode"
-    private let biometricHandlerName = "spendwiseBiometric"
-    private let confirmResponseEventName = "spendwise-native-confirm-response"
-    private let csvImportResponseEventName = "spendwise-native-csv-import-response"
-    private let demoModeResponseEventName = "spendwise-native-demo-mode-response"
-    private let biometricResponseEventName = "spendwise-native-biometric-response"
-    private let biometricEnabledDefaultsKey = "spendwise.biometric.enabled"
-    private let demoModeEnabledDefaultsKey = "spendwise.demo.enabled"
-    // Keep iOS visual navigation aligned with the web design system.
-    // Set to true only when intentionally using the custom native tab chrome.
-    private let useNativeTabBar = false
-    private var attachedMessageHandlers = false
-    private weak var routeUserContentController: WKUserContentController?
-
-    private var tabContainerView: UIView?
-    private var tabButtons: [SpendWiseTabItem: UIButton] = [:]
-    private var selectedTab: SpendWiseTabItem = .dashboard
-    private var isTabBarHiddenForKeyboard = false
-    private var isTabBarHiddenForModal = false
-    private var isTabBarHiddenForRoute = false
-    private var isTabBarCurrentlyHidden = false
-    private var biometricLockOverlay: UIVisualEffectView?
-    private var biometricUnlockButton: UIButton?
-    private var isBiometricPromptInFlight = false
-    private var isBiometricLocked = false
-    private var pendingCSVImportRequestId: String?
-    private var activeToastView: NativeToastBannerView?
-    private var pendingToastPayloads: [NativeToastPayload] = []
-    private var lastInjectedInsets = UIEdgeInsets(top: -1, left: 0, bottom: 0, right: 0)
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .black
-        configureRootWebView()
-        if useNativeTabBar {
-            setupNativeTabBar()
-            setupNativeTabSwipeGestures()
-        }
-        setupBiometricLockOverlay()
-        observeKeyboardVisibility()
-        observeAppLifecycle()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        attachMessageHandlersIfNeeded()
-        injectSafeAreaInsets()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        injectSafeAreaInsets()
-    }
-
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        injectSafeAreaInsets()
-    }
-
-    deinit {
-        if attachedMessageHandlers {
-            routeUserContentController?.removeScriptMessageHandler(forName: routeHandlerName)
-            routeUserContentController?.removeScriptMessageHandler(forName: modalHandlerName)
-            routeUserContentController?.removeScriptMessageHandler(forName: toastHandlerName)
-            routeUserContentController?.removeScriptMessageHandler(forName: confirmHandlerName)
-            routeUserContentController?.removeScriptMessageHandler(forName: csvImportHandlerName)
-            routeUserContentController?.removeScriptMessageHandler(forName: demoModeHandlerName)
-            routeUserContentController?.removeScriptMessageHandler(forName: biometricHandlerName)
-        }
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        switch message.name {
-        case routeHandlerName:
-            handleRouteMessage(message.body)
-        case modalHandlerName:
-            handleModalMessage(message.body)
-        case toastHandlerName:
-            handleToastMessage(message.body)
-        case confirmHandlerName:
-            handleConfirmMessage(message.body)
-        case csvImportHandlerName:
-            handleCSVImportMessage(message.body)
-        case demoModeHandlerName:
-            handleDemoModeMessage(message.body)
-        case biometricHandlerName:
-            handleBiometricMessage(message.body)
-        default:
-            break
-        }
-    }
-
-    private func configureRootWebView() {
-        guard let webView = bridge?.webView else { return }
-        webView.backgroundColor = .black
-        webView.isOpaque = false
-
-        let scrollView = webView.scrollView
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.bounces = false
-        scrollView.alwaysBounceVertical = false
-        scrollView.alwaysBounceHorizontal = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.keyboardDismissMode = .interactive
-        scrollView.contentInset = .zero
-        scrollView.scrollIndicatorInsets = .zero
-    }
-
-    private func injectSafeAreaInsets() {
-        guard let webView = bridge?.webView else { return }
-        let insets = view.safeAreaInsets
-        guard insets != lastInjectedInsets else { return }
-        lastInjectedInsets = insets
-        let script = """
-        (function() {
-          var s = document.documentElement.style;
-          s.setProperty('--native-safe-area-top', '\(insets.top)px');
-          s.setProperty('--native-safe-area-bottom', '\(insets.bottom)px');
-          s.setProperty('--native-safe-area-left', '\(insets.left)px');
-          s.setProperty('--native-safe-area-right', '\(insets.right)px');
-        })();
-        """
-        webView.evaluateJavaScript(script, completionHandler: nil)
-    }
-
-    private func attachMessageHandlersIfNeeded() {
-        guard !attachedMessageHandlers, let webView = bridge?.webView else { return }
-        let userContentController = webView.configuration.userContentController
-        if useNativeTabBar {
-            userContentController.removeScriptMessageHandler(forName: routeHandlerName)
-        }
-        userContentController.removeScriptMessageHandler(forName: modalHandlerName)
-        userContentController.removeScriptMessageHandler(forName: toastHandlerName)
-        userContentController.removeScriptMessageHandler(forName: confirmHandlerName)
-        userContentController.removeScriptMessageHandler(forName: csvImportHandlerName)
-        userContentController.removeScriptMessageHandler(forName: demoModeHandlerName)
-        userContentController.removeScriptMessageHandler(forName: biometricHandlerName)
-        if useNativeTabBar {
-            userContentController.add(self, name: routeHandlerName)
-        }
-        userContentController.add(self, name: modalHandlerName)
-        userContentController.add(self, name: toastHandlerName)
-        userContentController.add(self, name: confirmHandlerName)
-        userContentController.add(self, name: csvImportHandlerName)
-        userContentController.add(self, name: demoModeHandlerName)
-        userContentController.add(self, name: biometricHandlerName)
-        routeUserContentController = userContentController
-        attachedMessageHandlers = true
-    }
-
-    private func setupNativeTabBar() {
-        let container = UIView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.backgroundColor = .clear
-        container.layer.zPosition = 999
-        view.addSubview(container)
-        tabContainerView = container
-
-        NSLayoutConstraint.activate([
-            container.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            container.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            container.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
-            container.heightAnchor.constraint(equalToConstant: 84),
-        ])
-
-        let materialView = UIVisualEffectView(effect: makeLiquidTabEffect())
-        materialView.translatesAutoresizingMaskIntoConstraints = false
-        materialView.clipsToBounds = true
-        materialView.layer.cornerRadius = 26
-        materialView.layer.cornerCurve = .continuous
-        materialView.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        materialView.layer.borderWidth = 1
-        container.addSubview(materialView)
-
-        NSLayoutConstraint.activate([
-            materialView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            materialView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            materialView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            materialView.heightAnchor.constraint(equalToConstant: 64),
-        ])
-
-        let sheen = SheenOverlayView()
-        sheen.translatesAutoresizingMaskIntoConstraints = false
-        sheen.isUserInteractionEnabled = false
-        materialView.contentView.addSubview(sheen)
-
-        NSLayoutConstraint.activate([
-            sheen.leadingAnchor.constraint(equalTo: materialView.contentView.leadingAnchor),
-            sheen.trailingAnchor.constraint(equalTo: materialView.contentView.trailingAnchor),
-            sheen.topAnchor.constraint(equalTo: materialView.contentView.topAnchor),
-            sheen.bottomAnchor.constraint(equalTo: materialView.contentView.bottomAnchor),
-        ])
-
-        let leftStack = UIStackView()
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-        leftStack.axis = .horizontal
-        leftStack.spacing = 4
-        leftStack.distribution = .fillEqually
-
-        let rightStack = UIStackView()
-        rightStack.translatesAutoresizingMaskIntoConstraints = false
-        rightStack.axis = .horizontal
-        rightStack.spacing = 4
-        rightStack.distribution = .fillEqually
-
-        materialView.contentView.addSubview(leftStack)
-        materialView.contentView.addSubview(rightStack)
-
-        NSLayoutConstraint.activate([
-            leftStack.leadingAnchor.constraint(equalTo: materialView.contentView.leadingAnchor, constant: 8),
-            leftStack.centerYAnchor.constraint(equalTo: materialView.contentView.centerYAnchor),
-            leftStack.trailingAnchor.constraint(equalTo: materialView.contentView.centerXAnchor, constant: -36),
-            leftStack.heightAnchor.constraint(equalToConstant: 52),
-
-            rightStack.leadingAnchor.constraint(equalTo: materialView.contentView.centerXAnchor, constant: 36),
-            rightStack.centerYAnchor.constraint(equalTo: materialView.contentView.centerYAnchor),
-            rightStack.trailingAnchor.constraint(equalTo: materialView.contentView.trailingAnchor, constant: -8),
-            rightStack.heightAnchor.constraint(equalToConstant: 52),
-
-            leftStack.widthAnchor.constraint(equalTo: rightStack.widthAnchor),
-        ])
-
-        let tabOrder: [SpendWiseTabItem] = [.dashboard, .expenses, .budgets, .settings]
-        for (index, item) in tabOrder.enumerated() {
-            let button = makeTabButton(for: item)
-            tabButtons[item] = button
-            if index < 2 {
-                leftStack.addArrangedSubview(button)
-            } else {
-                rightStack.addArrangedSubview(button)
-            }
-        }
-
-        let addButton = UIButton(type: .system)
-        addButton.translatesAutoresizingMaskIntoConstraints = false
-        addButton.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 27, weight: .bold)), for: .normal)
-        addButton.tintColor = .white
-        addButton.backgroundColor = UIColor.systemBlue
-        addButton.layer.cornerRadius = 28
-        addButton.layer.cornerCurve = .continuous
-        addButton.layer.borderWidth = 1
-        addButton.layer.borderColor = UIColor.white.withAlphaComponent(0.38).cgColor
-        addButton.layer.shadowColor = UIColor.systemBlue.cgColor
-        addButton.layer.shadowOpacity = 0.45
-        addButton.layer.shadowRadius = 12
-        addButton.layer.shadowOffset = CGSize(width: 0, height: 8)
-        addButton.addAction(UIAction { [weak self] _ in
-            self?.sendAddExpenseEventToWeb()
-        }, for: .touchUpInside)
-        container.addSubview(addButton)
-
-        NSLayoutConstraint.activate([
-            addButton.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            addButton.centerYAnchor.constraint(equalTo: materialView.topAnchor),
-            addButton.heightAnchor.constraint(equalToConstant: 56),
-            addButton.widthAnchor.constraint(equalTo: addButton.heightAnchor),
-        ])
-
-        updateSelectedTab(.dashboard)
-    }
-
-    private func setupNativeTabSwipeGestures() {
-        // Tab swipe gestures removed — standard iOS tab app behavior only.
-    }
-
-    private func makeTabButton(for item: SpendWiseTabItem) -> UIButton {
-        let button = UIButton(type: .system)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.layer.cornerRadius = 14
-        button.layer.cornerCurve = .continuous
-        button.clipsToBounds = true
-
-        var config = UIButton.Configuration.plain()
-        config.title = item.title
-        config.image = UIImage(systemName: item.symbolName)
-        config.imagePlacement = .top
-        config.imagePadding = 2
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
-        config.baseForegroundColor = UIColor.white.withAlphaComponent(0.72)
-        config.attributedTitle = AttributedString(item.title, attributes: AttributeContainer([
-            .font: UIFont.systemFont(ofSize: 11, weight: .semibold)
-        ]))
-        button.configuration = config
-
-        button.addAction(UIAction { [weak self] _ in
-            self?.handleNativeTabTap(item)
-        }, for: .touchUpInside)
-        return button
-    }
-
-    private func makeLiquidTabEffect() -> UIVisualEffect {
-        if let dynamicGlass = makeDynamicGlassEffect() {
-            return dynamicGlass
-        }
-
-        if #available(iOS 15.0, *) {
-            return UIBlurEffect(style: .systemUltraThinMaterialDark)
-        }
-        return UIBlurEffect(style: .dark)
-    }
-
-    private func makeDynamicGlassEffect() -> UIVisualEffect? {
-        guard let glassClass = NSClassFromString("UIGlassEffect") else { return nil }
-        let selectors = [
-            NSSelectorFromString("effect"),
-            NSSelectorFromString("defaultEffect"),
-            NSSelectorFromString("regularEffect"),
-        ]
-
-        for selector in selectors {
-            guard let method = class_getClassMethod(glassClass, selector) else { continue }
-            typealias EffectFactory = @convention(c) (AnyClass, Selector) -> AnyObject?
-            let imp = method_getImplementation(method)
-            let factory = unsafeBitCast(imp, to: EffectFactory.self)
-            if let effect = factory(glassClass, selector) as? UIVisualEffect {
-                return effect
-            }
-        }
-        return nil
-    }
-
-    private func handleNativeTabTap(_ item: SpendWiseTabItem) {
-        updateSelectedTab(item)
-        sendNavigationEventToWeb(path: item.rawValue)
-    }
-
-    @objc private func handleNativeTabSwipe(_ gesture: UISwipeGestureRecognizer) {
-        // No-op — tab swipe removed for standard iOS tab app behavior.
-    }
-
-    private func handleRouteMessage(_ body: Any) {
-        guard useNativeTabBar else { return }
-        var path: String?
-        var isVisible: Bool?
-
-        if let rawPath = body as? String {
-            path = rawPath
-        } else if let payload = body as? [String: Any] {
-            path = payload["path"] as? String
-            isVisible = payload["visible"] as? Bool
-        }
-
-        if let routePath = path {
-            if let tab = tabItem(forPath: routePath) {
-                updateSelectedTab(tab)
-                if isVisible == nil {
-                    isVisible = true
-                }
-            } else if isVisible == nil {
-                isVisible = false
-            }
-        }
-
-        guard let shouldShowTabBar = isVisible else { return }
-        isTabBarHiddenForRoute = !shouldShowTabBar
-        updateTabBarVisibility(animated: true)
-    }
-
-    private func handleModalMessage(_ body: Any) {
-        guard let isOpen = body as? Bool else { return }
-        isTabBarHiddenForModal = isOpen
-        updateTabBarVisibility(animated: true)
-    }
-
-    private func handleToastMessage(_ body: Any) {
-        if let rawMessage = body as? String {
-            enqueueToast(NativeToastPayload(message: rawMessage, type: .info, duration: 2.2))
-            return
-        }
-
-        guard let payload = body as? [String: Any] else { return }
-        let message = (payload["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !message.isEmpty else { return }
-        let type = NativeToastType(rawValue: (payload["type"] as? String ?? "info").lowercased()) ?? .info
-        let durationSeconds = max(1.2, min(6.0, (payload["duration"] as? NSNumber)?.doubleValue ?? 2.2))
-        enqueueToast(NativeToastPayload(message: message, type: type, duration: durationSeconds))
-    }
-
-    private func enqueueToast(_ payload: NativeToastPayload) {
-        pendingToastPayloads.append(payload)
-        presentNextToastIfNeeded()
-    }
-
-    private func presentNextToastIfNeeded() {
-        guard activeToastView == nil, !pendingToastPayloads.isEmpty else { return }
-        let payload = pendingToastPayloads.removeFirst()
-
-        let toast = NativeToastBannerView(payload: payload)
-        toast.translatesAutoresizingMaskIntoConstraints = false
-        toast.alpha = 0
-        toast.transform = CGAffineTransform(translationX: 0, y: -24)
-        view.addSubview(toast)
-        activeToastView = toast
-
-        NSLayoutConstraint.activate([
-            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24),
-            toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 12),
-        ])
-
-        UIView.animate(withDuration: 0.23, delay: 0, options: [.curveEaseOut], animations: {
-            toast.alpha = 1
-            toast.transform = .identity
-        })
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + payload.duration) { [weak self, weak toast] in
-            guard let self, let toast, self.activeToastView === toast else { return }
-            self.dismissActiveToast()
-        }
-    }
-
-    private func dismissActiveToast() {
-        guard let toast = activeToastView else { return }
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn], animations: {
-            toast.alpha = 0
-            toast.transform = CGAffineTransform(translationX: 0, y: -18)
-        }, completion: { [weak self] _ in
-            toast.removeFromSuperview()
-            guard let self else { return }
-            self.activeToastView = nil
-            self.presentNextToastIfNeeded()
-        })
-    }
-
-    private func handleConfirmMessage(_ body: Any) {
-        guard let payload = body as? [String: Any],
-              let requestId = payload["requestId"] as? String
-        else { return }
-
-        let title = ((payload["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Confirm Action"
-        let message = ((payload["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        let confirmLabel = ((payload["confirmLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Confirm"
-        let cancelLabel = ((payload["cancelLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Cancel"
-        let isDanger = payload["danger"] as? Bool ?? true
-        let delayMs = max(0, min(2500, (payload["delayMs"] as? NSNumber)?.doubleValue ?? 420))
-
-        if presentedViewController != nil {
-            sendConfirmResponse(requestId: requestId, confirmed: false, error: "Another modal is currently open.")
-            return
-        }
-
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
-        let confirmStyle: UIAlertAction.Style = isDanger ? .destructive : .default
-        let confirmAction = UIAlertAction(title: confirmLabel, style: confirmStyle) { [weak self] _ in
-            self?.sendConfirmResponse(requestId: requestId, confirmed: true)
-        }
-        confirmAction.isEnabled = false
-
-        let cancelAction = UIAlertAction(title: cancelLabel, style: .cancel) { [weak self] _ in
-            self?.sendConfirmResponse(requestId: requestId, confirmed: false)
-        }
-
-        alert.addAction(confirmAction)
-        alert.addAction(cancelAction)
-
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(
-                x: view.bounds.midX,
-                y: view.bounds.height - 84,
-                width: 1,
-                height: 1
-            )
-            popover.permittedArrowDirections = []
-        }
-
-        present(alert, animated: true) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (delayMs / 1000.0)) {
-                confirmAction.isEnabled = true
-            }
-        }
-    }
-
-    private func sendConfirmResponse(requestId: String, confirmed: Bool, error: String? = nil) {
-        var payload: [String: Any] = [
-            "requestId": requestId,
-            "confirmed": confirmed,
-            "success": true,
-        ]
-        if let error {
-            payload["success"] = false
-            payload["error"] = error
-        }
-        sendEventToWeb(eventName: confirmResponseEventName, detail: payload)
-    }
-
-    private func handleCSVImportMessage(_ body: Any) {
-        guard let payload = body as? [String: Any],
-              let requestId = payload["requestId"] as? String
-        else { return }
-
-        if pendingCSVImportRequestId != nil {
-            sendCSVImportResponse(requestId: requestId, success: false, error: "A CSV import is already in progress.")
-            return
-        }
-
-        pendingCSVImportRequestId = requestId
-        let supportedTypes: [UTType] = [.commaSeparatedText, .tabSeparatedText, .plainText]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: supportedTypes, asCopy: true)
-        picker.delegate = self
-        picker.allowsMultipleSelection = false
-        picker.modalPresentationStyle = .formSheet
-        present(picker, animated: true, completion: nil)
-    }
-
-    private func handleDemoModeMessage(_ body: Any) {
-        guard let payload = body as? [String: Any],
-              let requestId = payload["requestId"] as? String
-        else { return }
-
-        let action = (payload["action"] as? String)?.lowercased() ?? "status"
-        switch action {
-        case "status":
-            sendDemoModeResponse(requestId: requestId, success: true, enabled: isDemoModeEnabled(), data: demoPayload())
-        case "setenabled":
-            let enabled = payload["enabled"] as? Bool ?? false
-            UserDefaults.standard.set(enabled, forKey: demoModeEnabledDefaultsKey)
-            sendDemoModeResponse(requestId: requestId, success: true, enabled: enabled, data: demoPayload())
-        case "sampledata":
-            sendDemoModeResponse(requestId: requestId, success: true, enabled: isDemoModeEnabled(), data: demoPayload())
-        default:
-            sendDemoModeResponse(requestId: requestId, success: false, enabled: isDemoModeEnabled(), error: "Unsupported demo action: \(action)")
-        }
-    }
-
-    private func isDemoModeEnabled() -> Bool {
-        UserDefaults.standard.bool(forKey: demoModeEnabledDefaultsKey)
-    }
-
-    private func sendDemoModeResponse(
-        requestId: String,
-        success: Bool,
-        enabled: Bool,
-        data: [String: Any]? = nil,
-        error: String? = nil
-    ) {
-        var payload: [String: Any] = [
-            "requestId": requestId,
-            "success": success,
-            "enabled": enabled,
-        ]
-        if let data {
-            payload["data"] = data
-        }
-        if let error {
-            payload["error"] = error
-        }
-        sendEventToWeb(eventName: demoModeResponseEventName, detail: payload)
-    }
-
-    private func handleBiometricMessage(_ body: Any) {
-        guard let payload = body as? [String: Any],
-              let action = payload["action"] as? String,
-              let requestId = payload["requestId"] as? String
-        else { return }
-
-        switch action {
-        case "status":
-            let availability = biometricAvailability()
-            sendBiometricResponse(
-                requestId: requestId,
-                success: true,
-                enabled: isBiometricLockEnabled(),
-                available: availability.available,
-                biometryType: availability.type
-            )
-        case "setEnabled":
-            let enabled = payload["enabled"] as? Bool ?? false
-            UserDefaults.standard.set(enabled, forKey: biometricEnabledDefaultsKey)
-            if !enabled {
-                isBiometricLocked = false
-                hideBiometricLockOverlay()
-            }
-            let availability = biometricAvailability()
-            sendBiometricResponse(
-                requestId: requestId,
-                success: true,
-                enabled: enabled,
-                available: availability.available,
-                biometryType: availability.type
-            )
-            if enabled {
-                authenticateBiometric(reason: "Unlock SpendWise", requestId: nil)
-            }
-        case "authenticate":
-            let reason = (payload["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            authenticateBiometric(reason: reason?.isEmpty == false ? reason! : "Unlock SpendWise", requestId: requestId)
-        default:
-            sendBiometricResponse(
-                requestId: requestId,
-                success: false,
-                error: "Unsupported biometric action: \(action)"
-            )
-        }
-    }
-
-    private func updateSelectedTab(forPath path: String) {
-        if let tab = tabItem(forPath: path) {
-            updateSelectedTab(tab)
-        }
-    }
-
-    private func tabItem(forPath path: String) -> SpendWiseTabItem? {
-        if path.hasPrefix(SpendWiseTabItem.expenses.rawValue) { return .expenses }
-        if path.hasPrefix(SpendWiseTabItem.budgets.rawValue) { return .budgets }
-        if path.hasPrefix(SpendWiseTabItem.settings.rawValue) { return .settings }
-        if path.hasPrefix(SpendWiseTabItem.dashboard.rawValue) { return .dashboard }
-        return nil
-    }
-
-    private func updateSelectedTab(_ tab: SpendWiseTabItem) {
-        selectedTab = tab
-        for (item, button) in tabButtons {
-            let isActive = (item == tab)
-            button.backgroundColor = isActive ? UIColor.systemBlue.withAlphaComponent(0.22) : .clear
-            button.layer.borderWidth = isActive ? 1 : 0
-            button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-
-            var config = button.configuration
-            config?.baseForegroundColor = isActive ? UIColor.systemBlue : UIColor.white.withAlphaComponent(0.72)
-            button.configuration = config
-        }
-    }
-
-    private func sendNavigationEventToWeb(path: String) {
-        let payload: [String: String] = ["path": path]
-        sendEventToWeb(eventName: "spendwise-native-navigate", detail: payload)
-    }
-
-    private func sendAddExpenseEventToWeb() {
-        sendEventToWeb(eventName: "spendwise-native-add-expense", detail: nil)
-    }
-
-    private func sendEventToWeb(eventName: String, detail: [String: Any]?) {
-        guard let webView = bridge?.webView else { return }
-
-        let script: String
-        if let detail = detail,
-           let data = try? JSONSerialization.data(withJSONObject: detail, options: []),
-           let json = String(data: data, encoding: .utf8) {
-            script = "window.dispatchEvent(new CustomEvent('\(eventName)', { detail: \(json) }));"
-        } else {
-            script = "window.dispatchEvent(new Event('\(eventName)'));"
-        }
-
-        webView.evaluateJavaScript(script, completionHandler: nil)
-    }
-
-    private func observeKeyboardVisibility() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleKeyboardWillShow(_:)),
-            name: UIResponder.keyboardWillShowNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleKeyboardWillHide(_:)),
-            name: UIResponder.keyboardWillHideNotification,
-            object: nil
-        )
-    }
-
-    private func observeAppLifecycle() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAppWillResignActive),
-            name: UIApplication.willResignActiveNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAppDidBecomeActive),
-            name: UIApplication.didBecomeActiveNotification,
-            object: nil
-        )
-    }
-
-    @objc private func handleAppWillResignActive() {
-        guard isBiometricLockEnabled() else { return }
-        isBiometricLocked = true
-        showBiometricLockOverlay()
-    }
-
-    @objc private func handleAppDidBecomeActive() {
-        guard isBiometricLockEnabled() else {
-            isBiometricLocked = false
-            hideBiometricLockOverlay()
-            return
-        }
-        guard isBiometricLocked else { return }
-        showBiometricLockOverlay()
-        authenticateBiometric(reason: "Unlock SpendWise", requestId: nil)
-    }
-
-    private func isBiometricLockEnabled() -> Bool {
-        return UserDefaults.standard.bool(forKey: biometricEnabledDefaultsKey)
-    }
-
-    private func biometricAvailability() -> (available: Bool, type: String) {
-        let context = LAContext()
-        var error: NSError?
-        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
-        let type: String
-        switch context.biometryType {
-        case .faceID:
-            type = "faceId"
-        case .touchID:
-            type = "touchId"
-        default:
-            type = "none"
-        }
-        return (available, type)
-    }
-
-    private func setupBiometricLockOverlay() {
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        blur.alpha = 0
-        blur.isHidden = true
-        blur.isUserInteractionEnabled = true
-        blur.layer.zPosition = 2000
-        view.addSubview(blur)
-
-        NSLayoutConstraint.activate([
-            blur.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            blur.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            blur.topAnchor.constraint(equalTo: view.topAnchor),
-            blur.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.alignment = .center
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        blur.contentView.addSubview(stack)
-
-        let icon = UIImageView(image: UIImage(systemName: "faceid"))
-        icon.tintColor = UIColor.white.withAlphaComponent(0.95)
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 42, weight: .medium)
-        icon.setContentHuggingPriority(.required, for: .vertical)
-
-        let title = UILabel()
-        title.text = "Locked"
-        title.textColor = .white
-        title.font = UIFont.systemFont(ofSize: 26, weight: .bold)
-
-        let subtitle = UILabel()
-        subtitle.text = "Authenticate to continue"
-        subtitle.textColor = UIColor.white.withAlphaComponent(0.7)
-        subtitle.font = UIFont.systemFont(ofSize: 15, weight: .medium)
-
-        let unlockButton = UIButton(type: .system)
-        var unlockConfiguration = UIButton.Configuration.filled()
-        unlockConfiguration.title = "Unlock"
-        unlockConfiguration.baseForegroundColor = .white
-        unlockConfiguration.baseBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.95)
-        unlockConfiguration.cornerStyle = .large
-        unlockConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
-        unlockButton.configuration = unlockConfiguration
-        unlockButton.addAction(UIAction { [weak self] _ in
-            self?.authenticateBiometric(reason: "Unlock SpendWise", requestId: nil)
-        }, for: .touchUpInside)
-
-        biometricUnlockButton = unlockButton
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(title)
-        stack.addArrangedSubview(subtitle)
-        stack.addArrangedSubview(unlockButton)
-
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: blur.contentView.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: blur.contentView.centerYAnchor),
-        ])
-
-        biometricLockOverlay = blur
-    }
-
-    private func showBiometricLockOverlay() {
-        guard let overlay = biometricLockOverlay else { return }
-        overlay.isHidden = false
-        overlay.alpha = 1
-        overlay.transform = .identity
-        biometricUnlockButton?.isEnabled = !isBiometricPromptInFlight
-    }
-
-    private func hideBiometricLockOverlay() {
-        guard let overlay = biometricLockOverlay else { return }
-        UIView.animate(withDuration: 0.2, animations: {
-            overlay.alpha = 0
-        }, completion: { _ in
-            overlay.isHidden = true
-        })
-    }
-
-    private func authenticateBiometric(reason: String, requestId: String?) {
-        guard !isBiometricPromptInFlight else { return }
-
-        let context = LAContext()
-        context.localizedCancelTitle = "Cancel"
-
-        var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
-            if let requestId {
-                sendBiometricResponse(
-                    requestId: requestId,
-                    success: false,
-                    error: authError?.localizedDescription ?? "Authentication is unavailable."
-                )
-            }
-            return
-        }
-
-        isBiometricPromptInFlight = true
-        biometricUnlockButton?.isEnabled = false
-
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.isBiometricPromptInFlight = false
-                self.biometricUnlockButton?.isEnabled = true
-
-                if success {
-                    self.isBiometricLocked = false
-                    self.hideBiometricLockOverlay()
-                } else if self.isBiometricLockEnabled() {
-                    self.isBiometricLocked = true
-                    self.showBiometricLockOverlay()
-                }
-
-                if let requestId {
-                    self.sendBiometricResponse(
-                        requestId: requestId,
-                        success: success,
-                        error: error?.localizedDescription
-                    )
-                }
-            }
-        }
-    }
-
-    private func sendBiometricResponse(
-        requestId: String,
-        success: Bool,
-        enabled: Bool? = nil,
-        available: Bool? = nil,
-        biometryType: String? = nil,
-        error: String? = nil
-    ) {
-        var payload: [String: Any] = [
-            "requestId": requestId,
-            "success": success,
-        ]
-        if let enabled {
-            payload["enabled"] = enabled
-        }
-        if let available {
-            payload["available"] = available
-        }
-        if let biometryType {
-            payload["biometryType"] = biometryType
-        }
-        if let error {
-            payload["error"] = error
-        }
-        sendEventToWeb(eventName: biometricResponseEventName, detail: payload)
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        guard let requestId = pendingCSVImportRequestId else { return }
-        pendingCSVImportRequestId = nil
-        sendCSVImportResponse(requestId: requestId, success: false, error: "Import canceled.")
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let requestId = pendingCSVImportRequestId else { return }
-        pendingCSVImportRequestId = nil
-
-        guard let selectedURL = urls.first else {
-            sendCSVImportResponse(requestId: requestId, success: false, error: "No file selected.")
-            return
-        }
-
-        let canAccess = selectedURL.startAccessingSecurityScopedResource()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            defer {
-                if canAccess {
-                    selectedURL.stopAccessingSecurityScopedResource()
-                }
-            }
-            guard let self else { return }
-
-            do {
-                let transactions = try self.parseCSVTransactions(from: selectedURL)
-                DispatchQueue.main.async {
-                    self.sendCSVImportResponse(
-                        requestId: requestId,
-                        success: true,
-                        transactions: transactions
-                    )
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.sendCSVImportResponse(
-                        requestId: requestId,
-                        success: false,
-                        error: error.localizedDescription
-                    )
-                }
-            }
-        }
-    }
-
-    private func sendCSVImportResponse(
-        requestId: String,
-        success: Bool,
-        transactions: [[String: Any]]? = nil,
-        error: String? = nil
-    ) {
-        var payload: [String: Any] = [
-            "requestId": requestId,
-            "success": success,
-        ]
-        if let transactions {
-            payload["transactions"] = transactions
-            payload["count"] = transactions.count
-        }
-        if let error {
-            payload["error"] = error
-        }
-        sendEventToWeb(eventName: csvImportResponseEventName, detail: payload)
-    }
-
-    private func parseCSVTransactions(from url: URL) throws -> [[String: Any]] {
-        let data = try Data(contentsOf: url)
-        guard let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) else {
-            throw NativeCSVImportError.unreadableFile
-        }
-        let lines = content
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard lines.count > 1 else {
-            throw NativeCSVImportError.emptyFile
-        }
-
-        let delimiter: Character = lines[0].contains("\t") ? "\t" : ","
-        let headers = parseCSVLine(lines[0], delimiter: delimiter).map {
-            $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        let dateIndex = headers.firstIndex(where: {
-            $0.contains("date") || $0.contains("posted")
-        })
-        let amountIndex = headers.firstIndex(where: {
-            $0.contains("amount") || $0.contains("value")
-        })
-        let debitIndex = headers.firstIndex(where: {
-            $0.contains("debit") || $0.contains("withdrawal")
-        })
-        let creditIndex = headers.firstIndex(where: {
-            $0.contains("credit") || $0.contains("deposit")
-        })
-        let descriptionIndex = headers.firstIndex(where: {
-            $0.contains("description") ||
-            $0.contains("memo") ||
-            $0.contains("narration") ||
-            $0.contains("merchant")
-        })
-
-        guard let resolvedDateIndex = dateIndex else {
-            throw NativeCSVImportError.missingDateColumn
-        }
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        let outputDateFormatter = DateFormatter()
-        outputDateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        outputDateFormatter.dateFormat = "yyyy-MM-dd"
-
-        var parsed: [[String: Any]] = []
-        for line in lines.dropFirst() {
-            let fields = parseCSVLine(line, delimiter: delimiter)
-            guard fields.count > resolvedDateIndex else { continue }
-
-            guard let date = parseCSVDate(fields[resolvedDateIndex], formatter: dateFormatter) else { continue }
-
-            let rawAmount: Double
-            if let resolvedAmountIndex = amountIndex, fields.count > resolvedAmountIndex {
-                rawAmount = parseAmount(fields[resolvedAmountIndex])
-            } else {
-                let credit = creditIndex.flatMap { fields.count > $0 ? parseAmount(fields[$0]) : nil } ?? 0
-                let debit = debitIndex.flatMap { fields.count > $0 ? parseAmount(fields[$0]) : nil } ?? 0
-                rawAmount = credit != 0 ? credit : -abs(debit)
-            }
-
-            guard rawAmount != 0 else { continue }
-
-            let description = descriptionIndex.flatMap {
-                fields.count > $0 ? fields[$0].trimmingCharacters(in: .whitespacesAndNewlines) : nil
-            } ?? ""
-
-            let type = rawAmount < 0 ? "expense" : "income"
-            let category = suggestCategory(description: description, signedAmount: rawAmount)
-            let signedRounded = round(rawAmount * 100) / 100
-            parsed.append([
-                "date": outputDateFormatter.string(from: date),
-                "amount": abs(signedRounded),
-                "signedAmount": signedRounded,
-                "type": type,
-                "category": category,
-                "note": description,
-            ])
-        }
-
-        guard !parsed.isEmpty else {
-            throw NativeCSVImportError.noTransactions
-        }
-        return parsed
-    }
-
-    private func parseCSVLine(_ line: String, delimiter: Character) -> [String] {
-        var values: [String] = []
-        var current = ""
-        var insideQuotes = false
-
-        for char in line {
-            if char == "\"" {
-                insideQuotes.toggle()
-                continue
-            }
-            if char == delimiter && !insideQuotes {
-                values.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
-                current = ""
-            } else {
-                current.append(char)
-            }
-        }
-        values.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
-        return values
-    }
-
-    private func parseCSVDate(_ rawValue: String, formatter: DateFormatter) -> Date? {
-        let sanitized = rawValue
-            .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let patterns = [
-            "yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy", "MM-dd-yyyy",
-            "dd-MM-yyyy", "yyyy/MM/dd", "MMM d, yyyy", "d MMM yyyy",
-            "M/d/yyyy", "d/M/yyyy", "MM/dd/yy", "dd/MM/yy",
-        ]
-
-        for pattern in patterns {
-            formatter.dateFormat = pattern
-            if let parsed = formatter.date(from: sanitized) {
-                return parsed
-            }
-        }
-        return nil
-    }
-
-    private func parseAmount(_ rawValue: String) -> Double {
-        let cleaned = rawValue
-            .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            .replacingOccurrences(of: ",", with: "")
-            .replacingOccurrences(of: "$", with: "")
-            .replacingOccurrences(of: "₹", with: "")
-            .replacingOccurrences(of: "€", with: "")
-            .replacingOccurrences(of: "£", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return Double(cleaned) ?? 0
-    }
-
-    private func suggestCategory(description: String, signedAmount: Double) -> String {
-        let lower = description.lowercased()
-        if signedAmount > 0 {
-            if lower.contains("salary") || lower.contains("payroll") {
-                return "salary"
-            }
-            if lower.contains("refund") || lower.contains("return") {
-                return "refund"
-            }
-            if lower.contains("freelance") || lower.contains("invoice") {
-                return "freelance"
-            }
-            return "other_income"
-        }
-
-        let mapping: [(String, [String])] = [
-            ("food", ["food", "restaurant", "coffee", "grocery", "cafe", "ubereats"]),
-            ("transport", ["uber", "lyft", "fuel", "gas", "taxi", "parking", "transit"]),
-            ("shopping", ["amazon", "walmart", "target", "shop", "store"]),
-            ("entertainment", ["spotify", "netflix", "hulu", "movie", "cinema", "game"]),
-            ("bills", ["rent", "utility", "electric", "water", "internet", "insurance"]),
-            ("health", ["pharmacy", "doctor", "hospital", "medical", "dental", "gym"]),
-            ("education", ["school", "college", "course", "book", "tuition", "udemy"]),
-        ]
-
-        for (category, keywords) in mapping {
-            if keywords.contains(where: { lower.contains($0) }) {
-                return category
-            }
-        }
-        return "other"
-    }
-
-    private func demoPayload() -> [String: Any] {
-        let now = Date()
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        func day(_ offset: Int) -> String {
-            let date = Calendar.current.date(byAdding: .day, value: offset, to: now) ?? now
-            return dateFormatter.string(from: date)
-        }
-
-        return [
-            "profile": [
-                "displayName": "Demo User",
-                "email": "demo@spendwise.app",
-                "currency": "USD",
-                "hasSeenOnboarding": true,
-            ],
-            "expenses": [
-                ["date": day(-1), "amount": 18.75, "type": "expense", "category": "food", "note": "Coffee + breakfast"],
-                ["date": day(-2), "amount": 44.20, "type": "expense", "category": "transport", "note": "Ride share"],
-                ["date": day(-3), "amount": 128.00, "type": "expense", "category": "bills", "note": "Utility bill"],
-                ["date": day(-4), "amount": 2400.00, "type": "income", "category": "salary", "note": "Monthly salary"],
-            ],
-            "recurring": [
-                ["amount": 15.99, "category": "entertainment", "frequency": "monthly", "note": "Streaming"],
-                ["amount": 120.0, "category": "bills", "frequency": "monthly", "note": "Electricity"],
-            ],
-            "budget": [
-                "overall": 1800.0,
-                "currency": "USD",
-                "categories": [
-                    "food": 350.0,
-                    "transport": 220.0,
-                    "shopping": 260.0,
-                    "bills": 520.0,
-                    "other": 180.0,
-                ],
-            ],
-        ]
-    }
-
-    @objc private func handleKeyboardWillShow(_ notification: Notification) {
-        isTabBarHiddenForKeyboard = true
-        updateTabBarVisibility(animated: true, notification: notification)
-    }
-
-    @objc private func handleKeyboardWillHide(_ notification: Notification) {
-        isTabBarHiddenForKeyboard = false
-        updateTabBarVisibility(animated: true, notification: notification)
-    }
-
-    private func updateTabBarVisibility(animated: Bool, notification: Notification? = nil) {
-        let shouldHide = isTabBarHiddenForKeyboard || isTabBarHiddenForModal || isTabBarHiddenForRoute
-        guard shouldHide != isTabBarCurrentlyHidden else { return }
-        isTabBarCurrentlyHidden = shouldHide
-
-        if animated {
-            animateNativeTabBar(hidden: shouldHide, notification: notification)
-            return
-        }
-
-        guard let container = tabContainerView else { return }
-        container.alpha = shouldHide ? 0 : 1
-        container.transform = shouldHide ? CGAffineTransform(translationX: 0, y: 120) : .identity
-    }
-
-    private func animateNativeTabBar(hidden: Bool, notification: Notification?) {
-        guard let container = tabContainerView else { return }
-
-        let duration = (notification?.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
-        let curveRaw = (notification?.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 7
-        let options = UIView.AnimationOptions(rawValue: curveRaw << 16)
-
-        UIView.animate(
-            withDuration: duration,
-            delay: 0,
-            options: [options, .beginFromCurrentState],
-            animations: {
-                container.alpha = hidden ? 0 : 1
-                container.transform = hidden
-                    ? CGAffineTransform(translationX: 0, y: 120)
-                    : .identity
-            },
-            completion: nil
-        )
-    }
-}
-
-private final class SheenOverlayView: UIView {
-    private let gradient = CAGradientLayer()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setup()
-    }
-
-    private func setup() {
-        backgroundColor = .clear
-        gradient.colors = [
-            UIColor.white.withAlphaComponent(0.18).cgColor,
-            UIColor.white.withAlphaComponent(0.04).cgColor,
-            UIColor.clear.cgColor,
-        ]
-        gradient.locations = [0, 0.22, 0.58]
-        gradient.startPoint = CGPoint(x: 0.5, y: 0.0)
-        gradient.endPoint = CGPoint(x: 0.5, y: 1.0)
-        layer.addSublayer(gradient)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        gradient.frame = bounds
-    }
-}
-
-private enum NativeToastType: String {
-    case success
-    case error
-    case info
-
-    var iconName: String {
-        switch self {
-        case .success: return "checkmark.circle.fill"
-        case .error: return "xmark.octagon.fill"
-        case .info: return "info.circle.fill"
-        }
-    }
-
-    var tintColor: UIColor {
-        switch self {
-        case .success: return UIColor.systemGreen
-        case .error: return UIColor.systemRed
-        case .info: return UIColor.systemBlue
-        }
-    }
-}
-
-private struct NativeToastPayload {
-    let message: String
-    let type: NativeToastType
-    let duration: TimeInterval
-}
-
-private final class NativeToastBannerView: UIView {
-    init(payload: NativeToastPayload) {
-        super.init(frame: .zero)
-        layer.shadowColor = payload.type.tintColor.cgColor
-        layer.shadowOpacity = 0.25
-        layer.shadowRadius = 14
-        layer.shadowOffset = CGSize(width: 0, height: 6)
-
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        blur.layer.cornerRadius = 16
-        blur.layer.cornerCurve = .continuous
-        blur.clipsToBounds = true
-        blur.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        blur.layer.borderWidth = 1
-        addSubview(blur)
-
-        NSLayoutConstraint.activate([
-            blur.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blur.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blur.topAnchor.constraint(equalTo: topAnchor),
-            blur.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-
-        let iconView = UIImageView(image: UIImage(systemName: payload.type.iconName))
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.tintColor = payload.type.tintColor
-        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
-
-        let messageLabel = UILabel()
-        messageLabel.translatesAutoresizingMaskIntoConstraints = false
-        messageLabel.text = payload.message
-        messageLabel.numberOfLines = 2
-        messageLabel.textColor = .white
-        messageLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
-
-        let stack = UIStackView(arrangedSubviews: [iconView, messageLabel])
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .horizontal
-        stack.spacing = 10
-        stack.alignment = .center
-        blur.contentView.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -14),
-            stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -12),
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-}
-
-private enum NativeCSVImportError: LocalizedError {
-    case unreadableFile
-    case emptyFile
-    case missingDateColumn
-    case noTransactions
-
-    var errorDescription: String? {
-        switch self {
-        case .unreadableFile:
-            return "Could not read the selected file."
-        case .emptyFile:
-            return "The selected file is empty."
-        case .missingDateColumn:
-            return "Could not find a date column in this CSV."
-        case .noTransactions:
-            return "No valid transactions were found."
-        }
-    }
-}
-
-#if canImport(SpendWiseNativeCore)
-private enum NativePrototypeLaunchOptions {
-    static var shouldPresent: Bool {
-        let process = ProcessInfo.processInfo
-        if process.arguments.contains("--native-prototype") {
-            return true
-        }
-        if process.environment["SPENDWISE_NATIVE_PROTOTYPE"] == "1" {
-            return true
-        }
-        if let bundleLaunchMode = Bundle.main.object(forInfoDictionaryKey: "SpendWiseLaunchMode") as? String {
-            let normalizedMode = bundleLaunchMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if normalizedMode == "native" {
-                return true
-            }
-            if normalizedMode == "web" {
-                return false
-            }
-        }
-        return UserDefaults.standard.bool(forKey: "spendwise.native.prototype.enabled")
-    }
-}
+// The Capacitor web host (SpendWiseBridgeViewController + its toast/CSV/
+// tab plumbing) was removed — SpendWise is native-only. The backend the
+// web app shared lives on in `backend/`.
 
 private enum SpendWiseNativeSecuritySettings {
     static let appLockEnabledDefaultsKey = "spendwise.biometric.enabled"
+}
+
+private enum SpendWiseFirstRunMoments {
+    /// The very first logged entry gets a celebratory moment, exactly once
+    /// per device (belt to `lastLogDate == nil`'s suspenders).
+    static let firstEntryShownKey = "spendwise.firstEntryMoment.shown"
+}
+
+private enum SpendWiseUIKitAppearance {
+    static func style(for preference: AppAppearancePreference) -> UIUserInterfaceStyle {
+        switch preference {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    static var storedPreference: AppAppearancePreference {
+        let rawValue = UserDefaults.standard.string(forKey: AppAppearancePreference.storageKey)
+            ?? AppAppearancePreference.system.rawValue
+        return AppAppearancePreference.value(for: rawValue)
+    }
+
+    static func apply(_ preference: AppAppearancePreference, window preferredWindow: UIWindow? = nil, presenter: UIViewController? = nil) {
+        let style = style(for: preference)
+        let windows = uniqueWindows(preferredWindow)
+
+        for window in windows {
+            window.overrideUserInterfaceStyle = style
+            if let rootViewController = window.rootViewController {
+                apply(style, to: rootViewController)
+            }
+        }
+
+        if let presenter {
+            apply(style, to: presenter)
+        }
+    }
+
+    private static func uniqueWindows(_ preferredWindow: UIWindow?) -> [UIWindow] {
+        var windows: [UIWindow] = []
+        if let preferredWindow {
+            windows.append(preferredWindow)
+        }
+
+        let sceneWindows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+
+        for window in sceneWindows where !windows.contains(where: { $0 === window }) {
+            windows.append(window)
+        }
+
+        return windows
+    }
+
+    private static func apply(_ style: UIUserInterfaceStyle, to viewController: UIViewController) {
+        viewController.overrideUserInterfaceStyle = style
+
+        for child in viewController.children {
+            apply(style, to: child)
+        }
+
+        if let presentedViewController = viewController.presentedViewController {
+            apply(style, to: presentedViewController)
+        }
+    }
+}
+
+private struct SpendWiseUIKitAppearanceUpdater: UIViewControllerRepresentable {
+    let preference: AppAppearancePreference
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        SpendWiseUIKitAppearance.apply(preference, presenter: uiViewController)
+        DispatchQueue.main.async {
+            SpendWiseUIKitAppearance.apply(preference, presenter: uiViewController)
+        }
+    }
 }
 
 @available(iOS 17.0, *)
 private struct SpendWiseNativePrototypeHostView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedTab = 0
     @State private var activeUserId: String?
@@ -1797,13 +521,42 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var recurringCenterViewModel: RecurringCenterViewModel
     @State private var categoryViewModel: CategoryViewModel?
     @State private var showEntryComposer = false
+    /// THE SIGNATURE: cold-launch opening. The host is created once per
+    /// process, so foregrounding never replays it.
+    @State private var showSignatureLaunch = true
+    @State private var showWalletImportInbox = false
+    @State private var merchantDetailTarget: MerchantDetailTarget?
+    @State private var merchantDetailViewModel: MerchantDetailViewModel?
+    /// Splitwise-style shared expenses. Nil outside Firebase builds (the
+    /// feature shares its backend with the web app's Split page).
+    @State private var splitViewModel: SplitViewModel?
+    /// On-device merchant→category model. Static so property initializers
+    /// (e.g. the wallet view model below) can reference it; all state lives
+    /// in UserDefaults keyed per user, so a single instance is correct.
+    static let merchantLearner = MerchantCategoryLearner()
+    @State private var walletImportViewModel = WalletImportViewModel(
+        service: Self.makeWalletImportService(),
+        stateStore: UserDefaultsWalletImportStateStore(),
+        categorySuggester: merchantLearner
+    )
     @State private var composerEntryType: EntryType = .expense
     @State private var editingExpense: Expense?
-    @State private var planSegment: NativePlanView.Segment = .bills
+    /// Personal expense being sent into Split ("Split this" bridge).
+    @State private var splittingExpense: Expense?
+    /// Motion grammar: theme switch = WASH. Briefly true while the new
+    /// mode's light sweeps down the screen.
+    @State private var showThemeWash = false
+    /// Nil = the Plan hub (three status cards); a value = drilled-in section.
+    @State private var planSegment: NativePlanView.Segment? = nil
+    /// Notification/deep-link request to open a specific Split group.
+    @State private var pendingSplitGroupId: String?
     @State private var showCategoriesSheet = false
     @State private var toastManager = ToastManager()
     @State private var budgetAlertPreferences = BudgetAlertPreferencesStore()
     @State private var billReminderPreferences = BillReminderPreferencesStore()
+    @State private var endOfDayReviewPreferences = EndOfDayReviewPreferencesStore()
+    @State private var safeToSpendNudgePreferences = SafeToSpendNudgePreferencesStore()
+    @State private var weeklyDigestPreferences = WeeklyDigestPreferencesStore()
     @State private var appLockEnabled = UserDefaults.standard.bool(forKey: SpendWiseNativeSecuritySettings.appLockEnabledDefaultsKey)
     @State private var isAppLocked = false
     @State private var shouldRequireUnlockOnActive = false
@@ -1812,11 +565,17 @@ private struct SpendWiseNativePrototypeHostView: View {
     @State private var pendingEntryToast: PendingEntryToast?
     @State private var isPreparingInitialExperience = false
     @State private var startupHydrationTask: Task<Void, Never>?
+    @State private var billReminderSyncTask: Task<Void, Never>?
     @State private var lastBackgroundedAt: Date?
+    /// Debounces the "became active" refresh sweep so the cold-launch double
+    /// fire (this fires alongside `startBootstrap`) and rapid foreground flaps
+    /// don't re-run the full network sweep back-to-back.
+    @State private var lastActiveSweepAt: Date?
     @State private var showFirstLaunchOnboarding = false
     @State private var settingsCurrencyPickerToken = 0
     @State private var budgetEditPresentationToken = 0
     @State private var addBillPresentationToken = 0
+    @AppStorage(AppAppearancePreference.storageKey) private var appAppearanceRawValue = AppAppearancePreference.system.rawValue
 
     private let monthKey: String
     private let authService: any AuthActionService
@@ -1825,6 +584,14 @@ private struct SpendWiseNativePrototypeHostView: View {
     private let categoryService: (any CategoryService)?
     private let categoryMigration: CategoryMigrationService?
     private let profilePhotoService: (any ProfilePhotoService)?
+    private let groupPhotoService: (any GroupPhotoService)?
+    /// Stored so on-demand screens (merchant detail) can build their own
+    /// view models without threading through existing VMs.
+    private let expensesService: any ExpensesService
+
+    private var appAppearancePreference: AppAppearancePreference {
+        AppAppearancePreference.value(for: appAppearanceRawValue)
+    }
 
     init() {
         let useFirebase = FirebaseApp.app() != nil
@@ -1837,6 +604,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         var categoryService: (any CategoryService)?
 
         var profilePhotoService: (any ProfilePhotoService)?
+        var groupPhotoService: (any GroupPhotoService)?
 
         if useFirebase {
             let fbAuth = FirebaseAuthService()
@@ -1853,6 +621,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             categoryService = fbCategories
             categoryMigration = CategoryMigrationService()
             profilePhotoService = FirebaseProfilePhotoService()
+            groupPhotoService = FirebaseGroupPhotoService()
         } else {
             let store = NativePrototypeDataStore()
             let stubAuth = NativePrototypeAuthService(store: store)
@@ -1868,6 +637,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             categoryService = nil
             categoryMigration = nil
             profilePhotoService = nil
+            groupPhotoService = nil
         }
 
         let initialMonth = MonthKeyFormatter.monthKey(for: Date())
@@ -1906,27 +676,62 @@ private struct SpendWiseNativePrototypeHostView: View {
         if let catService = categoryService {
             _categoryViewModel = State(initialValue: CategoryViewModel(categoryService: catService))
         }
+        if useFirebase {
+            _splitViewModel = State(initialValue: SplitViewModel(service: FirebaseSplitService()))
+        }
 
         monthKey = initialMonth
         self.authService = authService
+        self.expensesService = expensesService
         self.recurringService = recurringService
         self.goalsService = goalsService
         self.categoryService = categoryService
         self.profilePhotoService = profilePhotoService
+        self.groupPhotoService = groupPhotoService
     }
 
     var body: some View {
         ZStack {
+            SpendWiseUIKitAppearanceUpdater(preference: appAppearancePreference)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+
             content
             ToastOverlay(manager: toastManager)
+            if showSignatureLaunch {
+                SignatureLaunchOverlay {
+                    showSignatureLaunch = false
+                }
+                .zIndex(60)
+            }
+            if showThemeWash {
+                SpendWiseThemeWash()
+                    .zIndex(25)
+            }
             if isAppLocked {
                 appLockOverlay
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(Color(red: 10/255, green: 132/255, blue: 255/255))
+        .onChange(of: appAppearancePreference) { _, _ in
+            // Motion grammar: theme switch = WASH — the new mode sweeps
+            // down like light changing in a room (skipped under Reduce
+            // Motion inside the component).
+            AnalyticsTracker.shared.track(.themeChanged(mode: appAppearancePreference.rawValue))
+            guard SpendWiseThemeWash.isEnabled else { return }
+            showThemeWash = true
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64((SpendWiseMotionGrammar.washDuration + 0.25) * 1_000_000_000))
+                await MainActor.run { showThemeWash = false }
+            }
+        }
+        .preferredColorScheme(appAppearancePreference.colorScheme)
+        .tint(SpendWiseColors.accentPrimary)
         .task {
             await startBootstrap()
+        }
+        .onAppear {
+            SpendWiseUIKitAppearance.apply(appAppearancePreference)
+            configureTabBarAppearance()
         }
         .onChange(of: authViewModel.signedInUserId) { _, nextUserId in
             Task {
@@ -1954,9 +759,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             }
         }
         .onChange(of: billReminderPreferences.daysAhead) { _, _ in
-            Task {
-                await syncBillReminders()
-            }
+            scheduleBillReminderSync()
         }
         .onChange(of: scenePhase) { _, nextPhase in
             if nextPhase == .background {
@@ -1964,13 +767,30 @@ private struct SpendWiseNativePrototypeHostView: View {
                 lockAppIfNeeded()
             }
         }
+        .onChange(of: appAppearanceRawValue) { _, _ in
+            SpendWiseUIKitAppearance.apply(appAppearancePreference)
+            configureTabBarAppearance()
+        }
+        .onChange(of: colorScheme) { _, _ in
+            configureTabBarAppearance()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // Coalesce: skip if we just ran the sweep (e.g. the launch double
+            // fire, or a deactivate/activate flap within a couple seconds).
+            let now = Date()
+            if let last = lastActiveSweepAt, now.timeIntervalSince(last) < 2 { return }
+            lastActiveSweepAt = now
             Task {
                 await refreshBudgetAlertAuthorization()
                 await refreshBillReminderAuthorization()
+                await refreshEndOfDayReviewAuthorization()
+                await refreshSafeToSpendNudgeAuthorization()
+                await refreshWeeklyDigestAuthorization()
                 await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
                 await handleDidBecomeActive()
                 await refreshDataIfStale()
+                await refreshWalletImport()
+                await drainSharedActionQueues()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spendWisePushNavigationRequested)) { note in
@@ -1980,6 +800,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         .onReceive(NotificationCenter.default.publisher(for: ExpenseMutationCenter.notificationName)) { _ in
             Task {
                 await syncBudgetAlerts()
+                await syncEndOfDayReviewNotification()
             }
         }
         .sheet(isPresented: $showFirstLaunchOnboarding) {
@@ -2057,6 +878,9 @@ private struct SpendWiseNativePrototypeHostView: View {
                             toastManager.show(toast.message, style: toast.style)
                         }
                         return success
+                    },
+                    onSuggestCategory: { merchant in
+                        Self.merchantLearner.suggestion(for: merchant, userId: userId)
                     }
                 )
                 .presentationDetents([.large])
@@ -2065,6 +889,250 @@ private struct SpendWiseNativePrototypeHostView: View {
                     editingExpense = nil
                 }
             }
+        }
+        .sheet(item: $splittingExpense) { expense in
+            // The personal↔Split bridge: composer arrives pre-filled from the
+            // personal expense; on save, the share is linked back so budget
+            // math counts what the expense cost YOU.
+            if let vm = splitViewModel, let userId = activeUserId {
+                SplitBridgeComposerSheet(
+                    viewModel: vm,
+                    userId: userId,
+                    currencyCode: activeProfile?.currency ?? "USD",
+                    prefill: SplitPrefill(
+                        description: expense.cleanedMerchantName,
+                        amount: expense.amount,
+                        currency: expense.currency
+                    ),
+                    onAdded: {
+                        toastManager.show("Split with friends — your budget now counts your share", style: .success)
+                    },
+                    onSplitCreated: { share, splitExpenseId in
+                        Task {
+                            await expensesViewModel.linkExpenseToSplit(
+                                userId: userId,
+                                expenseId: expense.id,
+                                share: share,
+                                splitExpenseId: splitExpenseId
+                            )
+                            await refreshLoadedData()
+                        }
+                    }
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(item: $merchantDetailTarget) { target in
+            if let vm = merchantDetailViewModel, let userId = activeUserId {
+                MerchantDetailView(
+                    merchant: target.name,
+                    userId: userId,
+                    currencyCode: activeProfile?.currency ?? "USD",
+                    viewModel: vm
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: $showWalletImportInbox) {
+            if let userId = activeUserId {
+                WalletImportInboxView(
+                    viewModel: walletImportViewModel,
+                    userId: userId,
+                    categories: categoryViewModel?.categories,
+                    onApprove: { draft in
+                        let success = await submitNewEntry(
+                            userId: userId,
+                            draft: draft,
+                            entryType: draft.type
+                        )
+                        if success {
+                            toastManager.show(
+                                draft.type == .income ? "Income added from Wallet" : "Expense added from Wallet",
+                                style: .success
+                            )
+                        }
+                        return success
+                    }
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+    }
+
+    // MARK: - Apple Wallet Import (FinanceKit)
+
+    /// Whether this build can offer Wallet import.
+    ///
+    /// CRITICAL: FinanceKit does NOT throw when the managed entitlement is
+    /// missing — `authorizationStatus()` calls `fatalError("Process is not
+    /// entitled")` and kills the app. `try?` cannot catch that. So the
+    /// feature is opt-in via Info.plist: set `SpendWiseWalletImportEnabled`
+    /// to YES only in builds where Apple has granted the FinanceKit
+    /// entitlement (see FINANCEKIT_SETUP.md). Until then, no FinanceKit API
+    /// is ever touched.
+    private static var walletImportFeatureCanBeOffered: Bool {
+        #if canImport(FinanceKit)
+        guard Bundle.main.object(forInfoDictionaryKey: "SpendWiseWalletImportEnabled") as? Bool == true else {
+            return false
+        }
+        if #available(iOS 17.4, *) { return true }
+        #endif
+        return false
+    }
+
+    private static func makeWalletImportService() -> WalletImportService? {
+        #if canImport(FinanceKit)
+        guard walletImportFeatureCanBeOffered else { return nil }
+        if #available(iOS 17.4, *) {
+            return FinanceKitWalletImportService()
+        }
+        #endif
+        return nil
+    }
+
+    private func refreshWalletImport() async {
+        guard let userId = activeUserId else { return }
+        await walletImportViewModel.refresh(userId: userId)
+    }
+
+    // MARK: - Merchant Detail
+
+    /// Fresh view model per presentation so a previous merchant's data never
+    /// flashes before the new load completes.
+    private func presentMerchantDetail(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        merchantDetailViewModel = MerchantDetailViewModel(expensesService: expensesService)
+        merchantDetailTarget = MerchantDetailTarget(name: trimmed)
+    }
+
+    private func trainMerchantMemory(from expenses: [Expense], userId: String) {
+        for expense in expenses where expense.type == .expense {
+            let merchantName = MerchantIdentityResolver.identity(for: expense).displayName
+            Self.merchantLearner.recordExample(
+                merchant: merchantName,
+                categoryKey: expense.category,
+                userId: userId
+            )
+        }
+    }
+
+    private func recordMerchantCategoryFeedback(
+        merchant: String,
+        predictedCategory: String?,
+        correctedCategory: String,
+        userId: String,
+        type: EntryType = .expense
+    ) {
+        let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let corrected = correctedCategory.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmedMerchant.isEmpty, !corrected.isEmpty else { return }
+
+        let resolvedMerchant = MerchantIdentityResolver
+            .identity(forMerchant: trimmedMerchant, category: corrected, type: type)?
+            .displayName ?? trimmedMerchant
+        let predicted = predictedCategory?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        // Funnel: did the on-device suggestion land? (No merchant names —
+        // privacy contract in AnalyticsEvent.)
+        if let predicted, !predicted.isEmpty {
+            AnalyticsTracker.shared.track(
+                predicted == corrected ? .smartCategoryAccepted : .smartCategoryCorrected
+            )
+        }
+
+        if let predicted, !predicted.isEmpty, predicted != corrected {
+            Self.merchantLearner.recordCorrection(
+                merchant: resolvedMerchant,
+                predictedCategory: predicted,
+                correctedCategory: corrected,
+                userId: userId
+            )
+        } else {
+            Self.merchantLearner.recordExample(
+                merchant: resolvedMerchant,
+                categoryKey: corrected,
+                userId: userId
+            )
+        }
+    }
+
+    // MARK: - Shared Action Queues (Siri quick-log + widget bill actions)
+
+    /// Drains entries queued by App Intents (Siri/Shortcuts) and widget
+    /// buttons, pushing each through the standard submission paths. Failed
+    /// items are re-enqueued so nothing is lost to a transient error.
+    private func drainSharedActionQueues() async {
+        guard let userId = activeUserId else { return }
+
+        // Quick entries from Siri / Shortcuts
+        let quickQueue = SharedActionQueues.quickEntries()
+        let entries = quickQueue.drain()
+        var addedCount = 0
+        for payload in entries {
+            var draft = payload.draft()
+            if draft.currency.isEmpty {
+                draft.currency = activeProfile?.currency ?? "USD"
+            }
+            // Siri entries often arrive uncategorized — let the on-device
+            // learner fill the gap from this user's history.
+            if draft.category == "other", !draft.merchant.isEmpty,
+               let learned = Self.merchantLearner.suggestion(for: draft.merchant, userId: userId) {
+                draft.category = learned.categoryKey
+            }
+            let success = await submitNewEntry(userId: userId, draft: draft, entryType: draft.type)
+            if success {
+                addedCount += 1
+            } else {
+                quickQueue.enqueue(payload)
+            }
+        }
+        if addedCount > 0 {
+            toastManager.show(
+                addedCount == 1 ? "Added 1 entry from Siri" : "Added \(addedCount) entries from Siri",
+                style: .success
+            )
+        }
+
+        // Bill actions from the widget
+        let billQueue = SharedActionQueues.billActions()
+        let actions = billQueue.drain()
+        var paidCount = 0
+        for action in actions {
+            let bill = UpcomingBill(
+                recurringRuleId: action.ruleId,
+                dueDate: action.dueDate,
+                amount: action.amount,
+                currency: action.currency,
+                category: action.category,
+                note: action.name
+            )
+            do {
+                try await recurringService.markOccurrencePaid(userId: userId, bill: bill, customAmount: nil)
+                paidCount += 1
+            } catch {
+                if isLikelyOfflineError(error) {
+                    billQueue.enqueue(action)
+                } else {
+                    CrashReporter.shared.record(error, context: "widget.mark_bill_paid")
+                    toastManager.show("Couldn't mark \(action.name) as paid", style: .error)
+                }
+            }
+        }
+        if paidCount > 0 {
+            toastManager.show(
+                paidCount == 1 ? "Marked 1 bill paid from the widget" : "Marked \(paidCount) bills paid from the widget",
+                style: .success
+            )
+        }
+
+        if addedCount > 0 || paidCount > 0 {
+            await refreshLoadedData()
         }
     }
 
@@ -2075,18 +1143,20 @@ private struct SpendWiseNativePrototypeHostView: View {
             loadingView("Opening SpendWise…")
 
         case .dataLoading:
-            loadingView("Syncing account…")
+            loadingView("Getting your account ready…")
 
         case .authRequired:
-            NativeAuthView(viewModel: authViewModel)
+            // Paid developer team: Sign in with Apple is live. Requires the
+            // capability on the App ID (Xcode → Signing & Capabilities) and
+            // the Apple provider enabled in Firebase Console → Authentication.
+            NativeAuthView(viewModel: authViewModel, showsAppleSignIn: true)
 
         case .ready:
             if isPreparingInitialExperience {
                 loadingView("Opening Home…")
             } else {
                 VStack(spacing: 0) {
-                OfflineBanner()
-                    .animation(.easeInOut(duration: 0.3), value: NetworkMonitor.shared.isConnected)
+                SyncStatusStrip()
                 TabView(selection: $selectedTab) {
                     NativeDashboardView(
                         viewModel: dashboardViewModel,
@@ -2109,14 +1179,72 @@ private struct SpendWiseNativePrototypeHostView: View {
                         onBillsTap: {
                             planSegment = .bills
                             withAnimation { selectedTab = 2 }
+                        },
+                        onBudgetTap: {
+                            planSegment = .budget
+                            withAnimation { selectedTab = 2 }
+                        },
+                        walletImportCount: walletImportViewModel.pendingCount,
+                        onWalletImportTap: {
+                            showWalletImportInbox = true
+                        },
+                        onMerchantTap: { merchant in
+                            presentMerchantDetail(merchant)
+                        },
+                        // Cross-domain intelligence: aged Split debts join
+                        // the "SpendWise noticed" rotation.
+                        extraNotices: splitViewModel.map { vm in
+                            SpendWiseNoticedCalculator.splitNotices(
+                                balances: vm.friendBalances,
+                                expenses: vm.expenses,
+                                settlements: vm.settlements,
+                                currentUid: activeUserId ?? "",
+                                currencyCode: activeProfile?.currency ?? "USD"
+                            )
+                        } ?? [],
+                        onOpenSplit: {
+                            withAnimation { selectedTab = 4 }
                         }
                     )
                     .onAppear {
                         dashboardViewModel.onBillActionCompleted = {
                             await syncBillReminders()
                         }
+                        // CONNECTED ENGINES: projections include the rest of
+                        // this month's bills instead of pretending they're ₹0.
+                        budgetViewModel.upcomingBillsAmountProvider = { [recurringCenterViewModel] in
+                            let calendar = Calendar.current
+                            let now = Date()
+                            guard let monthEnd = calendar.date(
+                                byAdding: .month, value: 1,
+                                to: calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
+                            ) else { return 0 }
+                            return recurringCenterViewModel.upcomingBills
+                                .filter { $0.dueDate >= calendar.startOfDay(for: now) && $0.dueDate < monthEnd }
+                                .reduce(Decimal.zero) { $0 + $1.amount }
+                        }
                         recurringCenterViewModel.onBillActionCompleted = {
                             await syncBillReminders()
+                            // Keep the entry composer's rule list honest: it
+                            // reads expensesViewModel.recurringRules, which
+                            // otherwise goes stale after Bills-tab edits.
+                            if let uid = activeUserId {
+                                await expensesViewModel.applyRecurringRules(
+                                    userId: uid,
+                                    rules: recurringCenterViewModel.recurringRules
+                                )
+                            }
+                        }
+                        // Bridge lifecycle: when a split record is edited or
+                        // deleted, reconcile any linked personal expense so
+                        // budgets never count a stale share.
+                        splitViewModel?.onSplitRecordChanged = { splitExpenseId, uid, newShare in
+                            await SplitLinkReconciler.reconcile(
+                                splitExpenseId: splitExpenseId,
+                                userId: uid,
+                                newShare: newShare
+                            )
+                            await refreshLoadedData()
                         }
                     }
                     .tabItem {
@@ -2137,6 +1265,38 @@ private struct SpendWiseNativePrototypeHostView: View {
                             editingExpense = expense
                             showEntryComposer = true
                         },
+                        // "What IS this expense?" — Budget's voice in the
+                        // detail sheet, plus doors to Split and Bills.
+                        budgetThread: { expense in
+                            guard expense.type == .expense else { return nil }
+                            let key = CategoryResolver.key(for: expense)
+                            guard let limit = budgetViewModel.budget?.categories.first(where: {
+                                $0.key.caseInsensitiveCompare(key) == .orderedSame
+                            })?.value, limit > 0 else { return nil }
+                            let spent = dashboardViewModel.categoryBreakdown
+                                .first(where: { $0.category.caseInsensitiveCompare(key) == .orderedSame })?
+                                .amount ?? 0
+                            let fraction = NSDecimalNumber(decimal: spent).doubleValue
+                                / NSDecimalNumber(decimal: limit).doubleValue
+                            let label = CategoryIcon.info(for: key).label
+                            return .init(
+                                text: "\(label) at \(Int(min(fraction, 9.99) * 100))% of budget",
+                                fraction: fraction
+                            )
+                        },
+                        onOpenSplit: {
+                            withAnimation { selectedTab = 4 }
+                        },
+                        onOpenBills: {
+                            planSegment = .bills
+                            withAnimation { selectedTab = 2 }
+                        },
+                        onViewMerchant: { merchant in
+                            presentMerchantDetail(merchant)
+                        },
+                        onSplitExpense: splitViewModel != nil ? { expense in
+                            splittingExpense = expense
+                        } : nil,
                         toastManager: toastManager
                     )
                     .tabItem {
@@ -2144,13 +1304,38 @@ private struct SpendWiseNativePrototypeHostView: View {
                     }
                     .tag(1)
 
-                    NativePlanView(selectedSegment: $planSegment) {
+                    if let splitViewModel {
+                        NativeSplitView(
+                            viewModel: splitViewModel,
+                            userId: activeUserId ?? "",
+                            currencyCode: activeProfile?.currency ?? "USD",
+                            toastManager: toastManager,
+                            openGroupIdRequest: $pendingSplitGroupId,
+                            onUploadGroupPhoto: groupPhotoService != nil ? { [groupPhotoService] groupId, jpegData in
+                                guard let service = groupPhotoService else {
+                                    throw URLError(.unknown)
+                                }
+                                return try await service.uploadGroupPhoto(groupId: groupId, imageData: jpegData)
+                            } : nil
+                        )
+                        .tabItem {
+                            Label("Split", systemImage: "person.2.fill")
+                        }
+                        .tag(4)
+                    }
+
+                    NativePlanView(
+                        selectedSegment: $planSegment,
+                        status: dashboardViewModel,
+                        currencyCode: activeProfile?.currency ?? "USD"
+                    ) {
                         NativeBudgetView(
                             viewModel: budgetViewModel,
                             userId: activeUserId ?? "",
                             currencyCode: activeProfile?.currency ?? "USD",
                             toastManager: toastManager,
                             editPresentationToken: budgetEditPresentationToken,
+                            goals: goalsViewModel,
                             onBudgetChanged: {
                                 Task { await refreshLoadedData() }
                             }
@@ -2178,6 +1363,9 @@ private struct SpendWiseNativePrototypeHostView: View {
                     NativeSettingsView(
                         budgetAlerts: budgetAlertPreferences,
                         billReminders: billReminderPreferences,
+                        endOfDayReviews: endOfDayReviewPreferences,
+                        safeToSpendNudges: safeToSpendNudgePreferences,
+                        weeklyDigests: weeklyDigestPreferences,
                         profile: activeProfile,
                         localAvatarData: activeProfilePhotoData,
                         privacyPolicyURL: SpendWisePublicLinks.privacyPolicyURL,
@@ -2210,17 +1398,19 @@ private struct SpendWiseNativePrototypeHostView: View {
                                 newPassword: newPassword
                             )
                         },
-                        onDeleteAccount: { [authService] currentPassword in
+                        onDeleteAccount: { [authService] credential in
                             guard let userId = activeUserId else { return }
                             try await authService.deleteAccount(
                                 userId: userId,
-                                currentPassword: currentPassword
+                                credential: credential
                             )
                             try? await authService.signOut()
                             AnalyticsTracker.shared.track(.accountDeleted)
                             CrashReporter.shared.setUser(id: nil, email: nil, currency: nil)
                             await handleAuthChange(nil)
                         },
+                        deleteAccountMethod: (authService as? FirebaseAuthService)?
+                            .currentAccountIsAppleOnly == true ? .apple : .password,
                         onReportProblem: {
                             if let supportURL = SpendWisePublicLinks.supportURL {
                                 UIApplication.shared.open(supportURL)
@@ -2234,7 +1424,21 @@ private struct SpendWiseNativePrototypeHostView: View {
                         },
                         onSignOut: {
                             AnalyticsTracker.shared.track(.signedOut)
-                            Task { _ = await authViewModel.signOut() }
+                            // Unbind push FIRST (concurrently) — once Firebase
+                            // signs out, the device-registration delete is no
+                            // longer authorized and would silently fail,
+                            // leaving this device receiving the old account's
+                            // notifications.
+                            Task { await PushNotificationManager.shared.bindUser(nil) }
+                            Task {
+                                _ = await authViewModel.signOut()
+                                // Drive the reset directly. The
+                                // signedInUserId onChange can't be relied on:
+                                // for sessions restored at launch it was
+                                // never set, so nil -> nil fires no change
+                                // and the UI would stay on the dashboard.
+                                await handleAuthChange(nil)
+                            }
                         },
                         onRefresh: {
                             Task { await refreshLoadedData() }
@@ -2264,7 +1468,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                                 throw NSError(
                                     domain: "SpendWiseNativePrototypeHostView",
                                     code: 400,
-                                    userInfo: [NSLocalizedDescriptionKey: "Profile photo uploads are unavailable right now."]
+                                    userInfo: [NSLocalizedDescriptionKey: "Profile photo uploads are not ready in this build."]
                                 )
                             }
 
@@ -2281,7 +1485,25 @@ private struct SpendWiseNativePrototypeHostView: View {
                         },
                         onManageCategories: categoryViewModel != nil ? {
                             showCategoriesSheet = true
-                        } : nil
+                        } : nil,
+                        onShowWalletImport: Self.walletImportFeatureCanBeOffered ? {
+                            showWalletImportInbox = true
+                        } : nil,
+                        onEndOfDayReviewChange: { _ in
+                            Task { await handleEndOfDayReviewPreferenceChange() }
+                        },
+                        onSafeToSpendNudgeChange: { _ in
+                            Task { await handleSafeToSpendNudgePreferenceChange() }
+                        },
+                        onWeeklyDigestChange: { _ in
+                            Task { await handleWeeklyDigestPreferenceChange() }
+                        },
+                        pushHealthProvider: {
+                            await PushNotificationManager.shared.healthSnapshot()
+                        },
+                        onSendTestPush: {
+                            await PushNotificationManager.shared.sendTestPush()
+                        }
                     )
                     .sheet(isPresented: $showCategoriesSheet, onDismiss: {
                         // Propagate category edits to Dashboard and Budget caches
@@ -2312,20 +1534,11 @@ private struct SpendWiseNativePrototypeHostView: View {
                     }
                     .tag(3)
                 }
-                .tint(.white)
+                .tint(SpendWiseColors.accentPrimary)
                 .toolbarBackground(SpendWiseColors.background, for: .tabBar)
                 .toolbarBackground(.visible, for: .tabBar)
-                .toolbarColorScheme(.dark, for: .tabBar)
                 .onAppear {
-                    let appearance = UITabBarAppearance()
-                    appearance.configureWithOpaqueBackground()
-                    appearance.backgroundColor = UIColor(SpendWiseColors.background)
-                    appearance.stackedLayoutAppearance.normal.iconColor = UIColor.white.withAlphaComponent(0.45)
-                    appearance.stackedLayoutAppearance.normal.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]
-                    appearance.stackedLayoutAppearance.selected.iconColor = UIColor.white
-                    appearance.stackedLayoutAppearance.selected.titleTextAttributes = [.foregroundColor: UIColor.white]
-                    UITabBar.appearance().standardAppearance = appearance
-                    UITabBar.appearance().scrollEdgeAppearance = appearance
+                    configureTabBarAppearance()
                 }
                 // Tab swipe gesture removed — standard iOS tab app behavior
                 } // end VStack
@@ -2362,6 +1575,28 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
 
         return (false, "App Lock")
+    }
+
+    private func configureTabBarAppearance() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(SpendWiseColors.background)
+
+        let normalColor = UIColor(SpendWiseColors.textTertiary)
+        let selectedColor = UIColor(SpendWiseColors.accentPrimary)
+        for itemAppearance in [
+            appearance.stackedLayoutAppearance,
+            appearance.inlineLayoutAppearance,
+            appearance.compactInlineLayoutAppearance
+        ] {
+            itemAppearance.normal.iconColor = normalColor
+            itemAppearance.normal.titleTextAttributes = [.foregroundColor: normalColor]
+            itemAppearance.selected.iconColor = selectedColor
+            itemAppearance.selected.titleTextAttributes = [.foregroundColor: selectedColor]
+        }
+
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
     private var firstLaunchOnboardingState: FirstLaunchOnboardingState {
@@ -2444,21 +1679,21 @@ private struct SpendWiseNativePrototypeHostView: View {
 
             VStack(spacing: 18) {
                 Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 42, weight: .semibold))
+                    .font(SpendWiseFont.scaled(size: 42, weight: .semibold))
                     .foregroundStyle(Color(red: 10/255, green: 132/255, blue: 255/255))
 
                 Text("SpendWise Locked")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(SpendWiseFont.scaled(size: 24, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
 
                 Text("Unlock with \(appLockAvailability.label) to continue.")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
 
                 if let appLockErrorMessage {
                     Text(appLockErrorMessage)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(SpendWiseFont.scaled(size: 13, weight: .medium))
                         .foregroundStyle(Color(red: 255/255, green: 159/255, blue: 10/255))
                         .multilineTextAlignment(.center)
                 }
@@ -2473,14 +1708,14 @@ private struct SpendWiseNativePrototypeHostView: View {
                                 .controlSize(.small)
                         }
                         Text(isAuthenticatingAppLock ? "Unlocking…" : "Unlock")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .frame(minWidth: 140)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
                     .background(Color(red: 10/255, green: 132/255, blue: 255/255))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(isAuthenticatingAppLock)
@@ -2488,10 +1723,10 @@ private struct SpendWiseNativePrototypeHostView: View {
             .padding(28)
             .frame(maxWidth: 340)
             .background(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: SpendWiseRadius.xl, style: .continuous)
                     .fill(.ultraThinMaterial)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.xl, style: .continuous))
             .padding(.horizontal, 24)
         }
         .transition(.opacity)
@@ -2573,7 +1808,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             throw error ?? NSError(
                 domain: "SpendWiseNativePrototypeHostView",
                 code: 400,
-                userInfo: [NSLocalizedDescriptionKey: "Authentication is unavailable on this device."]
+                userInfo: [NSLocalizedDescriptionKey: "This device cannot verify you right now."]
             )
         }
 
@@ -2585,7 +1820,7 @@ private struct SpendWiseNativePrototypeHostView: View {
                     continuation.resume(throwing: evaluationError ?? NSError(
                         domain: "SpendWiseNativePrototypeHostView",
                         code: 401,
-                        userInfo: [NSLocalizedDescriptionKey: "Authentication failed."]
+                        userInfo: [NSLocalizedDescriptionKey: "That unlock did not work. Try again."]
                     ))
                 }
             }
@@ -2593,43 +1828,91 @@ private struct SpendWiseNativePrototypeHostView: View {
     }
 
     private func loadingView(_ message: String) -> some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .tint(.white)
-                .controlSize(.large)
-            Text(message)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.6))
+        SpendWiseLaunchView(message: message)
+    }
+
+    /// Branded launch / loading screen. A gently breathing logo over a dark
+    /// backdrop with a soft accent glow — so the wait reads as intentional and
+    /// premium (and any quick load doesn't flash an empty spinner). Purely
+    /// visual: it shows exactly while bootstrap runs, with no artificial delay.
+    private struct SpendWiseLaunchView: View {
+        let message: String
+        @State private var appeared = false
+        @State private var pulse = false
+
+        private let accent = Color(red: 10/255, green: 132/255, blue: 255/255)
+
+        var body: some View {
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                RadialGradient(
+                    colors: [accent.opacity(0.22), .clear],
+                    center: .center,
+                    startRadius: 4,
+                    endRadius: 340
+                )
+                .ignoresSafeArea()
+                .opacity(pulse ? 0.95 : 0.5)
+
+                VStack {
+                    Spacer()
+
+                    Image("LaunchLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 112, height: 112)
+                        .scaleEffect(appeared ? (pulse ? 1.04 : 0.97) : 0.82)
+                        .opacity(appeared ? 1 : 0)
+                        .shadow(color: accent.opacity(0.35), radius: 26, y: 10)
+
+                    Spacer()
+
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(.white.opacity(0.7))
+                            .controlSize(.small)
+                        Text(message)
+                            .font(SpendWiseFont.scaled(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .multilineTextAlignment(.center)
+                            .contentTransition(.opacity)
+                    }
+                    .padding(.bottom, 52)
+                }
+            }
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.5)) { appeared = true }
+                withAnimation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true)) { pulse = true }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
     }
 
     private func errorView(_ message: String) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 40))
+                .font(SpendWiseFont.scaled(size: 40))
                 .foregroundStyle(Color(red: 255/255, green: 159/255, blue: 10/255))
 
-            Text("Something went wrong")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
+            Text(Strings.Auth.somethingWentWrong)
+                .font(SpendWiseFont.scaled(size: 22, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
 
             Text(message)
-                .font(.system(size: 15, weight: .medium))
+                .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                 .foregroundStyle(.white.opacity(0.6))
                 .multilineTextAlignment(.center)
 
             Button {
                 Task { await startBootstrap() }
             } label: {
-                Text("Try Again")
-                    .font(.system(size: 16, weight: .semibold))
+                Text(Strings.Common.tryAgain)
+                    .font(SpendWiseFont.scaled(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(Color(red: 10/255, green: 132/255, blue: 255/255))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
             }
             .buttonStyle(.plain)
             .padding(.top, 8)
@@ -2655,7 +1938,9 @@ private struct SpendWiseNativePrototypeHostView: View {
 
     private func handleAuthChange(_ userId: String?) async {
         guard userId != nil else {
-            await PushNotificationManager.shared.bindUser(nil)
+            // Fire-and-forget: device-registration cleanup is network work
+            // and must never delay flipping the UI back to the auth screen.
+            Task { await PushNotificationManager.shared.bindUser(nil) }
             activeUserId = nil
             activeProfile = nil
             activeProfilePhotoData = nil
@@ -2670,6 +1955,14 @@ private struct SpendWiseNativePrototypeHostView: View {
             #if canImport(SpendWiseNativeCore)
             await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
             await BillReminderNotificationScheduler.shared.clearPendingReminders()
+            await EndOfDayReviewNotificationScheduler.shared.clearPendingReviewNotifications()
+            // Never leave the previous user's finances on the Home Screen
+            // widget, and drop any queued widget actions so they can't land
+            // in the next account.
+            WidgetDataWriter.clear()
+            // Detach the cashflow memory so the next account starts from
+            // its OWN profile, not the previous user's paydays.
+            await CashflowMemoryStore.shared.configure(userId: nil)
             #endif
             return
         }
@@ -2691,43 +1984,108 @@ private struct SpendWiseNativePrototypeHostView: View {
         activeProfile = snapshot.profile
         activeProfilePhotoData = nil
         configureTelemetryUser()
+        // Cashflow memory belongs to the ACCOUNT: attach the signed-in
+        // user's profile (local cache instantly, cloud reconcile behind it).
+        Task {
+            await CashflowMemoryStore.shared.configure(
+                userId: snapshot.userId,
+                syncService: FirebaseCashflowService()
+            )
+        }
     }
 
     private func scheduleStartupHydration() {
         startupHydrationTask?.cancel()
         startupHydrationTask = Task {
             await refreshLoadedData()
+            // Cold-launch ordering fix: `didBecomeActive` fires BEFORE auth
+            // completes, so its queue drain bails on a nil user and never
+            // retries. Drain again now that the session is ready — this is
+            // what actually lands Siri/Shortcuts entries (and widget bill
+            // actions) on a fresh launch.
+            //
+            // These three are independent — run them concurrently.
+            async let drain: Void = drainSharedActionQueues()
+            async let wallet: Void = refreshWalletImport()
+            // Load Split early so the tab badge can show waiting friend
+            // requests without the user ever opening the tab.
+            async let split: Void = { [splitViewModel, activeUserId] in
+                if let splitViewModel, let userId = activeUserId {
+                    await splitViewModel.load(userId: userId)
+                }
+            }()
+            await drain
+            await wallet
+            await split
         }
     }
 
     private func refreshLoadedData() async {
         guard let snapshot = bootstrapper.snapshot else { return }
-        var didHavePartialFailure = false
         primeSession(from: snapshot)
 
-        await refreshBudgetAlertAuthorization()
-        await refreshBillReminderAuthorization()
-        await PushNotificationManager.shared.bindUser(snapshot.userId)
-        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
+        let userId = snapshot.userId
+        let month = snapshot.month
+        let currency = activeProfile?.currency ?? snapshot.profile.currency
 
-        do {
-            activeProfile = try await authService.loadProfile(userId: snapshot.userId)
+        // ---- PHASE 1: CONTENT FIRST, IN PARALLEL ----
+        //
+        // Everything the user can SEE starts loading immediately and
+        // concurrently — one network round-trip of wall time instead of
+        // six in a row. The old ordering ran push registration, permission
+        // prompts, profile fetch, and category maintenance BEFORE the first
+        // content byte, which is why launch sat on empty states until a
+        // manual refresh. Chores now run in Phase 2, after first paint.
+        var didHavePartialFailure = false
+
+        async let refreshedProfile: UserProfile? = { [authService] in
+            try? await authService.loadProfile(userId: userId)
+        }()
+        async let categoriesLoad: Void = { [categoryViewModel] in
+            await categoryViewModel?.load(userId: userId)
+        }()
+        async let dashboardFailed: Bool = { [dashboardViewModel] in
+            do {
+                try await dashboardViewModel.load(
+                    userId: userId,
+                    month: month,
+                    currencyCode: currency
+                )
+                return false
+            } catch {
+                CrashReporter.shared.record(error, context: "startup.load_dashboard")
+                return true
+            }
+        }()
+        async let expensesLoad: Void = { [expensesViewModel] in
+            _ = await expensesViewModel.load(userId: userId, month: month)
+        }()
+        async let recurringLoad: Void = { [recurringCenterViewModel] in
+            await recurringCenterViewModel.load(userId: userId)
+        }()
+        async let budgetLoad: Void = { [budgetViewModel] in
+            await budgetViewModel.load(userId: userId)
+        }()
+        async let goalsLoad: Void = { [goalsViewModel] in
+            await goalsViewModel.load(userId: userId)
+        }()
+
+        if await dashboardFailed { didHavePartialFailure = true }
+        await categoriesLoad
+        await expensesLoad
+        await recurringLoad
+        await budgetLoad
+        await goalsLoad
+
+        if let fresh = await refreshedProfile {
+            activeProfile = fresh
             configureTelemetryUser()
-        } catch {
-            CrashReporter.shared.record(error, context: "startup.load_profile")
-            activeProfile = snapshot.profile
+        } else {
             didHavePartialFailure = true
         }
-
         activeProfilePhotoData = nil
-        if await prepareStartupMaintenance(userId: snapshot.userId) {
-            didHavePartialFailure = true
-        }
 
-        await categoryViewModel?.load(userId: snapshot.userId)
-        if categoryViewModel?.errorMessage != nil {
-            didHavePartialFailure = true
-        }
+        // Wire category metadata into the screens that annotate with it.
         if let cats = categoryViewModel?.activeExpenseCategories {
             budgetViewModel.setCategories(cats)
         }
@@ -2736,41 +2094,55 @@ private struct SpendWiseNativePrototypeHostView: View {
             CategoryIcon.userCategories = allCats
         }
 
-        do {
-            try await dashboardViewModel.load(
-                userId: snapshot.userId,
-                month: snapshot.month,
-                currencyCode: activeProfile?.currency ?? "USD"
-            )
-        } catch {
-            CrashReporter.shared.record(error, context: "startup.load_dashboard")
+        trainMerchantMemory(from: expensesViewModel.expenses, userId: userId)
+
+        if categoryViewModel?.errorMessage != nil
+            || expensesViewModel.errorMessage != nil
+            || recurringCenterViewModel.errorMessage != nil
+            || budgetViewModel.errorMessage != nil
+            || goalsViewModel.errorMessage != nil {
             didHavePartialFailure = true
         }
-        await expensesViewModel.load(
-            userId: snapshot.userId,
-            month: snapshot.month
-        )
-        if expensesViewModel.errorMessage != nil {
-            didHavePartialFailure = true
+        if didHavePartialFailure {
+            toastManager.show(Strings.Dashboard.partialRefreshFailed, style: .info)
         }
-        await recurringCenterViewModel.load(userId: snapshot.userId)
-        if recurringCenterViewModel.errorMessage != nil {
-            didHavePartialFailure = true
-        }
-        await budgetViewModel.load(userId: snapshot.userId)
-        if budgetViewModel.errorMessage != nil {
-            didHavePartialFailure = true
-        }
-        await goalsViewModel.load(userId: snapshot.userId)
-        if goalsViewModel.errorMessage != nil {
-            didHavePartialFailure = true
+
+        // ---- PHASE 2: CHORES (after first paint) ----
+        //
+        // Nothing here changes what's on screen right now; none of it may
+        // delay content. Permission prompts included — they read better over
+        // a populated dashboard anyway.
+        await refreshBudgetAlertAuthorization()
+        await refreshBillReminderAuthorization()
+        await refreshEndOfDayReviewAuthorization()
+        await PushNotificationManager.shared.bindUser(userId)
+        // Prompt for push permission once after sign-in. Without this, a user who
+        // never enabled a local-notification feature (budget/bill/end-of-day) stays
+        // at .notDetermined forever, never registers for APNs, and their device doc
+        // is saved with pushEnabled=false — so Split push (and everything else) is
+        // silently never delivered. iOS only shows the prompt while status is
+        // .notDetermined, so this is effectively a one-time ask.
+        await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: true)
+
+        // First-run seeding / migrations. If they ran, categories may have
+        // changed — reload once so a brand-new account sees its defaults.
+        _ = await prepareStartupMaintenance(userId: userId)
+        if categoryViewModel?.categories.isEmpty ?? false {
+            await categoryViewModel?.load(userId: userId)
+            if let cats = categoryViewModel?.activeExpenseCategories {
+                budgetViewModel.setCategories(cats)
+            }
+            if let allCats = categoryViewModel?.categories {
+                dashboardViewModel.userCategories = allCats
+                CategoryIcon.userCategories = allCats
+            }
         }
 
         await syncBudgetAlerts()
         await syncBillReminders()
-        if didHavePartialFailure {
-            toastManager.show("Some data couldn't refresh. Pull to retry from the affected screen.", style: .info)
-        }
+        await syncEndOfDayReviewNotification()
+        await syncSafeToSpendNudge()
+        await syncWeeklyDigest()
         if firstLaunchOnboardingState.isComplete,
            !showFirstLaunchOnboarding,
            let key = firstLaunchOnboardingDefaultsKey,
@@ -2824,15 +2196,30 @@ private struct SpendWiseNativePrototypeHostView: View {
             )
             do {
                 try await recurringService.createRecurringRule(userId: userId, rule: rule)
+                // The expense being saved IS this rule's first occurrence.
+                // Mark it covered before bills recalculate, so the Bills tab
+                // never shows it as due and auto-post never doubles it.
+                try? await recurringService.recordOccurrenceCovered(
+                    userId: userId,
+                    recurringRuleId: ruleId,
+                    dueDate: draft.date
+                )
                 await recurringCenterViewModel.applyCreatedRule(rule)
+                await expensesViewModel.applyRecurringRules(
+                    userId: userId,
+                    rules: recurringCenterViewModel.recurringRules
+                )
                 createdRecurringRuleId = ruleId
                 createdRecurringRule = rule
                 draftToSave.recurringId = ruleId
+                draftToSave.recurringOccurrenceKey =
+                    "\(ruleId):\(DayKeyFormatter.dayKey(for: draft.date))"
             } catch {
                 if isLikelyOfflineError(error) {
                     draftToSave.isRecurring = false
                     draftToSave.recurringFrequency = nil
                     draftToSave.recurringId = nil
+                    draftToSave.recurringOccurrenceKey = nil
                     pendingEntryToast = PendingEntryToast(
                         message: "Expense saved offline. Add the recurring bill when you're back online.",
                         style: .info
@@ -2844,12 +2231,32 @@ private struct SpendWiseNativePrototypeHostView: View {
             }
         }
 
+        let merchantForFeedback = draftToSave.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let predictedCategory = merchantForFeedback.isEmpty
+            ? nil
+            : Self.merchantLearner.suggestion(for: merchantForFeedback, userId: userId)?.categoryKey
+
         let success = await expensesViewModel.addExpense(userId: userId, draft: draftToSave)
         guard success else {
             if let createdRecurringRuleId {
                 _ = await recurringCenterViewModel.deleteRule(userId: userId, ruleId: createdRecurringRuleId)
             }
             return false
+        }
+
+        // FIRST-RUN WARMTH: the very first entry EVER is a moment, not a row.
+        // The DROP animation lands it, the streak flame lights at 1 (via
+        // advanceStreak below), and this toast frames what just started.
+        // `lastLogDate == nil` is true only before the first-ever log (web
+        // included); the defaults flag keeps it once-per-device even if the
+        // profile is stale.
+        if activeProfile?.lastLogDate == nil,
+           !UserDefaults.standard.bool(forKey: SpendWiseFirstRunMoments.firstEntryShownKey) {
+            UserDefaults.standard.set(true, forKey: SpendWiseFirstRunMoments.firstEntryShownKey)
+            pendingEntryToast = PendingEntryToast(
+                message: "Day 1 🔥 — your dashboard builds itself from here",
+                style: .success
+            )
         }
 
         if pendingEntryToast == nil {
@@ -2859,7 +2266,51 @@ private struct SpendWiseNativePrototypeHostView: View {
             )
         }
         schedulePostEntrySync(recurringChanged: createdRecurringRule != nil)
+
+        // Every confirmed merchant→category pairing trains the on-device
+        // suggestion model (manual entries, Siri drains, Wallet approvals
+        // all funnel through here).
+        recordMerchantCategoryFeedback(
+            merchant: merchantForFeedback,
+            predictedCategory: predictedCategory,
+            correctedCategory: draftToSave.category,
+            userId: userId,
+            type: entryType
+        )
+
+        // Streak: every successful log (manual, Siri, widget, Wallet — they
+        // all funnel through here) counts toward today.
+        advanceStreak(userId: userId)
         return true
+    }
+
+    /// Advances the logging streak, updates the in-memory profile so the
+    /// Home chip moves instantly, and persists to the user doc. Same-day
+    /// repeat logs are a no-op — one write per day, maximum.
+    private func advanceStreak(userId: String) {
+        guard var profile = activeProfile, profile.id == userId else { return }
+        if let last = profile.lastLogDate, Calendar.current.isDateInToday(last),
+           profile.currentStreak > 0 {
+            return
+        }
+        let next = StreakCalculator.advance(
+            StreakState(
+                currentStreak: profile.currentStreak,
+                longestStreak: profile.longestStreak,
+                lastLogDate: profile.lastLogDate
+            )
+        )
+        profile.currentStreak = next.currentStreak
+        profile.longestStreak = next.longestStreak
+        profile.lastLogDate = next.lastLogDate
+        activeProfile = profile
+        AnalyticsTracker.shared.track(.streakDayCompleted(
+            length: next.currentStreak,
+            isRecord: next.currentStreak > 1 && next.currentStreak >= next.longestStreak
+        ))
+        Task { [authService] in
+            try? await authService.updateStreak(userId: userId, streak: next)
+        }
     }
 
     private func submitEditedEntry(
@@ -2899,10 +2350,34 @@ private struct SpendWiseNativePrototypeHostView: View {
         var updatedRuleRollback: RecurringRule?
 
         do {
+            let feedbackMerchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? existingExpense.cleanedMerchantName
+                : draft.merchant
+            let existingIdentity = MerchantIdentityResolver.identity(for: existingExpense)
+            let updatedIdentity = MerchantIdentityResolver.identity(
+                forMerchant: feedbackMerchant,
+                category: draft.category,
+                type: draft.type
+            )
+            let predictedCategory: String? = {
+                guard draft.type == .expense else { return nil }
+                let normalizedExistingCategory = existingExpense.category
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                let normalizedDraftCategory = draft.category
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if normalizedExistingCategory != normalizedDraftCategory,
+                   (updatedIdentity?.id ?? existingIdentity.id) == existingIdentity.id {
+                    return existingExpense.category
+                }
+                return Self.merchantLearner.suggestion(for: feedbackMerchant, userId: userId)?.categoryKey
+            }()
+
             if draft.isRecurring {
                 let resolvedFrequency = draft.recurringFrequency ?? existingRule?.frequency
                 guard let resolvedFrequency else {
-                    toastManager.show("Couldn't load the current recurring frequency. Please try again.", style: .error)
+                    toastManager.show("This bill's schedule is still loading. Choose a frequency or try again in a moment.", style: .error)
                     return false
                 }
                 let ruleTitle = recurringRuleTitle(for: draft)
@@ -2925,8 +2400,15 @@ private struct SpendWiseNativePrototypeHostView: View {
                         updatedRuleRollback = existingRule
                     }
                     try await recurringService.updateRecurringRule(userId: userId, rule: updatedRule)
+                    try? await recurringService.recordOccurrenceCovered(
+                        userId: userId,
+                        recurringRuleId: ruleId,
+                        dueDate: draft.date
+                    )
                     await recurringCenterViewModel.applyUpdatedRule(updatedRule)
                     patch.recurringId = ruleId
+                    patch.recurringOccurrenceKey =
+                        "\(ruleId):\(DayKeyFormatter.dayKey(for: draft.date))"
                 } else {
                     let ruleId = UUID().uuidString
                     let newRule = RecurringRule(
@@ -2943,9 +2425,19 @@ private struct SpendWiseNativePrototypeHostView: View {
                         createdAt: Date()
                     )
                     try await recurringService.createRecurringRule(userId: userId, rule: newRule)
+                    // The edited expense already covers this rule's first
+                    // occurrence — claim it so auto-post and the Bills tab
+                    // don't create a twin.
+                    try? await recurringService.recordOccurrenceCovered(
+                        userId: userId,
+                        recurringRuleId: ruleId,
+                        dueDate: draft.date
+                    )
                     await recurringCenterViewModel.applyCreatedRule(newRule)
                     createdRuleId = ruleId
                     patch.recurringId = ruleId
+                    patch.recurringOccurrenceKey =
+                        "\(ruleId):\(DayKeyFormatter.dayKey(for: draft.date))"
                 }
             } else {
                 patch.recurringId = nil
@@ -2965,7 +2457,20 @@ private struct SpendWiseNativePrototypeHostView: View {
             )
 
             if success {
+                await expensesViewModel.applyRecurringRules(
+                    userId: userId,
+                    rules: recurringCenterViewModel.recurringRules
+                )
                 schedulePostEntrySync(recurringChanged: draft.isRecurring || existingExpense.recurringId != nil)
+                // Category edits are the highest-value training signal —
+                // they're explicit corrections.
+                recordMerchantCategoryFeedback(
+                    merchant: feedbackMerchant,
+                    predictedCategory: predictedCategory,
+                    correctedCategory: draft.category,
+                    userId: userId,
+                    type: draft.type
+                )
                 return true
             }
 
@@ -3040,6 +2545,7 @@ private struct SpendWiseNativePrototypeHostView: View {
             if recurringChanged {
                 await syncBillReminders()
             }
+            await syncEndOfDayReviewNotification()
         }
     }
 
@@ -3059,7 +2565,7 @@ private struct SpendWiseNativePrototypeHostView: View {
         }
 
         let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return fallback.isEmpty ? "Operation failed." : fallback
+        return fallback.isEmpty ? "SpendWise could not finish that update. Try again in a moment." : fallback
     }
 
     private func isLikelyOfflineError(_ error: Error) -> Bool {
@@ -3107,8 +2613,8 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         await MainActor.run {
             let message = status == .denied
-                ? "Budget notifications are blocked. Open iPhone Settings if you want to enable them."
-                : "Alerts are based on this device's latest synced budget data."
+                ? "Budget alerts are off in iPhone Settings. Turn notifications on there to use them."
+                : "Budget alerts use the latest month saved on this device."
             budgetAlertPreferences.updateAuthorizationStatus(status, message: message)
             if budgetAlertPreferences.isEnabled && !status.isAuthorized {
                 budgetAlertPreferences.isEnabled = false
@@ -3117,7 +2623,7 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         if !budgetAlertPreferences.isEnabled {
             if status == .denied {
-                toastManager.show("Enable notifications in Settings to use budget alerts", style: .error)
+                toastManager.show("Turn on notifications in iPhone Settings to use budget alerts.", style: .error)
             }
             await BudgetAlertNotificationScheduler.shared.clearPendingBudgetAlerts()
             return
@@ -3154,8 +2660,8 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         await MainActor.run {
             let message = status == .denied
-                ? "Recurring reminders are blocked. Enable notifications in iPhone Settings."
-                : "Bill reminders will fire for upcoming recurring expenses with quick actions."
+                ? "Bill reminders are off in iPhone Settings. Turn notifications on there to use them."
+                : "Bill reminders are ready with actions to mark paid, snooze, or skip."
             billReminderPreferences.updateAuthorizationStatus(status, message: message)
             if billReminderPreferences.isEnabled && !status.isAuthorized {
                 billReminderPreferences.isEnabled = false
@@ -3164,7 +2670,7 @@ private struct SpendWiseNativePrototypeHostView: View {
 
         if !billReminderPreferences.isEnabled {
             if status == .denied {
-                toastManager.show("Enable notifications in Settings to use bill reminders", style: .error)
+                toastManager.show("Turn on notifications in iPhone Settings to use bill reminders.", style: .error)
             }
             await BillReminderNotificationScheduler.shared.clearPendingReminders()
             return
@@ -3174,6 +2680,52 @@ private struct SpendWiseNativePrototypeHostView: View {
             await PushNotificationManager.shared.ensureAuthorizationAndRegister(promptIfNeeded: false)
             toastManager.show("Bill reminders enabled", style: .success)
             await syncBillReminders()
+        }
+        #endif
+    }
+
+    private func refreshEndOfDayReviewAuthorization() async {
+        #if canImport(SpendWiseNativeCore)
+        let status = await EndOfDayReviewNotificationScheduler.shared.authorizationStatus()
+        await MainActor.run {
+            let message = status == .denied
+                ? "Turn notifications back on in iPhone Settings to receive daily reviews."
+                : "Daily reviews are scheduled from today's latest SpendWise activity."
+            endOfDayReviewPreferences.updateAuthorizationStatus(status, message: message)
+        }
+        #endif
+    }
+
+    private func handleEndOfDayReviewPreferenceChange() async {
+        #if canImport(SpendWiseNativeCore)
+        let status: BudgetAlertAuthorizationStatus
+        if endOfDayReviewPreferences.isEnabled {
+            status = await EndOfDayReviewNotificationScheduler.shared.requestAuthorizationIfNeeded()
+        } else {
+            status = await EndOfDayReviewNotificationScheduler.shared.authorizationStatus()
+        }
+
+        await MainActor.run {
+            let message = status == .denied
+                ? "Daily reviews are off in iPhone Settings. Turn notifications on there to use them."
+                : "Daily reviews will ask what SpendWise may have missed each evening."
+            endOfDayReviewPreferences.updateAuthorizationStatus(status, message: message)
+            if endOfDayReviewPreferences.isEnabled && !status.isAuthorized {
+                endOfDayReviewPreferences.isEnabled = false
+            }
+        }
+
+        if !endOfDayReviewPreferences.isEnabled {
+            if status == .denied {
+                toastManager.show("Turn on notifications in iPhone Settings to use daily reviews.", style: .error)
+            }
+            await EndOfDayReviewNotificationScheduler.shared.clearPendingReviewNotifications()
+            return
+        }
+
+        if status.isAuthorized {
+            toastManager.show("Daily review notification enabled", style: .success)
+            await syncEndOfDayReviewNotification()
         }
         #endif
     }
@@ -3198,6 +2750,15 @@ private struct SpendWiseNativePrototypeHostView: View {
         #endif
     }
 
+    private func scheduleBillReminderSync() {
+        billReminderSyncTask?.cancel()
+        billReminderSyncTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            await syncBillReminders()
+        }
+    }
+
     private func syncBillReminders() async {
         #if canImport(SpendWiseNativeCore)
         guard billReminderPreferences.isEnabled else {
@@ -3217,8 +2778,192 @@ private struct SpendWiseNativePrototypeHostView: View {
         #endif
     }
 
+    private func syncEndOfDayReviewNotification() async {
+        #if canImport(SpendWiseNativeCore)
+        guard endOfDayReviewPreferences.isEnabled else {
+            await EndOfDayReviewNotificationScheduler.shared.clearPendingReviewNotifications()
+            return
+        }
+        guard activeUserId != nil else {
+            await EndOfDayReviewNotificationScheduler.shared.clearPendingReviewNotifications()
+            return
+        }
+
+        await EndOfDayReviewNotificationScheduler.shared.syncReviewNotification(
+            snapshot: dashboardViewModel.endOfDayReviewSnapshot(
+                currencyCode: activeProfile?.currency ?? "USD"
+            ),
+            preferences: endOfDayReviewPreferences.snapshot
+        )
+        #endif
+    }
+
+    // MARK: - Safe-to-spend nudge
+
+    private func refreshSafeToSpendNudgeAuthorization() async {
+        #if canImport(SpendWiseNativeCore)
+        let status = await SafeToSpendNudgeScheduler.shared.authorizationStatus()
+        await MainActor.run {
+            let message = status == .denied
+                ? "Turn notifications back on in iPhone Settings to get your daily safe-to-spend nudge."
+                : "A morning nudge shows what you can spend today and stay on track."
+            safeToSpendNudgePreferences.updateAuthorizationStatus(status, message: message)
+        }
+        #endif
+    }
+
+    private func handleSafeToSpendNudgePreferenceChange() async {
+        #if canImport(SpendWiseNativeCore)
+        let status: BudgetAlertAuthorizationStatus
+        if safeToSpendNudgePreferences.isEnabled {
+            status = await SafeToSpendNudgeScheduler.shared.requestAuthorizationIfNeeded()
+        } else {
+            status = await SafeToSpendNudgeScheduler.shared.authorizationStatus()
+        }
+
+        await MainActor.run {
+            let message = status == .denied
+                ? "Daily nudges are off in iPhone Settings. Turn notifications on there to use them."
+                : "You'll get a morning nudge with today's safe-to-spend amount."
+            safeToSpendNudgePreferences.updateAuthorizationStatus(status, message: message)
+            if safeToSpendNudgePreferences.isEnabled && !status.isAuthorized {
+                safeToSpendNudgePreferences.isEnabled = false
+            }
+        }
+
+        if !safeToSpendNudgePreferences.isEnabled {
+            if status == .denied {
+                toastManager.show("Turn on notifications in iPhone Settings to use the daily nudge.", style: .error)
+            }
+            await SafeToSpendNudgeScheduler.shared.clearPendingNudges()
+            return
+        }
+
+        if status.isAuthorized {
+            toastManager.show("Daily safe-to-spend nudge enabled", style: .success)
+            await syncSafeToSpendNudge()
+        }
+        #endif
+    }
+
+    private func syncSafeToSpendNudge() async {
+        #if canImport(SpendWiseNativeCore)
+        guard safeToSpendNudgePreferences.isEnabled else {
+            await SafeToSpendNudgeScheduler.shared.clearPendingNudges()
+            return
+        }
+        guard activeUserId != nil else {
+            await SafeToSpendNudgeScheduler.shared.clearPendingNudges()
+            return
+        }
+
+        let snapshot = SafeToSpendSnapshot(
+            safeToSpendToday: dashboardViewModel.budgetInsights?.safeToSpendToday ?? 0,
+            currencyCode: activeProfile?.currency ?? "USD"
+        )
+        await SafeToSpendNudgeScheduler.shared.syncNudge(
+            snapshot: snapshot,
+            preferences: safeToSpendNudgePreferences.snapshot
+        )
+        #endif
+    }
+
+    // MARK: - Weekly insight digest
+
+    private func refreshWeeklyDigestAuthorization() async {
+        #if canImport(SpendWiseNativeCore)
+        let status = await WeeklyInsightDigestScheduler.shared.authorizationStatus()
+        await MainActor.run {
+            let message = status == .denied
+                ? "Turn notifications back on in iPhone Settings to receive your weekly digest."
+                : "A short written recap of your week arrives once a week."
+            weeklyDigestPreferences.updateAuthorizationStatus(status, message: message)
+        }
+        #endif
+    }
+
+    private func handleWeeklyDigestPreferenceChange() async {
+        #if canImport(SpendWiseNativeCore)
+        let status: BudgetAlertAuthorizationStatus
+        if weeklyDigestPreferences.isEnabled {
+            status = await WeeklyInsightDigestScheduler.shared.requestAuthorizationIfNeeded()
+        } else {
+            status = await WeeklyInsightDigestScheduler.shared.authorizationStatus()
+        }
+
+        await MainActor.run {
+            let message = status == .denied
+                ? "The weekly digest is off in iPhone Settings. Turn notifications on there to use it."
+                : "You'll get a short written recap of your week, once a week."
+            weeklyDigestPreferences.updateAuthorizationStatus(status, message: message)
+            if weeklyDigestPreferences.isEnabled && !status.isAuthorized {
+                weeklyDigestPreferences.isEnabled = false
+            }
+        }
+
+        if !weeklyDigestPreferences.isEnabled {
+            if status == .denied {
+                toastManager.show("Turn on notifications in iPhone Settings to use the weekly digest.", style: .error)
+            }
+            await WeeklyInsightDigestScheduler.shared.clearPendingDigests()
+            return
+        }
+
+        if status.isAuthorized {
+            toastManager.show("Weekly digest enabled", style: .success)
+            await syncWeeklyDigest()
+        }
+        #endif
+    }
+
+    private func syncWeeklyDigest() async {
+        #if canImport(SpendWiseNativeCore)
+        guard weeklyDigestPreferences.isEnabled else {
+            await WeeklyInsightDigestScheduler.shared.clearPendingDigests()
+            return
+        }
+        guard activeUserId != nil else {
+            await WeeklyInsightDigestScheduler.shared.clearPendingDigests()
+            return
+        }
+
+        let currencyCode = activeProfile?.currency ?? "USD"
+        var lines = SpendWiseNoticedCalculator.notices(
+            budgetInsights: dashboardViewModel.budgetInsights,
+            monthOverMonthInsights: dashboardViewModel.monthOverMonthInsights,
+            upcomingBills: dashboardViewModel.upcomingBills,
+            avoidableSpendSummary: dashboardViewModel.avoidableSpendSummary,
+            merchantInsights: dashboardViewModel.merchantInsights,
+            monthlyRecap: dashboardViewModel.monthlyRecap,
+            currencyCode: currencyCode,
+            isCurrentMonth: true
+        ).map(\.text)
+
+        if let vm = splitViewModel {
+            lines += SpendWiseNoticedCalculator.splitNotices(
+                balances: vm.friendBalances,
+                expenses: vm.expenses,
+                settlements: vm.settlements,
+                currentUid: activeUserId ?? "",
+                currencyCode: currencyCode
+            ).map(\.text)
+        }
+
+        await WeeklyInsightDigestScheduler.shared.syncDigest(
+            noticeLines: lines,
+            preferences: weeklyDigestPreferences.snapshot
+        )
+        #endif
+    }
+
     private func handlePushNavigation(_ destination: String) {
         switch destination {
+        case "add", "add-expense":
+            // Widget "+" deep link → straight into the Smart Add composer.
+            selectedTab = 0
+            editingExpense = nil
+            composerEntryType = .expense
+            showEntryComposer = true
         case "home":
             selectedTab = 0
         case "ledger", "activity":
@@ -3236,6 +2981,12 @@ private struct SpendWiseNativePrototypeHostView: View {
             selectedTab = 2
         case "settings":
             selectedTab = 3
+        case "split", "split-tab":
+            selectedTab = 4
+        case let dest where dest.hasPrefix("group:"):
+            // "Rahul added ₹450 in Goa" lands INSIDE Goa.
+            pendingSplitGroupId = String(dest.dropFirst("group:".count))
+            selectedTab = 4
         case "add_expense":
             selectedTab = 1
             editingExpense = nil
@@ -3649,7 +3400,7 @@ private final class NativePrototypeAuthService: AuthActionService {
             return profile
         }
         throw NSError(domain: "NativePrototypeAuthService", code: 404, userInfo: [
-            NSLocalizedDescriptionKey: "Profile not found."
+            NSLocalizedDescriptionKey: "SpendWise could not find this profile. Sign in again to continue."
         ])
     }
 
@@ -3691,7 +3442,7 @@ private final class NativePrototypeAuthService: AuthActionService {
         }
 
         throw NSError(domain: "NativePrototypeAuthService", code: 404, userInfo: [
-            NSLocalizedDescriptionKey: "Profile not found."
+            NSLocalizedDescriptionKey: "SpendWise could not find this profile. Sign in again to continue."
         ])
     }
 
@@ -3998,4 +3749,11 @@ private final class NativePrototypeGoalsService: GoalsDataService {
     func deleteGoal(userId: String, goalId: String) async throws {}
     func addSavings(userId: String, goalId: String, amount: Decimal) async throws {}
 }
-#endif
+
+// MARK: - Merchant Detail presentation target
+
+/// Identifiable wrapper so `.sheet(item:)` can drive the merchant screen.
+struct MerchantDetailTarget: Identifiable {
+    let name: String
+    var id: String { name }
+}

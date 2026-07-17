@@ -30,7 +30,8 @@ public struct SpendingPrediction: Equatable, Sendable {
 /// **Signals:**
 /// 1. Day-of-week pattern: Spending varies by weekday (e.g. weekends are higher).
 /// 2. Recurring awareness: Known upcoming bills are added deterministically.
-/// 3. Payday cycle detection: Detects spending spikes after common paydays (1st, 15th).
+/// 3. Payday cycle detection: uses the user's actual payday from the shared
+///    financial profile when set, falling back to common paydays (1st, 15th).
 /// 4. Historical month blending: Blends current pace with prior months' patterns.
 public enum SpendingPredictionEngine {
 
@@ -51,7 +52,8 @@ public enum SpendingPredictionEngine {
         upcomingRecurringAmount: Decimal,
         month: String,
         referenceDate: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        paydayDay: Int? = nil
     ) -> SpendingPrediction? {
         guard let monthStart = MonthKeyNavigator.date(from: month, calendar: calendar),
               let dayRange = calendar.range(of: .day, in: .month, for: monthStart),
@@ -96,7 +98,8 @@ public enum SpendingPredictionEngine {
             elapsed: elapsed,
             totalDays: totalDays,
             calendar: calendar,
-            monthStart: monthStart
+            monthStart: monthStart,
+            paydayDay: paydayDay
         )
 
         // MARK: Signal 4 — Historical month blending
@@ -185,16 +188,24 @@ public enum SpendingPredictionEngine {
     // MARK: - Signal 3: Payday cycle detection
 
     /// Adjusts projection if we're currently in a pre-payday lull or post-payday spike.
-    /// Common pay dates: 1st, 15th. If we haven't passed a payday yet in the remaining
-    /// days, spending may increase after it arrives.
+    /// ONE FINANCIAL BRAIN: when the user has told us their payday (shared
+    /// cashflow profile), that single date drives the cycle — the 1st/15th
+    /// guess only applies when nothing better is known.
     private static func paydayCycleMultiplier(
         elapsed: Int,
         totalDays: Int,
         calendar: Calendar,
-        monthStart: Date
+        monthStart: Date,
+        paydayDay: Int?
     ) -> Decimal {
-        // Check if a common payday falls in the remaining portion of the month
-        let payDays = [1, 15]
+        // The user's actual payday (clamped to this month's length), or the
+        // common-payday guess when they haven't set one.
+        let payDays: [Int]
+        if let paydayDay {
+            payDays = [min(max(1, paydayDay), totalDays)]
+        } else {
+            payDays = [1, 15]
+        }
         var futurePaydays = 0
 
         for dayOffset in elapsed..<totalDays {

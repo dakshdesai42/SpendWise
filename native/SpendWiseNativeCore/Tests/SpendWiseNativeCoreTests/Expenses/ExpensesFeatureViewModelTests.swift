@@ -142,6 +142,60 @@ struct ExpensesFeatureViewModelTests {
     }
 
     @Test
+    func addAndUpdateCleanKnownMerchantNames() async {
+        let expensesService = InMemoryExpensesService(monthData: ["2026-03": []])
+        let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
+
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: expensesService,
+            recurringService: recurringService,
+            upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
+            calendar: calendar
+        )
+
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
+
+        let added = await viewModel.addExpense(
+            userId: "u1",
+            draft: ExpenseDraft(
+                amount: Decimal(string: "6.50")!,
+                category: "food",
+                note: "Coffee",
+                merchant: "starbuck",
+                date: makeDate(2026, 3, 11),
+                currency: "USD",
+                type: .expense
+            )
+        )
+
+        #expect(added)
+        #expect(viewModel.filteredExpenses.first?.merchant == "Starbucks")
+        #expect(viewModel.filteredExpenses.first?.merchantId == "brand:starbucks.com")
+        #expect(viewModel.filteredExpenses.first?.merchantDomain == "starbucks.com")
+        #expect(viewModel.filteredExpenses.first?.merchantNormalizedKey == "starbucks")
+        #expect(viewModel.filteredExpenses.first?.merchantIdentitySource == MerchantIdentity.Source.catalogBrand.rawValue)
+
+        guard let expenseId = viewModel.filteredExpenses.first?.id else {
+            Issue.record("Expected an expense after add.")
+            return
+        }
+
+        let updated = await viewModel.updateExpense(
+            userId: "u1",
+            expenseId: expenseId,
+            patch: ExpensePatch(merchant: "mcd")
+        )
+
+        #expect(updated)
+        #expect(viewModel.filteredExpenses.first?.merchant == "McDonald's")
+        #expect(viewModel.filteredExpenses.first?.merchantId == "brand:mcdonalds.com")
+        #expect(viewModel.filteredExpenses.first?.merchantDomain == "mcdonalds.com")
+        #expect(viewModel.filteredExpenses.first?.merchantNormalizedKey == "mcdonald s")
+        #expect(viewModel.filteredExpenses.first?.merchantIdentitySource == MerchantIdentity.Source.catalogBrand.rawValue)
+    }
+
+    @Test
     func optimisticExpenseMutationsApplyBeforeBackendCompletes() async {
         let expensesService = BlockingExpensesService(monthData: ["2026-03": []])
         let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
