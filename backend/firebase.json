@@ -9,5 +9,12 @@
   "functions": {
     "source": "functions",
     "runtime": "nodejs20"
+  },
+  "hosting": {
+    "public": "legal",
+    "ignore": [
+      "firebase.json",
+      "**/.*"
+    ]
   }
 }
