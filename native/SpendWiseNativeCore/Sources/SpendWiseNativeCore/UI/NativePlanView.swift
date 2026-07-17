@@ -46,48 +46,17 @@ public struct NativePlanView: View {
 
     public var body: some View {
         NavigationStack {
-            Group {
-                if let segment = selectedSegment {
+            hub
+                .spendWiseScreenBackground()
+                .spendWiseLargeNavigationTitle("Plan")
+                // PERSISTENT OBJECT → PUSH: an engine is a place. The system
+                // back chevron reads "< Plan" and edge-swipe works for free.
+                .navigationDestination(item: $selectedSegment) { segment in
                     sectionView(segment)
-                } else {
-                    hub
+                        .spendWiseScreenBackground()
+                        .spendWiseLargeNavigationTitle(segment.rawValue)
                 }
-            }
-            .spendWiseScreenBackground()
-            .spendWiseLargeNavigationTitle(selectedSegment?.rawValue ?? "Plan")
-            .toolbar {
-                if selectedSegment != nil {
-                    #if os(iOS)
-                    ToolbarItem(placement: .topBarLeading) {
-                        backToPlanToolbarButton
-                    }
-                    #else
-                    ToolbarItem(placement: .navigation) {
-                        backToPlanToolbarButton
-                    }
-                    #endif
-                }
-            }
         }
-    }
-
-    private var backToPlanToolbarButton: some View {
-        Button {
-            HapticFeedback.light()
-            withAnimation(SpendWiseAnimation.standard) {
-                selectedSegment = nil
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.left")
-                    .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
-                Text("Plan")
-                    .font(SpendWiseFont.callout)
-            }
-        }
-        .foregroundStyle(SpendWiseColors.accentBlue)
-        .buttonStyle(.spendWiseTappable)
-        .accessibilityLabel("Back to Plan")
     }
 
     // MARK: - Drilled-in section
@@ -149,20 +118,25 @@ public struct NativePlanView: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 if let verdict = status?.cashflowVerdict {
-                    // THE ANSWER leads — one number anchors the screen; the
-                    // words only qualify it.
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(CurrencyFormatter.format(abs(verdict.safeTotal), currencyCode: currencyCode))
-                            .font(SpendWiseFont.sectionAmount)
-                            .foregroundStyle(verdict.safeTotal > 0 ? SpendWiseColors.textPrimary : SpendWiseColors.accentOrange)
-                            .contentTransition(.numericText())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                    // THE ANSWER as a vertical statement: eyebrow → tinted
+                    // amount → whisper. Three registers, unmistakable order.
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verdictHeadline(verdict))
+                                .font(SpendWiseFont.label)
+                                .foregroundStyle(SpendWiseColors.textSecondary)
 
-                        Text(verdictHeadline(verdict))
-                            .font(SpendWiseFont.caption)
-                            .foregroundStyle(verdict.safeTotal > 0 ? SpendWiseColors.textSecondary : SpendWiseColors.accentOrange)
-                            .fixedSize(horizontal: false, vertical: true)
+                            Text(CurrencyFormatter.format(abs(verdict.safeTotal), currencyCode: currencyCode))
+                                .font(SpendWiseFont.sectionAmount)
+                                .foregroundStyle(verdict.safeTotal > 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+
+                            Text(verdictDetail(verdict))
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                        }
 
                         Spacer(minLength: 0)
 
@@ -170,10 +144,6 @@ public struct NativePlanView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(SpendWiseColors.textTertiary)
                     }
-
-                    Text(verdictDetail(verdict))
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(verdictSentence)

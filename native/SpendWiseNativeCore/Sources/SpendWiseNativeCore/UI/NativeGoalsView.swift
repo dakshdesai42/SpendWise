@@ -39,6 +39,27 @@ public struct NativeGoalsView: View {
                     if viewModel.goals.isEmpty {
                         emptyState
                     } else {
+                        HStack(spacing: SpendWiseSpacing.sm) {
+                            SectionHeader(
+                                "Your Goals",
+                                trailing: .count(viewModel.goals.count)
+                            )
+                            Button {
+                                HapticFeedback.light()
+                                showAddSheet = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(SpendWiseFont.scaled(size: 14, weight: .bold))
+                                    .foregroundStyle(SpendWiseColors.accentBlue)
+                                    .frame(width: 28, height: 28)
+                                    .background(SpendWiseColors.blueSelectedSurface)
+                                    .clipShape(Circle())
+                                    .minTouchTarget()
+                            }
+                            .buttonStyle(.spendWiseTappable)
+                            .accessibilityLabel("Add savings goal")
+                        }
+
                         ForEach(viewModel.goals) { goal in
                             goalCard(goal)
                         }
@@ -59,9 +80,6 @@ public struct NativeGoalsView: View {
             await viewModel.load(userId: userId)
         }
         .spendWiseScreenBackground()
-        .overlay(alignment: .bottomTrailing) {
-            addGoalButton
-        }
         .sheet(isPresented: $showAddSheet) {
             SavingsGoalSheet(currencyCode: currencyCode) { name, amount, deadline, icon in
                 await viewModel.addGoal(userId: userId, name: name, targetAmount: amount, deadline: deadline, icon: icon)
@@ -135,7 +153,12 @@ public struct NativeGoalsView: View {
     /// unfolds deadline, pace, the saved-of-target line, and actions —
     /// your own progress deserves an unfold, not a bureaucratic page.
     private func goalCard(_ goal: SavingsGoal) -> some View {
-        let progressColor = goal.progress >= 0.75 ? SpendWiseColors.accentGreen : goal.progress >= 0.4 ? SpendWiseColors.accentBlue : SpendWiseColors.accentOrange
+        // Zero saved = a fresh start (neutral), not an alarm. Orange is
+        // reserved for goals that have begun and stalled below 40%.
+        let progressColor = goal.progress >= 0.75 ? SpendWiseColors.accentGreen
+            : goal.progress >= 0.4 ? SpendWiseColors.accentBlue
+            : goal.progress > 0 ? SpendWiseColors.accentOrange
+            : SpendWiseColors.accentBlue
         let isExpanded = expandedGoalId == goal.id
 
         return GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
@@ -323,16 +346,5 @@ public struct NativeGoalsView: View {
         )
     }
 
-    // MARK: - FAB
-
-    private var addGoalButton: some View {
-        IconButton("plus", size: .large, tint: .accent) {
-            HapticFeedback.medium()
-            showAddSheet = true
-        }
-        .accessibilityLabel("Add savings goal")
-        .padding(.trailing, SpendWiseSpacing.xl)
-        .padding(.bottom, SpendWiseSpacing.xxl)
-    }
 }
 #endif

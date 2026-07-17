@@ -98,7 +98,6 @@ public struct NativeDashboardView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 0) {
                         heroSection
-                            .padding(.top, SpendWiseSpacing.lg)
                             .padding(.bottom, SpendWiseSpacing.xxxl)
 
                         VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
@@ -159,7 +158,6 @@ public struct NativeDashboardView: View {
                         }
                         .padding(.horizontal, SpendWiseSpacing.xl)
                     }
-                    .padding(.top, SpendWiseSpacing.sm)
                 }
                 .refreshable {
                     HapticFeedback.light()
@@ -1274,16 +1272,6 @@ public struct NativeDashboardView: View {
                                 .font(SpendWiseFont.callout)
                                 .foregroundStyle(SpendWiseColors.textSecondary)
                             Spacer(minLength: 0)
-                            Button {
-                                HapticFeedback.light()
-                                onAddExpense?(.expense)
-                            } label: {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(SpendWiseFont.scaled(size: 24, weight: .semibold))
-                                    .foregroundStyle(SpendWiseColors.accentBlue)
-                            }
-                            .buttonStyle(.spendWiseTappable)
-                            .accessibilityLabel("Add an expense")
                         }
                     }
                 } else {

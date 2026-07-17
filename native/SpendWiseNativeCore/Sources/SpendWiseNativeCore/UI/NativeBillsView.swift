@@ -140,10 +140,12 @@ public struct NativeBillsView: View {
         SummaryBand(
             primary: .init(
                 label: "Due this week",
-                value: CurrencyFormatter.format(viewModel.dueThisWeekTotal, currencyCode: currencyCode),
+                value: viewModel.dueThisWeekTotal > 0
+                    ? CurrencyFormatter.format(viewModel.dueThisWeekTotal, currencyCode: currencyCode)
+                    : "Nothing due",
                 tint: viewModel.dueThisWeekTotal > 0
                     ? SpendWiseColors.accentOrange
-                    : SpendWiseColors.textPrimary
+                    : SpendWiseColors.textSecondary
             ),
             secondary: [
                 .init(
@@ -215,10 +217,18 @@ public struct NativeBillsView: View {
                 HapticFeedback.light()
                 payingBill = bill
             } label: {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(SpendWiseFont.scaled(size: 24, weight: .medium))
-                    .foregroundStyle(SpendWiseColors.accentGreen)
-                    .minTouchTarget()
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .font(SpendWiseFont.scaled(size: 11, weight: .bold))
+                    Text("Paid")
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                }
+                .foregroundStyle(SpendWiseColors.accentGreen)
+                .padding(.horizontal, SpendWiseSpacing.md)
+                .padding(.vertical, 6)
+                .background(SpendWiseColors.accentGreen.opacity(0.12))
+                .clipShape(Capsule())
+                .minTouchTarget()
             }
             .buttonStyle(.spendWiseTappable)
             .disabled(viewModel.isMutating)

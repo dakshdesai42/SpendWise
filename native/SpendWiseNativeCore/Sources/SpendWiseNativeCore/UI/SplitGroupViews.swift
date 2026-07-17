@@ -329,7 +329,12 @@ struct SplitGroupDetailView: View {
 
                         let balances = viewModel.groupBalances(liveGroup, currentUid: userId)
                         let activity = viewModel.groupActivity(liveGroup)
-                        if !balances.isEmpty {
+                        if balances.count == 1, let only = balances.first {
+                            // DE-DUP: with one counterpart the hero above IS
+                            // the balance — repeating "THB 197.50" in a card
+                            // adds nothing. One action row: who, why, settle.
+                            singleCounterpartRow(only)
+                        } else if !balances.isEmpty {
                             // One card answers "who owes who, and what do I do
                             // about it" — balances and settle actions together.
                             whoOwesWhoSection(balances)
@@ -768,10 +773,10 @@ struct SplitGroupDetailView: View {
         let summary = GroupSummaryCalculator.summarize(
             group: liveGroup, expenses: viewModel.expenses, fallbackCurrency: currencyCode
         )
-        if !summary.isEmpty {
+        if !summary.isEmpty, summary.perMember.count > 2 {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                // HIERARCHY: metadata, on demand. One quiet row; the roster
-                // unfolds only when asked.
+                // HIERARCHY: metadata, on demand — and only when it adds
+                // anything: a 1:1 roster is already on the hero.
                 Button {
                     HapticFeedback.light()
                     withAnimation(SpendWiseAnimation.snappy) {
@@ -897,6 +902,56 @@ struct SplitGroupDetailView: View {
     /// no separate "Settle Up" section restating the same facts. When the
     /// math can route fewer payments than there are balances, a "Simplest
     /// path" footer offers the consolidated transfers.
+    /// The 1:1 group's action row: no amount (the hero owns it) — just
+    /// the person (tap = why), and the one Settle action.
+    private func singleCounterpartRow(_ balance: FriendBalance) -> some View {
+        HStack(spacing: SpendWiseSpacing.sm) {
+            Button {
+                HapticFeedback.light()
+                presentGroupExplanation(for: balance)
+            } label: {
+                HStack(spacing: SpendWiseSpacing.md) {
+                    SplitAvatarView(
+                        name: balance.displayName,
+                        photoURL: viewModel.photoURL(for: balance.friendUid),
+                        size: 32
+                    )
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(balance.displayName)
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                            .lineLimit(1)
+                        Text("Why this number?")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, SpendWiseSpacing.sm)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.spendWiseTappable)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Explains the balance with \(balance.displayName)")
+
+            Button {
+                HapticFeedback.light()
+                settleTarget = balance
+            } label: {
+                Text("Settle")
+                    .font(SpendWiseFont.caption.weight(.semibold))
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                    .padding(.horizontal, SpendWiseSpacing.md)
+                    .padding(.vertical, 6)
+                    .background(SpendWiseColors.blueSelectedSurface)
+                    .clipShape(Capsule())
+                    .minTouchTarget()
+            }
+            .buttonStyle(.spendWiseTappable)
+            .accessibilityLabel("Settle with \(balance.displayName)")
+        }
+    }
+
     private func whoOwesWhoSection(_ balances: [FriendBalance]) -> some View {
         let suggestions = viewModel.groupSuggestedSettlements(liveGroup, currentUid: userId)
         let showSimplestPath = !suggestions.isEmpty && suggestions.count < balances.count

@@ -8,6 +8,11 @@
 
 /* Begin PBXBuildFile section */
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
+		FB00C1010000000000000001 /* AppTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1010000000000000002 /* AppTelemetry.swift */; };
+		FB00C1020000000000000001 /* AppSupportTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1020000000000000002 /* AppSupportTypes.swift */; };
+		FB00C1030000000000000001 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1030000000000000002 /* AppAppearance.swift */; };
+		FB00C1040000000000000001 /* NativeAppHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1040000000000000002 /* NativeAppHostView.swift */; };
+		FB00C1050000000000000001 /* NativePreviewServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1050000000000000002 /* NativePreviewServices.swift */; };
 		FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2120000000000000002 /* SpendWiseAppIntents.swift */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -67,6 +72,11 @@
 /* Begin PBXFileReference section */
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		FB00C1010000000000000002 /* AppTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTelemetry.swift; sourceTree = "<group>"; };
+		FB00C1020000000000000002 /* AppSupportTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSupportTypes.swift; sourceTree = "<group>"; };
+		FB00C1030000000000000002 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
+		FB00C1040000000000000002 /* NativeAppHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppHostView.swift; sourceTree = "<group>"; };
+		FB00C1050000000000000002 /* NativePreviewServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePreviewServices.swift; sourceTree = "<group>"; };
 		FB00A2120000000000000002 /* SpendWiseAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpendWiseAppIntents.swift; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -162,6 +172,11 @@
 			children = (
 				FB00A4000000000000000001 /* Services */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
+				FB00C1010000000000000002 /* AppTelemetry.swift */,
+				FB00C1020000000000000002 /* AppSupportTypes.swift */,
+				FB00C1030000000000000002 /* AppAppearance.swift */,
+				FB00C1040000000000000002 /* NativeAppHostView.swift */,
+				FB00C1050000000000000002 /* NativePreviewServices.swift */,
 				FB00A2120000000000000002 /* SpendWiseAppIntents.swift */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -334,6 +349,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
+				FB00C1010000000000000001 /* AppTelemetry.swift in Sources */,
+				FB00C1020000000000000001 /* AppSupportTypes.swift in Sources */,
+				FB00C1030000000000000001 /* AppAppearance.swift in Sources */,
+				FB00C1040000000000000001 /* NativeAppHostView.swift in Sources */,
+				FB00C1050000000000000001 /* NativePreviewServices.swift in Sources */,
 				FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */,
 				FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */,
 				FB00A2020000000000000001 /* FirebaseAuthService.swift in Sources */,

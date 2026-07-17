@@ -409,7 +409,7 @@ public struct NativeSettingsView: View {
                 showDiagnosticsSheet = true
             }
 
-            Spacer(minLength: 80)
+            Spacer(minLength: 120)
             }
             .padding(.horizontal, SpendWiseLayout.screenMargin)
             .padding(.top, SpendWiseSpacing.sm)
@@ -1448,23 +1448,17 @@ public struct NativeSettingsView: View {
     private func sectionLabel(_ title: String) -> some View {
         let metadata = settingsSectionMetadata(for: title)
 
-        return HStack(alignment: .top, spacing: SpendWiseSpacing.sm) {
-            SpendWiseIconContainer(size: 32, accent: metadata.color, style: .category) {
-                Image(systemName: metadata.icon)
-                    .font(SpendWiseFont.scaled(size: 12, weight: .bold))
-                    .foregroundStyle(metadata.color)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .tracking(0.4)
-                Text(metadata.subtitle)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        // Rows already carry icons — the header repeating them read as
+        // clutter. Title + subtitle only.
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+                .tracking(0.4)
+            Text(metadata.subtitle)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .textCase(nil)
         .padding(.top, SpendWiseSpacing.sm)

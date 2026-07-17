@@ -49,18 +49,16 @@ public struct MonthNavigator: View {
     }
 
     public var body: some View {
-        HStack {
+        // ONE compact control: chevrons hug the label instead of drifting
+        // to the screen edges — arrows and month read as a single object.
+        HStack(spacing: SpendWiseSpacing.sm) {
             IconButton("chevron.left", size: .small) {
                 HapticFeedback.selection()
                 onPrevious()
             }
             .accessibilityLabel("Previous month")
 
-            Spacer(minLength: 0)
-
             label
-
-            Spacer(minLength: 0)
 
             IconButton("chevron.right", size: .small, isEnabled: !isAtCurrentMonth) {
                 HapticFeedback.selection()
@@ -69,6 +67,7 @@ public struct MonthNavigator: View {
             .accessibilityLabel("Next month")
             .accessibilityHint(isAtCurrentMonth ? "Already showing the current month" : "Shows next month")
         }
+        .frame(maxWidth: .infinity)
         .animation(SpendWiseAnimation.quick, value: monthKey)
         .contentShape(Rectangle())
         // Swipe between months: right = back in time, left = forward.

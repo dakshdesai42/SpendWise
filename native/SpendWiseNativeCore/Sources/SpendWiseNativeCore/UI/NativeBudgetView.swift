@@ -113,7 +113,7 @@ public struct NativeBudgetView: View {
                     emptyState
                 }
 
-                Spacer(minLength: 100)
+                Spacer(minLength: 140)
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
             .padding(.top, SpendWiseSpacing.sm)
@@ -431,29 +431,26 @@ public struct NativeBudgetView: View {
 
     private func pulseTile(title: String, value: String, caption: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title.uppercased())
+            Text(title)
                 .font(SpendWiseFont.label)
                 .foregroundStyle(SpendWiseColors.textTertiary)
-                .tracking(0.6)
             Text(value)
                 .font(SpendWiseFont.callout.monospacedDigit().weight(.bold))
                 .foregroundStyle(tint)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .contentTransition(.numericText())
             Text(caption)
                 .font(SpendWiseFont.label)
                 .foregroundStyle(SpendWiseColors.textTertiary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .padding(.horizontal, SpendWiseSpacing.lg)
         .padding(.vertical, SpendWiseSpacing.md)
         .frame(minWidth: 116, alignment: .leading)
         .background(SpendWiseColors.surface)
         .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.5)
-        )
         .accessibilityElement(children: .combine)
     }
 
