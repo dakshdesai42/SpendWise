@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">SpendWise</string>
-    <string name="title_activity_main">SpendWise</string>
-    <string name="package_name">com.spendwise42.app</string>
-    <string name="custom_url_scheme">com.spendwise42.app</string>
-</resources>
