@@ -1,46 +1,27 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
+# macOS
+.DS_Store
 
-node_modules
-dist
-dist-ssr
-*.local
-
-# Environment variables
-.env
-.env.local
-.env.production
-
-# Capacitor native build artifacts
-ios/App/Pods/
-ios/App/App.xcworkspace/
-android/.gradle/
-android/app/build/
-android/build/
-
-# Firebase Functions
-functions/lib
-functions/node_modules
-web-app/functions/lib/
-web-app/functions/node_modules/
-
-# Native Swift package build artifacts
+# Xcode / Swift
+DerivedData/
+xcuserdata/
+*.xcuserstate
 native/SpendWiseNativeCore/.build/
 native/SpendWiseNativeCore/.swiftpm/
 
-# Editor directories and files
+# Node (backend functions)
+node_modules
+backend/functions/lib/
+
+# Firebase
+.firebase/
+*-debug.log
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Editors
 .vscode/*
 !.vscode/extensions.json
 .idea
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
