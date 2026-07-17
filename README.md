@@ -10,7 +10,6 @@ goals, and Splitwise-style shared expenses — with a Firebase backend.
 | `native/SpendWiseNativeCore` | The app itself — a SwiftUI package: features, view models, design system, tests |
 | `ios/` | The Xcode app shell: app delegate, Firebase services, widgets, App Intents |
 | `backend/` | The server: Cloud Functions, Firestore rules & indexes, Storage rules |
-| `web-app/` | Retired web prototype — now only hosts the legal pages |
 | `docs/` | Plans, setup guides, design screenshots, archived coursework |
 | `scripts/` | Tooling (demo data seeding) |
 
@@ -33,15 +32,15 @@ cd backend
 firebase deploy --only functions,firestore:rules,firestore:indexes,storage
 ```
 
-Legal pages (the only remaining hosting):
+Legal pages (privacy policy, terms) deploy from `backend/` too:
 
 ```bash
-cd web-app && firebase deploy --only hosting
+cd backend && firebase deploy --only hosting
 ```
 
 ## History
 
 SpendWise began as a React/Capacitor web prototype to validate the concept.
-The product is now fully native; the prototype was retired and the backend
-extracted to `backend/`. See `docs/NATIVE_SWIFT_MIGRATION_PLAN.md` for the
+The product is now fully native; the prototype was retired entirely and the backend
+extracted to `backend/` (which also hosts the legal pages). See `docs/NATIVE_SWIFT_MIGRATION_PLAN.md` for the
 migration story.
