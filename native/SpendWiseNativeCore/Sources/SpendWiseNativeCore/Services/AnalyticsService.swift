@@ -60,6 +60,7 @@ public enum AnalyticsEvent: Sendable {
     case searchUsed(scope: String)
     case splitGroupCreated(kind: String, memberCount: Int)
     case splitExpenseAdded(participantCount: Int, isGroup: Bool, customSplit: Bool)
+    case splitwiseImported(bills: Int, payments: Int)
     case settlementCompleted(scope: String)
     case notificationEnabled(kind: String)
     case themeChanged(mode: String)
@@ -105,6 +106,7 @@ public enum AnalyticsEvent: Sendable {
         case .searchUsed:            return "search_used"
         case .splitGroupCreated:     return "split_group_created"
         case .splitExpenseAdded:     return "split_expense_added"
+        case .splitwiseImported:     return "splitwise_imported"
         case .settlementCompleted:   return "settlement_completed"
         case .notificationEnabled:   return "notification_enabled"
         case .themeChanged:          return "theme_changed"
@@ -173,6 +175,8 @@ public enum AnalyticsEvent: Sendable {
             ]
         case .settlementCompleted(let scope):
             return ["scope": scope]
+        case .splitwiseImported(let bills, let payments):
+            return ["bills": "\(bills)", "payments": "\(payments)"]
         case .notificationEnabled(let kind):
             return ["kind": kind]
         case .themeChanged(let mode):

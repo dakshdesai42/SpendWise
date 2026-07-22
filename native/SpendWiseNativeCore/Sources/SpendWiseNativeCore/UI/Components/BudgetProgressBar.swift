@@ -18,7 +18,7 @@ public struct BudgetProgressBar: View {
     }
 
     private var clampedProgress: Double {
-        min(max(progress, 0), 1)
+        progress.sanitizedFraction
     }
 
     private var barColor: Color {

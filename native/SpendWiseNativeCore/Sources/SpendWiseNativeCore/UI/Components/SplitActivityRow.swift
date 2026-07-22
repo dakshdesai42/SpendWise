@@ -19,8 +19,12 @@ struct SplitActivityRow: View {
     /// A newly-created activity moment briefly lands with a soft scale/glow
     /// after its overlay confirmation dismisses.
     var isLanding = false
-
-    @State private var receiptExpense: SplitExpense?
+    /// Feed containers own the receipt push (a navigationDestination must
+    /// live OUTSIDE lazy stacks); rows just report the tap.
+    var onOpenReceipt: ((SplitExpense) -> Void)? = nil
+    /// Offered only for payments the user recorded — the undo for a
+    /// mistaken settle or mark-paid.
+    var onDeletePayment: ((SplitSettlement) -> Void)? = nil
 
     private var actorUid: String {
         switch item {
@@ -40,24 +44,18 @@ struct SplitActivityRow: View {
         }
     }
 
+    /// Chat alignment only: mine trail, theirs lead. The cards are now
+    /// self-contained — the payer's face and name live ON the card — so the
+    /// old outer avatar + name label became a duplicate saying the same
+    /// thing twice, and the feed reads cleaner without the scaffolding.
     private var bubbleRow: some View {
         HStack(alignment: .bottom, spacing: SpendWiseSpacing.sm) {
             if isMine {
-                Spacer(minLength: 48)
+                Spacer(minLength: 40)
                 bubble
             } else {
-                SplitAvatarView(
-                    name: displayName(for: actorUid),
-                    photoURL: viewModel.photoURL(for: actorUid),
-                    size: 28
-                )
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(firstName(displayName(for: actorUid)))
-                        .font(SpendWiseFont.label)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    bubble
-                }
-                Spacer(minLength: 48)
+                bubble
+                Spacer(minLength: 40)
             }
         }
         .scaleEffect(isLanding ? 1.018 : 1)
@@ -159,28 +157,40 @@ struct SplitActivityRow: View {
         return ("your share −\(formatted)", SpendWiseColors.accentGreen)
     }
 
+    /// The offline promise, worn on the card: this bill is real and safe
+    /// on-device, and will sync itself. Calm, not alarming.
+    @ViewBuilder
+    private func pendingSyncBadge(_ id: String) -> some View {
+        if viewModel.isPendingSync(id) {
+            HStack(spacing: 3) {
+                Image(systemName: "icloud.and.arrow.up")
+                    .font(SpendWiseFont.scaled(size: 8, weight: .semibold))
+                Text("Will sync")
+                    .font(SpendWiseFont.scaled(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(SpendWiseColors.accentBlue)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(SpendWiseColors.accentBlue.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(SpendWiseColors.accentBlue.opacity(0.3), lineWidth: 0.5))
+            .padding(6)
+            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            .accessibilityLabel("Saved on this device, will sync")
+        }
+    }
+
     // MARK: - Expense bubble
 
     private func expenseBubble(_ expense: SplitExpense) -> some View {
         let moment = moment(for: expense)
 
         return SplitExpenseMomentCard(moment: moment, style: .feed)
+        .overlay(alignment: .topTrailing) { pendingSyncBadge(expense.id) }
         .onTapGesture {
             // FUSION: tap = hold the receipt. Everyone can look; editing
             // stays with the creator (dock inside, context menu here).
             HapticFeedback.light()
-            receiptExpense = expense
-        }
-        // The receipt is the expense's page — a push, not a sheet. Every
-        // feed that renders these rows lives inside the tab's stack.
-        .navigationDestination(item: $receiptExpense) { expense in
-            SplitExpenseReceiptSheet(
-                moment: self.moment(for: expense),
-                context: viewModel.groupName(for: expense.groupId).map { "Saved in \($0)" },
-                canEdit: expense.createdBy == userId && (onEditExpense != nil || onDeleteExpense != nil),
-                onEdit: { onEditExpense?(expense) },
-                onDelete: { onDeleteExpense?(expense) }
-            )
+            onOpenReceipt?(expense)
         }
         .contextMenu {
             if expense.createdBy == userId, let onEditExpense {
@@ -200,12 +210,32 @@ struct SplitActivityRow: View {
         }
     }
 
+    /// The receipt page for an expense — feed containers present this via
+    /// their own navigationDestination, safely outside any lazy stack.
+    static func receiptDestination(
+        for expense: SplitExpense,
+        userId: String,
+        viewModel: SplitViewModel,
+        onEditExpense: ((SplitExpense) -> Void)? = nil,
+        onDeleteExpense: ((SplitExpense) -> Void)? = nil
+    ) -> some View {
+        let builder = SplitActivityRow(item: .expense(expense), userId: userId, viewModel: viewModel)
+        return SplitExpenseReceiptSheet(
+            moment: builder.moment(for: expense),
+            context: viewModel.groupName(for: expense.groupId).map { "Saved in \($0)" },
+            canEdit: expense.createdBy == userId && (onEditExpense != nil || onDeleteExpense != nil),
+            onEdit: { onEditExpense?(expense) },
+            onDelete: { onDeleteExpense?(expense) }
+        )
+    }
+
     private func moment(for expense: SplitExpense) -> SplitExpenseMomentPresentation {
         let delta = expenseDelta(expense)
         let status = compactStatus(for: expense)
         return SplitExpenseMomentPresentation(
             title: expense.description,
             paidByName: expense.paidBy == userId ? "You" : firstName(displayName(for: expense.paidBy)),
+            paidByPhotoURL: viewModel.photoURL(for: expense.paidBy),
             amount: expense.amount,
             currencyCode: expense.currency,
             participantCount: expense.participants.count,
@@ -331,6 +361,16 @@ struct SplitActivityRow: View {
             isMine: isMine,
             style: .feed
         )
+        .overlay(alignment: .topLeading) { pendingSyncBadge(payment.id) }
+        .contextMenu {
+            if payment.createdBy == userId, let onDeletePayment {
+                Button(role: .destructive) {
+                    onDeletePayment(payment)
+                } label: {
+                    Label("Delete payment", systemImage: "trash")
+                }
+            }
+        }
     }
 
     private func firstName(_ name: String) -> String {
@@ -413,12 +453,21 @@ extension SplitActivityRow {
     }
 
     /// "2h ago", "Yesterday", "Mon", "Jun 3" — chat-style timestamps.
+    // Shared formatters — these rows render dozens at a time in scrolling
+    // feeds; a fresh formatter per row is a real allocation cost.
+    nonisolated(unsafe) private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .abbreviated
+        return f
+    }()
+    nonisolated(unsafe) private static let weekdayFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "EEE"; return f
+    }()
+
     static func relativeDate(_ date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            return formatter.localizedString(for: date, relativeTo: Date())
+            return relativeFormatter.localizedString(for: date, relativeTo: Date())
         }
         if calendar.isDateInYesterday(date) { return "Yesterday" }
         let days = calendar.dateComponents(
@@ -427,8 +476,7 @@ extension SplitActivityRow {
             to: calendar.startOfDay(for: Date())
         ).day ?? 99
         if days < 7 {
-            let formatter = DateFormatter(); formatter.dateFormat = "EEE"
-            return formatter.string(from: date)
+            return weekdayFormatter.string(from: date)
         }
         return date.formatted(.dateTime.month(.abbreviated).day())
     }

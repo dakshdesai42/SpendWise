@@ -1,6 +1,78 @@
 import Foundation
+import FirebaseAuth
 import FirebaseFirestore
 import SpendWiseNativeCore
+
+// MARK: - FirebaseFunctionsClient
+//
+// Minimal authenticated client for the SpendWise Cloud Functions API (the
+// Express `api` function). Every request carries a Firebase ID token and,
+// per the backend's auth middleware, a `userId` in the body that must match
+// the token's uid.
+//
+// Today it hosts one call — resolving an email to a uid for "add friend by
+// email" — kept server-side so email never has to live on the public user
+// profile document.
+enum FirebaseFunctionsClient {
+    /// Resolve an EXACT email address to a SpendWise account uid via the
+    /// backend. Returns the matched uid, or throws a user-facing error when
+    /// no account uses that email (or the network/auth is unavailable).
+    static func lookupUidByEmail(requesterUid: String, email: String) async throws -> String {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanEmail.contains("@"), cleanEmail.contains(".") else {
+            throw apiError(400, "Enter a valid email address.")
+        }
+
+        let payload: [String: Any] = ["userId": requesterUid, "email": cleanEmail]
+        let response = try await post(path: "split/lookup-email", body: payload)
+
+        guard let uid = response["uid"] as? String, !uid.isEmpty else {
+            throw apiError(404, "No SpendWise account uses that email yet. Ask your friend to sign up first.")
+        }
+        return uid
+    }
+
+    // MARK: Transport
+
+    private static func post(path: String, body: [String: Any]) async throws -> [String: Any] {
+        guard let base = SpendWiseBackendAPI.baseURL else {
+            throw apiError(500, "The app isn't configured to reach the server.")
+        }
+        guard let user = Auth.auth().currentUser else {
+            throw apiError(401, "Please sign in again to continue.")
+        }
+
+        let token = try await user.getIDToken()
+
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.timeoutInterval = 20
+
+        let (data, urlResponse) = try await URLSession.shared.data(for: request)
+        guard let http = urlResponse as? HTTPURLResponse else {
+            throw apiError(500, "Something went wrong. Please try again.")
+        }
+
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+
+        guard (200..<300).contains(http.statusCode) else {
+            // Surface the backend's own written message when present; it is
+            // already user-safe (never raw provider/internal text).
+            let message = (json["error"] as? String) ?? "Something went wrong. Please try again."
+            throw apiError(http.statusCode, message)
+        }
+        return json
+    }
+
+    private static func apiError(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "FirebaseFunctionsClient", code: code, userInfo: [
+            NSLocalizedDescriptionKey: message
+        ])
+    }
+}
 
 enum FirestoreHelpers {
     static func toDate(_ value: Any?) -> Date? {
@@ -126,6 +198,46 @@ private final class FirebaseSplitRealtimeSubscription: SplitRealtimeSubscription
     }
 }
 
+/// Merges the two settlement listeners (fromUid / toUid) into one complete
+/// answer. Holds each side's latest delivery and only emits once BOTH have
+/// arrived — a half-merged first paint would look like payments vanished.
+private final class FirebaseUserSettlementsMerger: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fromDocs: [SplitSettlement]?
+    private var toDocs: [SplitSettlement]?
+    private let onUpdate: ([SplitSettlement]) -> Void
+
+    init(onUpdate: @escaping ([SplitSettlement]) -> Void) {
+        self.onUpdate = onUpdate
+    }
+
+    func updateFrom(_ docs: [SplitSettlement]) {
+        lock.lock()
+        fromDocs = docs
+        let merged = mergedLocked()
+        lock.unlock()
+        if let merged { onUpdate(merged) }
+    }
+
+    func updateTo(_ docs: [SplitSettlement]) {
+        lock.lock()
+        toDocs = docs
+        let merged = mergedLocked()
+        lock.unlock()
+        if let merged { onUpdate(merged) }
+    }
+
+    private func mergedLocked() -> [SplitSettlement]? {
+        guard let fromDocs, let toDocs else { return nil }
+        var seen = Set<String>()
+        var merged: [SplitSettlement] = []
+        for doc in fromDocs + toDocs where seen.insert(doc.id).inserted {
+            merged.append(doc)
+        }
+        return merged.sorted { $0.createdAt > $1.createdAt }
+    }
+}
+
 private final class FirebaseSplitRealtimeBuffer: @unchecked Sendable {
     private let groupId: String
     private let queue: DispatchQueue
@@ -222,11 +334,11 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
                 buffer.updateGroup(group)
             }
 
-        // Current rules scope split expense reads to participants, not all
-        // group members. Listen to this user's visible split expenses and keep
-        // only this group's docs in the live feed.
+        // The WHOLE room's bills, live — rules grant group members read on
+        // group expenses, so the feed carries the same complete ledger the
+        // balances compute from. (Requires the rules deploy.)
         let expensesListener = db.collection("splitExpenses")
-            .whereField("participants", arrayContains: userId)
+            .whereField("groupId", isEqualTo: groupId)
             .addSnapshotListener { snapshot, error in
                 if let error {
                     buffer.fail("Couldn't keep group expenses live: \(error.localizedDescription)")
@@ -257,24 +369,134 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         ])
     }
 
+    /// EVERYTHING the user is on, live: five snapshot listeners covering
+    /// their expenses, both directions of their settlements, their groups,
+    /// their friend edges, and their amendment history. This is what makes
+    /// the Split tab update instantly — including writes by other members
+    /// and by the same account on another device — instead of waiting for
+    /// a pull-to-refresh.
+    func observeUserSplitData(
+        userId: String,
+        onUpdate: @escaping (SplitUserRealtimeUpdate) -> Void,
+        onError: @escaping (String) -> Void
+    ) -> SplitRealtimeSubscription? {
+        guard !userId.isEmpty else { return nil }
+
+        let expensesListener = db.collection("splitExpenses")
+            .whereField("participants", arrayContains: userId)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError("Couldn't keep split expenses live: \(error.localizedDescription)")
+                    return
+                }
+                guard let snapshot else { return }
+                let expenses = snapshot.documents
+                    .compactMap { Self.mapSplitExpense(id: $0.documentID, data: $0.data()) }
+                    .sorted { $0.createdAt > $1.createdAt }
+                onUpdate(.expenses(expenses))
+            }
+
+        // Firestore can't OR across fields — two settlement listeners
+        // (paid / received), merged before delivery so the consumer always
+        // sees ONE complete answer for "my settlements".
+        let settlementsMerger = FirebaseUserSettlementsMerger { onUpdate(.settlements($0)) }
+        let settlementsFromListener = db.collection("settlements")
+            .whereField("fromUid", isEqualTo: userId)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError("Couldn't keep settlements live: \(error.localizedDescription)")
+                    return
+                }
+                guard let snapshot else { return }
+                settlementsMerger.updateFrom(snapshot.documents.compactMap {
+                    Self.mapSettlement(id: $0.documentID, data: $0.data())
+                })
+            }
+        let settlementsToListener = db.collection("settlements")
+            .whereField("toUid", isEqualTo: userId)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError("Couldn't keep settlements live: \(error.localizedDescription)")
+                    return
+                }
+                guard let snapshot else { return }
+                settlementsMerger.updateTo(snapshot.documents.compactMap {
+                    Self.mapSettlement(id: $0.documentID, data: $0.data())
+                })
+            }
+
+        let groupsListener = db.collection("splitGroups")
+            .whereField("memberUids", arrayContains: userId)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError("Couldn't keep groups live: \(error.localizedDescription)")
+                    return
+                }
+                guard let snapshot else { return }
+                let groups = snapshot.documents
+                    .map { Self.mapGroup(id: $0.documentID, data: $0.data()) }
+                    .sorted { $0.createdAt > $1.createdAt }
+                onUpdate(.groups(groups))
+            }
+
+        let friendsListener = db.collection("users").document(userId)
+            .collection("friends")
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError("Couldn't keep friends live: \(error.localizedDescription)")
+                    return
+                }
+                guard let snapshot else { return }
+                onUpdate(.friends(snapshot.documents.map {
+                    Self.mapFriendEdge(id: $0.documentID, data: $0.data())
+                }))
+            }
+
+        // Same query (and index) the one-shot changeEvents() uses.
+        let eventsListener = db.collection("splitEvents")
+            .whereField("participants", arrayContains: userId)
+            .order(by: "createdAt", descending: true)
+            .limit(to: 200)
+            .addSnapshotListener { snapshot, error in
+                if let error {
+                    onError("Couldn't keep change history live: \(error.localizedDescription)")
+                    return
+                }
+                guard let snapshot else { return }
+                onUpdate(.changeEvents(snapshot.documents.compactMap {
+                    Self.mapChangeEvent(id: $0.documentID, data: $0.data())
+                }))
+            }
+
+        return FirebaseSplitRealtimeSubscription([
+            expensesListener,
+            settlementsFromListener,
+            settlementsToListener,
+            groupsListener,
+            friendsListener,
+            eventsListener,
+        ])
+    }
+
     // MARK: Friends
+
+    private static func mapFriendEdge(id: String, data: [String: Any]) -> SplitFriend {
+        // Edges written before requests existed have no status → they
+        // were instant adds, treat as accepted.
+        let status = FriendStatus(rawValue: data["status"] as? String ?? "") ?? .accepted
+        return SplitFriend(
+            friendUid: id,
+            displayName: data["displayName"] as? String ?? "Friend",
+            email: data["email"] as? String ?? "",
+            status: status,
+            photoURL: data["photoURL"] as? String
+        )
+    }
 
     func friends(userId: String) async throws -> [SplitFriend] {
         let snapshot = try await db.collection("users").document(userId)
             .collection("friends").getDocuments()
-        var edges = snapshot.documents.map { doc -> SplitFriend in
-            let data = doc.data()
-            // Edges written before requests existed have no status → they
-            // were instant adds, treat as accepted.
-            let status = FriendStatus(rawValue: data["status"] as? String ?? "") ?? .accepted
-            return SplitFriend(
-                friendUid: doc.documentID,
-                displayName: data["displayName"] as? String ?? "Friend",
-                email: data["email"] as? String ?? "",
-                status: status,
-                photoURL: data["photoURL"] as? String
-            )
-        }
+        var edges = snapshot.documents.map { Self.mapFriendEdge(id: $0.documentID, data: $0.data()) }
         guard !edges.isEmpty else { return [] }
 
         // The photo/name stored on a friend edge is a snapshot taken when the
@@ -298,22 +520,21 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
     }
 
     func sendFriendRequest(userId: String, email: String) async throws -> SplitFriend {
-        // Resolve the email to a SpendWise account.
-        let matches = try await db.collection("users")
-            .whereField("email", isEqualTo: email)
-            .limit(to: 1)
-            .getDocuments()
-        guard let friendDoc = matches.documents.first else {
-            throw NSError(domain: "FirebaseSplitService", code: 404, userInfo: [
-                NSLocalizedDescriptionKey: "No SpendWise account uses that email yet. Ask your friend to sign up first."
-            ])
-        }
-        guard friendDoc.documentID != userId else {
+        // Resolve the email to a SpendWise account via the backend. Email is
+        // NOT stored on the public user profile (a readable email field can be
+        // range-queried to harvest every user's address), so we can't query
+        // Firestore for it. The Admin SDK looks it up server-side and returns
+        // at most one match — exact email only, no enumeration.
+        let friendUid = try await FirebaseFunctionsClient.lookupUidByEmail(
+            requesterUid: userId,
+            email: email
+        )
+        guard friendUid != userId else {
             throw NSError(domain: "FirebaseSplitService", code: 400, userInfo: [
                 NSLocalizedDescriptionKey: "That's your own email."
             ])
         }
-        return try await sendFriendRequest(userId: userId, friendUid: friendDoc.documentID)
+        return try await sendFriendRequest(userId: userId, friendUid: friendUid)
     }
 
     func sendFriendRequest(userId: String, friendUid: String) async throws -> SplitFriend {
@@ -418,10 +639,14 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         // Firestore has no contains-search; prefix ranges over a few field
         // variants cover the practical cases. (Proper fix later: a lowercased
         // `searchName` field backfilled on profile writes.)
+        //
+        // Name-only: email is intentionally NOT searchable here. It no longer
+        // lives on the public profile doc, and searching by email would be an
+        // enumeration vector. To add someone by email, use add-by-email, which
+        // resolves an EXACT address through the backend.
         let lower = trimmed.lowercased()
         let capitalized = lower.prefix(1).uppercased() + lower.dropFirst()
         let prefixes: [(field: String, value: String)] = [
-            ("email", lower),
             ("displayName", trimmed),
             ("displayName", capitalized),
             ("displayName", lower),
@@ -467,6 +692,10 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
     }
 
     private static func mapSplitExpense(id: String, data: [String: Any]) -> SplitExpense? {
+        // The server integrity trigger flags bills whose shares don't
+        // reconcile with the amount. Drop them here so a forged/broken doc
+        // can never enter balance math — it simply doesn't exist to the app.
+        if data["integrityFlagged"] as? Bool == true { return nil }
         guard let amount = FirestoreHelpers.toDecimal(data["amount"]) else { return nil }
         let rawSplits = data["splitAmounts"] as? [String: Any] ?? [:]
         var splits: [String: Decimal] = [:]
@@ -559,41 +788,44 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
             .limit(to: 200)
             .getDocuments()
 
-        return snapshot.documents.compactMap { doc -> SplitChangeEvent? in
-            let data = doc.data()
-            guard let kindRaw = data["type"] as? String,
-                  let kind = SplitChangeEvent.Kind(rawValue: kindRaw),
-                  let actorUid = data["actorUid"] as? String,
-                  let currency = data["currency"] as? String,
-                  let createdAt = FirestoreHelpers.toDate(data["createdAt"]) else {
-                return nil
-            }
+        return snapshot.documents.compactMap {
+            Self.mapChangeEvent(id: $0.documentID, data: $0.data())
+        }
+    }
 
-            var deltas: [String: Decimal] = [:]
-            if let raw = data["shareDeltas"] as? [String: Any] {
-                for (uid, value) in raw {
-                    if let decimal = FirestoreHelpers.toDecimal(value) {
-                        deltas[uid] = decimal
-                    }
+    private static func mapChangeEvent(id: String, data: [String: Any]) -> SplitChangeEvent? {
+        guard let kindRaw = data["type"] as? String,
+              let kind = SplitChangeEvent.Kind(rawValue: kindRaw),
+              let actorUid = data["actorUid"] as? String,
+              let currency = data["currency"] as? String,
+              let createdAt = FirestoreHelpers.toDate(data["createdAt"]) else {
+            return nil
+        }
+
+        var deltas: [String: Decimal] = [:]
+        if let raw = data["shareDeltas"] as? [String: Any] {
+            for (uid, value) in raw {
+                if let decimal = FirestoreHelpers.toDecimal(value) {
+                    deltas[uid] = decimal
                 }
             }
-
-            return SplitChangeEvent(
-                id: doc.documentID,
-                kind: kind,
-                groupId: data["groupId"] as? String,
-                expenseId: data["expenseId"] as? String,
-                actorUid: actorUid,
-                title: data["title"] as? String ?? "",
-                previousTitle: data["previousTitle"] as? String,
-                beforeAmount: FirestoreHelpers.toDecimal(data["beforeAmount"]),
-                afterAmount: FirestoreHelpers.toDecimal(data["afterAmount"]),
-                currency: currency,
-                shareDeltas: deltas,
-                participants: data["participants"] as? [String] ?? [],
-                createdAt: createdAt
-            )
         }
+
+        return SplitChangeEvent(
+            id: id,
+            kind: kind,
+            groupId: data["groupId"] as? String,
+            expenseId: data["expenseId"] as? String,
+            actorUid: actorUid,
+            title: data["title"] as? String ?? "",
+            previousTitle: data["previousTitle"] as? String,
+            beforeAmount: FirestoreHelpers.toDecimal(data["beforeAmount"]),
+            afterAmount: FirestoreHelpers.toDecimal(data["afterAmount"]),
+            currency: currency,
+            shareDeltas: deltas,
+            participants: data["participants"] as? [String] ?? [],
+            createdAt: createdAt
+        )
     }
 
     // MARK: Settlements
@@ -633,6 +865,17 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         return profiles
     }
 
+    func groupExpenses(groupId: String) async throws -> [SplitExpense] {
+        // Single-field equality — no composite index. Readable by all group
+        // members per the rules' membership amendment.
+        let snapshot = try await db.collection("splitExpenses")
+            .whereField("groupId", isEqualTo: groupId)
+            .getDocuments()
+        return snapshot.documents
+            .compactMap { Self.mapSplitExpense(id: $0.documentID, data: $0.data()) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
     func groupSettlements(groupId: String) async throws -> [SplitSettlement] {
         // Single-field equality — no composite index needed. Readable by all
         // group members per the rules' membership check.
@@ -661,7 +904,7 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         )
     }
 
-    func addSettlement(_ settlement: SplitSettlement) async throws {
+    private static func settlementPayload(_ settlement: SplitSettlement) -> [String: Any] {
         var payload: [String: Any] = [
             "fromUid": settlement.fromUid,
             "toUid": settlement.toUid,
@@ -678,7 +921,31 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         if let groupId = settlement.groupId {
             payload["groupId"] = groupId
         }
-        try await db.collection("settlements").document(settlement.id).setData(payload)
+        return payload
+    }
+
+    func addSettlement(_ settlement: SplitSettlement) async throws {
+        try await db.collection("settlements").document(settlement.id)
+            .setData(Self.settlementPayload(settlement))
+    }
+
+    /// ALL-OR-NOTHING: a friend-level settle spans several ledgers; these
+    /// docs land in one batched commit so a mid-flight failure can never
+    /// leave half the payment recorded.
+    func addSettlements(_ settlements: [SplitSettlement]) async throws {
+        guard !settlements.isEmpty else { return }
+        let batch = db.batch()
+        for settlement in settlements {
+            batch.setData(
+                Self.settlementPayload(settlement),
+                forDocument: db.collection("settlements").document(settlement.id)
+            )
+        }
+        try await batch.commit()
+    }
+
+    func deleteSettlement(id: String) async throws {
+        try await db.collection("settlements").document(id).delete()
     }
 
     // MARK: Groups
@@ -707,7 +974,90 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
             kindRawValue: data["kind"] as? String,
             statusRawValue: data["status"] as? String,
             closedAt: FirestoreHelpers.toDate(data["closedAt"]),
-            closedBy: data["closedBy"] as? String
+            closedBy: data["closedBy"] as? String,
+            startDate: FirestoreHelpers.toDate(data["startDate"]),
+            endDate: FirestoreHelpers.toDate(data["endDate"]),
+            plannedCosts: (data["plannedCosts"] as? [[String: Any]]).map { raw in
+                raw.compactMap { item -> GroupPlannedCost? in
+                    guard let id = item["id"] as? String,
+                          let name = item["name"] as? String,
+                          let amount = FirestoreHelpers.toDecimal(item["amount"]) else { return nil }
+                    return GroupPlannedCost(
+                        id: id,
+                        name: name,
+                        amount: amount,
+                        dueDate: FirestoreHelpers.toDate(item["dueDate"]),
+                        addedBy: item["addedBy"] as? String ?? ""
+                    )
+                }
+            },
+            simplifyDebts: data["simplifyDebts"] as? Bool
+        )
+    }
+
+    func importSplitHistory(
+        group: SplitGroup,
+        expenses: [SplitExpense],
+        settlements: [SplitSettlement]
+    ) async throws {
+        // The group first (rules validate consented roster on create)…
+        try await createGroup(group)
+
+        // …then history in batches of ≤450 writes, HISTORICAL dates intact.
+        var writes: [(collection: String, id: String, data: [String: Any])] = []
+
+        for expense in expenses {
+            var payload: [String: Any] = [
+                "description": expense.description,
+                "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
+                "currency": expense.currency,
+                "paidBy": expense.paidBy,
+                "participants": expense.participants,
+                "splitAmounts": expense.splitAmounts.mapValues { FirestoreHelpers.toFirestoreNumber($0) },
+                "createdBy": expense.createdBy,
+                "createdAt": Timestamp(date: expense.createdAt),
+                "settlementCurrency": expense.resolvedSettlementCurrency,
+                "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(expense.resolvedRate),
+            ]
+            if let groupId = expense.groupId { payload["groupId"] = groupId }
+            writes.append(("splitExpenses", expense.id, payload))
+        }
+        for settlement in settlements {
+            var payload: [String: Any] = [
+                "fromUid": settlement.fromUid,
+                "toUid": settlement.toUid,
+                "amount": FirestoreHelpers.toFirestoreNumber(settlement.amount),
+                "currency": settlement.currency,
+                "createdBy": settlement.createdBy,
+                "createdAt": Timestamp(date: settlement.createdAt),
+                "settlementCurrency": settlement.resolvedSettlementCurrency,
+                "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(settlement.resolvedRate),
+            ]
+            if let note = settlement.note { payload["note"] = note }
+            if let groupId = settlement.groupId { payload["groupId"] = groupId }
+            writes.append(("settlements", settlement.id, payload))
+        }
+
+        for chunk in stride(from: 0, to: writes.count, by: 450).map({ Array(writes[$0..<min($0 + 450, writes.count)]) }) {
+            let batch = db.batch()
+            for write in chunk {
+                batch.setData(write.data, forDocument: db.collection(write.collection).document(write.id))
+            }
+            try await batch.commit()
+        }
+    }
+
+    func mutedGroupIds(userId: String) async throws -> [String] {
+        let doc = try await db.collection("users").document(userId).getDocument()
+        return doc.data()?["mutedGroupIds"] as? [String] ?? []
+    }
+
+    func setGroupMuted(userId: String, groupId: String, muted: Bool) async throws {
+        try await db.collection("users").document(userId).setData(
+            ["mutedGroupIds": muted
+                ? FieldValue.arrayUnion([groupId])
+                : FieldValue.arrayRemove([groupId])],
+            merge: true
         )
     }
 
@@ -772,23 +1122,32 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         }
     }
 
-    func updateGroup(_ group: SplitGroup) async throws {
-        // Resolve fresh display names for the (possibly changed) roster, same
-        // as createGroup, so member names never go stale.
-        let profilesByUid = try await userSnapshots(uids: group.memberUids)
-        var memberNames = group.memberNames
-        for uid in group.memberUids {
-            if let profile = profilesByUid[uid] {
-                memberNames[uid] = profile.displayName
-            }
-        }
-
+    func updateGroup(_ group: SplitGroup, rosterChanged: Bool = true) async throws {
+        // LEAN WRITE: only a roster change needs the expensive path — refetch
+        // fresh member profiles, rewrite the whole memberNames map, and sync
+        // friend edges. A preference/presentation edit (rename, budget, mute,
+        // dates, simplify, planned costs) leaves the roster untouched, so we
+        // skip the profile round-trip and don't rewrite memberUids/memberNames
+        // at all (merge:true leaves the server's values in place). That turns
+        // a mute toggle from "read every member's profile + rewrite the full
+        // doc" into a tiny single-field write.
         var payload: [String: Any] = [
             "name": group.name,
-            "memberUids": group.memberUids,
-            "memberNames": memberNames,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
+
+        var profilesByUid: [String: SplitUserSnapshot] = [:]
+        if rosterChanged {
+            profilesByUid = try await userSnapshots(uids: group.memberUids)
+            var memberNames = group.memberNames
+            for uid in group.memberUids {
+                if let profile = profilesByUid[uid] {
+                    memberNames[uid] = profile.displayName
+                }
+            }
+            payload["memberUids"] = group.memberUids
+            payload["memberNames"] = memberNames
+        }
         // Use FieldValue.delete() so clearing a field (e.g. removing a budget)
         // actually removes it rather than leaving a stale value.
         payload["currency"] = group.currency ?? FieldValue.delete()
@@ -796,10 +1155,30 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         payload["coverPhotoURL"] = group.coverPhotoURL ?? FieldValue.delete()
         payload["budget"] = group.budget.map { FirestoreHelpers.toFirestoreNumber($0) } ?? FieldValue.delete()
         payload["kind"] = group.kindRawValue ?? FieldValue.delete()
+        payload["startDate"] = group.startDate.map { Timestamp(date: $0) } ?? FieldValue.delete()
+        payload["endDate"] = group.endDate.map { Timestamp(date: $0) } ?? FieldValue.delete()
+        payload["simplifyDebts"] = group.simplifyDebts ?? FieldValue.delete()
+        payload["plannedCosts"] = group.plannedCosts.map { costs in
+            costs.map { cost -> [String: Any] in
+                var raw: [String: Any] = [
+                    "id": cost.id,
+                    "name": cost.name,
+                    "amount": FirestoreHelpers.toFirestoreNumber(cost.amount),
+                    "addedBy": cost.addedBy,
+                ]
+                if let dueDate = cost.dueDate {
+                    raw["dueDate"] = Timestamp(date: dueDate)
+                }
+                return raw
+            }
+        } ?? FieldValue.delete()
 
         try await db.collection("splitGroups").document(group.id).setData(payload, merge: true)
 
-        // Newly added members become mutual friends, same as at creation.
+        // Friend-edge sync only matters when the roster changed (a newly
+        // added member becomes a mutual friend). A preference edit skips this
+        // entirely — no reads, no writes, no wasted round-trips.
+        guard rosterChanged else { return }
         do {
             try await ensureAcceptedFriendEdges(for: group, profilesByUid: profilesByUid)
         } catch {

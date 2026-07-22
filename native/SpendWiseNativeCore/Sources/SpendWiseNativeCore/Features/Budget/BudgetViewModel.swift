@@ -420,7 +420,7 @@ public final class BudgetViewModel {
             calendar: calendar,
             // ONE FINANCIAL BRAIN: Budget's forecast honours the same payday
             // Home and Plan already use — no conflicting advice.
-            paydayDay: CashflowMemoryStore.shared.profile.paydayDay
+            paydayDay: CashflowMemoryStore.shared.profile.primaryPaydayDay
         )
         insights = BudgetInsightsCalculator.calculate(
             month: month,

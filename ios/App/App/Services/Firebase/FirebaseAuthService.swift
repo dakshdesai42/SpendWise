@@ -21,11 +21,12 @@ final class FirebaseAuthService: AuthActionService {
             throw NSError(domain: "FirebaseAuthService", code: 404,
                           userInfo: [NSLocalizedDescriptionKey: "Profile not found."])
         }
-        let storedEmail = (data["email"] as? String ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
 
-        reconcileAuthEmailInBackground(userId: userId, storedEmail: storedEmail)
+        // Email is NOT stored on the (world-readable) profile doc — it lives
+        // only in Firebase Auth. Read the signed-in user's OWN address from
+        // there for display; other users' emails are never exposed.
+        let authEmail = (Auth.auth().currentUser?.uid == userId ? Auth.auth().currentUser?.email : nil)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         // Backward compatibility: try "currency" first, fall back to legacy fields
         let currency = data["currency"] as? String
@@ -35,7 +36,7 @@ final class FirebaseAuthService: AuthActionService {
         return UserProfile(
             id: userId,
             displayName: data["displayName"] as? String ?? "User",
-            email: data["email"] as? String ?? "",
+            email: authEmail,
             currency: currency,
             photoURL: data["photoURL"] as? String,
             currentStreak: (data["currentStreak"] as? NSNumber)?.intValue ?? 0,
@@ -56,21 +57,6 @@ final class FirebaseAuthService: AuthActionService {
             payload["lastLogDate"] = Timestamp(date: lastLogDate)
         }
         try await db.collection("users").document(userId).setData(payload, merge: true)
-    }
-
-    /// Keeps the Firestore copy of the email in sync with Firebase Auth
-    /// (e.g. after a verified email change) without blocking startup.
-    /// Best-effort: failures are ignored and retried on the next launch.
-    private func reconcileAuthEmailInBackground(userId: String, storedEmail: String) {
-        Task { [weak self] in
-            guard let self else { return }
-            guard let liveEmail = try? await self.currentEmailFromAuthIfAvailable(userId: userId),
-                  !liveEmail.isEmpty, liveEmail != storedEmail else { return }
-            try? await self.db.collection("users").document(userId).setData([
-                "email": liveEmail,
-                "updatedAt": FieldValue.serverTimestamp(),
-            ], merge: true)
-        }
     }
 
     func updateProfile(
@@ -120,13 +106,13 @@ final class FirebaseAuthService: AuthActionService {
             try await updateDisplayName(for: user, to: cleanDisplayName)
         }
 
-        var updateData: [String: Any] = [
+        // Email is never written to the (world-readable) profile doc — it
+        // lives only in Firebase Auth, updated via the verified email-change
+        // flow above. Only display fields are persisted here.
+        let updateData: [String: Any] = [
             "displayName": cleanDisplayName,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
-        if !isEmailChangeRequested {
-            updateData["email"] = cleanEmail
-        }
         try await userRef.setData(updateData, merge: true)
 
         return ProfileUpdateResult(
@@ -246,9 +232,10 @@ final class FirebaseAuthService: AuthActionService {
         changeRequest.displayName = displayName
         try await changeRequest.commitChanges()
 
+        // No `email` here: it lives only in Firebase Auth, never on the
+        // world-readable profile doc.
         try await db.collection("users").document(uid).setData([
             "displayName": displayName,
-            "email": email,
             "currency": currency,
             "currentStreak": 0,
             "longestStreak": 0,
@@ -281,13 +268,12 @@ final class FirebaseAuthService: AuthActionService {
         let user = result.user
         let uid = user.uid
 
-        // Apple only shares name/email on the FIRST authorization — persist
-        // them now or lose them. Prefer what Apple gave us, fall back to
-        // whatever Firebase already has.
+        // Apple only shares the name on the FIRST authorization — persist it
+        // now or lose it. Email is handled by Firebase Auth itself and is
+        // never copied onto the world-readable profile doc.
         let resolvedName = displayName
             ?? user.displayName
             ?? "SpendWise User"
-        let resolvedEmail = (email ?? user.email ?? "").lowercased()
 
         if user.displayName == nil, displayName != nil {
             let changeRequest = user.createProfileChangeRequest()
@@ -304,7 +290,6 @@ final class FirebaseAuthService: AuthActionService {
             let defaultCurrency = Locale.current.currency?.identifier ?? "USD"
             try await userRef.setData([
                 "displayName": resolvedName,
-                "email": resolvedEmail,
                 "currency": defaultCurrency,
                 "currentStreak": 0,
                 "longestStreak": 0,
@@ -319,7 +304,6 @@ final class FirebaseAuthService: AuthActionService {
             // profile fresh without clobbering unrelated fields.
             var update: [String: Any] = ["updatedAt": FieldValue.serverTimestamp()]
             if let displayName { update["displayName"] = displayName }
-            if !resolvedEmail.isEmpty { update["email"] = resolvedEmail }
             try await userRef.setData(update, merge: true)
         }
 
@@ -359,24 +343,6 @@ final class FirebaseAuthService: AuthActionService {
                 }
             }
         }
-    }
-
-    private func currentEmailFromAuthIfAvailable(userId: String) async throws -> String? {
-        guard let user = Auth.auth().currentUser, user.uid == userId else {
-            return nil
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            user.reload { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: ())
-                }
-            }
-        }
-        return user.email?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
     }
 
     private func updateDisplayName(for user: User, to displayName: String) async throws {

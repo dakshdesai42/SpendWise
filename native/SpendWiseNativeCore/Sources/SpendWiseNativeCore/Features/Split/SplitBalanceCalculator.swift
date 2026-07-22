@@ -119,35 +119,180 @@ public enum SettlementSuggestionCalculator {
     /// Debt simplification is only meaningful within a single currency, so
     /// callers run this once per settlement currency and pass `currency` to
     /// stamp the resulting transfers.
+    /// GUARANTEED-FEWEST payment plan (for any realistic roster).
+    ///
+    /// The minimum number of payments has a closed form: split the people
+    /// into as many disjoint "pockets" as possible — subsets whose nets sum
+    /// to zero on their own — and each pocket of k people settles with k−1
+    /// payments. Minimum = people − (max pockets). Finding that split is
+    /// NP-hard in general, but groups cap at 10 members, so an exact
+    /// subset-DP over bitmasks is microseconds. Rosters beyond
+    /// `maxExactPartitionSize` (or ledgers whose dust defeats the exact
+    /// zero test) fall back to the consolidation heuristic, which is
+    /// within-one-of-optimal in practice and ≤ (people − 1) always.
+    ///
+    /// Inside each pocket, payments are ROUTED with the consolidation
+    /// matcher: exact twins first (one payment retires two people), then
+    /// the smallest open position cleared IN FULL against the largest on
+    /// the opposite side — so small players always finish with a single
+    /// transaction and only the biggest positions ever split.
+    ///
+    /// Fully deterministic (canonical ordering + fixed tie-breaks): every
+    /// device derives the identical plan from the same ledger, which
+    /// matters because settles are recorded against the displayed rows.
     public static func suggestTransfers(
         netPositions: [String: Decimal],
         currency: String = ""
     ) -> [SuggestedTransfer] {
-        var creditors = netPositions.filter { $0.value > 0 }
-            .sorted { $0.value > $1.value }
-            .map { (uid: $0.key, remaining: $0.value) }
-        var debtors = netPositions.filter { $0.value < 0 }
-            .sorted { $0.value < $1.value }
-            .map { (uid: $0.key, remaining: -$0.value) }
+        // Canonical position list: magnitude descending, uid tiebreak.
+        var positions = netPositions
+            .filter { abs(($0.value as NSDecimalNumber).doubleValue) >= 0.005 }
+            .map { (uid: $0.key, net: $0.value) }
+        positions.sort {
+            let l = abs(($0.net as NSDecimalNumber).doubleValue)
+            let r = abs(($1.net as NSDecimalNumber).doubleValue)
+            return l == r ? $0.uid < $1.uid : l > r
+        }
+        guard positions.count > 1 else { return [] }
+
+        if positions.count <= maxExactPartitionSize,
+           let pockets = optimalZeroSumPockets(positions) {
+            var transfers: [SuggestedTransfer] = []
+            for pocket in pockets {
+                transfers.append(contentsOf: matchWithinPocket(pocket, currency: currency))
+            }
+            return transfers
+        }
+        return matchWithinPocket(positions, currency: currency)
+    }
+
+    /// Exact search is O(3^n); 14 positions ≈ 4.8M submask steps — instant,
+    /// and far above the 10-member group cap. Beyond this, fall back.
+    private static let maxExactPartitionSize = 14
+
+    /// Maximum partition of the positions into zero-sum pockets, or nil if
+    /// no full partition exists under the exact cent test (rounding dust) —
+    /// callers then use the tolerant heuristic on the whole set.
+    private static func optimalZeroSumPockets(
+        _ positions: [(uid: String, net: Decimal)]
+    ) -> [[(uid: String, net: Decimal)]]? {
+        let count = positions.count
+        let cents = positions.map { Int((($0.net as NSDecimalNumber).doubleValue * 100).rounded()) }
+        let full = (1 << count) - 1
+
+        // Subset sums, built incrementally from each mask minus its lowest bit.
+        var sum = [Int](repeating: 0, count: full + 1)
+        for mask in 1...full {
+            let low = mask.trailingZeroBitCount
+            sum[mask] = sum[mask & (mask - 1)] + cents[low]
+        }
+
+        // best[mask] = max zero-sum pockets exactly covering `mask`.
+        // Anchoring every candidate pocket on the mask's lowest bit makes
+        // this a partition (each person in exactly one pocket) and keeps the
+        // enumeration deterministic; first maximum found wins ties.
+        var best = [Int](repeating: -1, count: full + 1)
+        var choice = [Int](repeating: 0, count: full + 1)
+        best[0] = 0
+        for mask in 1...full {
+            let lowBit = 1 << mask.trailingZeroBitCount
+            var sub = mask
+            while sub > 0 {
+                if sub & lowBit != 0, sum[sub] == 0, best[mask ^ sub] >= 0 {
+                    let candidate = best[mask ^ sub] + 1
+                    if candidate > best[mask] {
+                        best[mask] = candidate
+                        choice[mask] = sub
+                    }
+                }
+                sub = (sub - 1) & mask
+            }
+        }
+        guard best[full] > 0 else { return nil }
+
+        var pockets: [[(uid: String, net: Decimal)]] = []
+        var mask = full
+        while mask != 0 {
+            let sub = choice[mask]
+            var pocket: [(uid: String, net: Decimal)] = []
+            for index in 0..<count where sub & (1 << index) != 0 {
+                pocket.append(positions[index])
+            }
+            pockets.append(pocket)
+            mask ^= sub
+        }
+        return pockets
+    }
+
+    /// Consolidation matcher for one zero-sum(±dust) set of positions:
+    /// exact twins first, then smallest-in-full-against-largest. Retires at
+    /// least one person per payment → ≤ (people − 1) payments.
+    private static func matchWithinPocket(
+        _ positions: [(uid: String, net: Decimal)],
+        currency: String
+    ) -> [SuggestedTransfer] {
+        let penny = Decimal(string: "0.01")!
+        var creditors = positions.filter { $0.net > 0 }
+            .map { (uid: $0.uid, remaining: $0.net) }
+        var debtors = positions.filter { $0.net < 0 }
+            .map { (uid: $0.uid, remaining: -$0.net) }
+
+        func sortDescending(_ pool: inout [(uid: String, remaining: Decimal)]) {
+            pool.sort { $0.remaining == $1.remaining ? $0.uid < $1.uid : $0.remaining > $1.remaining }
+        }
 
         var transfers: [SuggestedTransfer] = []
-        var creditorIndex = 0
-        var debtorIndex = 0
+        while true {
+            creditors.removeAll { $0.remaining < penny }
+            debtors.removeAll { $0.remaining < penny }
+            guard !creditors.isEmpty, !debtors.isEmpty else { break }
+            sortDescending(&creditors)
+            sortDescending(&debtors)
 
-        while creditorIndex < creditors.count, debtorIndex < debtors.count {
-            let payment = min(creditors[creditorIndex].remaining, debtors[debtorIndex].remaining)
-            if payment > 0 {
+            // Phase 1 — exact twins (within a rounding penny).
+            var matchedTwin = false
+            twinScan: for debtorIndex in debtors.indices {
+                for creditorIndex in creditors.indices {
+                    let difference = debtors[debtorIndex].remaining - creditors[creditorIndex].remaining
+                    if abs((difference as NSDecimalNumber).doubleValue) < 0.01 {
+                        transfers.append(SuggestedTransfer(
+                            fromUid: debtors[debtorIndex].uid,
+                            toUid: creditors[creditorIndex].uid,
+                            amount: debtors[debtorIndex].remaining,
+                            currency: currency
+                        ))
+                        creditors.remove(at: creditorIndex)
+                        debtors.remove(at: debtorIndex)
+                        matchedTwin = true
+                        break twinScan
+                    }
+                }
+            }
+            if matchedTwin { continue }
+
+            // Phase 2 — the smallest open position clears in full against
+            // the largest position on the opposite side.
+            let smallestDebtor = debtors[debtors.count - 1]
+            let smallestCreditor = creditors[creditors.count - 1]
+            if smallestDebtor.remaining <= smallestCreditor.remaining {
                 transfers.append(SuggestedTransfer(
-                    fromUid: debtors[debtorIndex].uid,
-                    toUid: creditors[creditorIndex].uid,
-                    amount: payment,
+                    fromUid: smallestDebtor.uid,
+                    toUid: creditors[0].uid,
+                    amount: smallestDebtor.remaining,
                     currency: currency
                 ))
+                creditors[0].remaining -= smallestDebtor.remaining
+                debtors.removeLast()
+            } else {
+                transfers.append(SuggestedTransfer(
+                    fromUid: debtors[0].uid,
+                    toUid: smallestCreditor.uid,
+                    amount: smallestCreditor.remaining,
+                    currency: currency
+                ))
+                debtors[0].remaining -= smallestCreditor.remaining
+                creditors.removeLast()
             }
-            creditors[creditorIndex].remaining -= payment
-            debtors[debtorIndex].remaining -= payment
-            if creditors[creditorIndex].remaining <= 0 { creditorIndex += 1 }
-            if debtors[debtorIndex].remaining <= 0 { debtorIndex += 1 }
         }
         return transfers
     }

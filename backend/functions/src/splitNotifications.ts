@@ -4,7 +4,11 @@ import {
   onDocumentDeleted,
   onDocumentUpdated,
 } from 'firebase-functions/v2/firestore';
-import { PushNotificationPayload, sendNotificationToUser } from './utils/pushNotifications';
+import {
+  PushNotificationPayload,
+  runNotificationFanOut,
+  sendNotificationToUser,
+} from './utils/pushNotifications';
 
 type Data = Record<string, unknown>;
 
@@ -104,10 +108,11 @@ export const notifySplitExpenseCreated = onDocumentCreated(
       groupId ? splitGroupName(groupId) : Promise.resolve(undefined),
     ]);
 
-    await Promise.all(
+    await runNotificationFanOut(
+      'split-expense-created',
       unique(participants)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) => {
+        .map((uid) => () => {
           const share = splitAmounts[uid] ?? 0;
           const title = groupName ? `${groupName}: new split` : 'New split expense';
           return sendSplitNotification(uid, {
@@ -157,15 +162,26 @@ export const notifySplitExpenseDeleted = onDocumentDeleted(
       return;
     }
 
+    // Group-teardown cascade: if the group doc is already gone, this delete
+    // came from `cleanupDeletedGroupLedger`. Members got exactly one
+    // "group was removed" push — don't follow it with one per bill.
+    if (groupId) {
+      const group = await getFirestore().collection('splitGroups').doc(groupId).get();
+      if (!group.exists) {
+        return;
+      }
+    }
+
     const [actor, groupName] = await Promise.all([
       profile(createdBy),
       groupId ? splitGroupName(groupId) : Promise.resolve(undefined),
     ]);
 
-    await Promise.all(
+    await runNotificationFanOut(
+      'split-expense-deleted',
       unique(participants)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) =>
+        .map((uid) => () =>
           sendSplitNotification(uid, {
             title: groupName ? `${groupName}: split removed` : 'Split expense removed',
             body: `${actor.displayName} removed "${description}".`,
@@ -253,10 +269,11 @@ export const notifySplitGroupCreated = onDocumentCreated(
     }
 
     const creator = await profile(createdBy);
-    await Promise.all(
+    await runNotificationFanOut(
+      'split-group-created',
       unique(memberUids)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) =>
+        .map((uid) => () =>
           sendSplitNotification(uid, {
             title: `Added to ${groupName}`,
             body: `${creator.displayName} added you to a Split group with ${memberUids.length} members.`,
@@ -291,10 +308,11 @@ export const notifySplitGroupDeleted = onDocumentDeleted(
     }
 
     const creator = await profile(createdBy);
-    await Promise.all(
+    await runNotificationFanOut(
+      'split-group-deleted',
       unique(memberUids)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) =>
+        .map((uid) => () =>
           sendSplitNotification(uid, {
             title: `${groupName} was removed`,
             body: `${creator.displayName} deleted the Split group.`,
@@ -334,13 +352,13 @@ export const notifySplitGroupMembersChanged = onDocumentUpdated(
     const removedMembers = [...beforeMembers].filter((uid) => !afterMembers.has(uid));
 
     const actor = actorUid ? await profile(actorUid) : { displayName: 'Someone' };
-    const tasks: Promise<unknown>[] = [];
+    const tasks: Array<() => Promise<unknown>> = [];
 
     for (const uid of unique(addedMembers)) {
       if (!uid || uid === actorUid) {
         continue;
       }
-      tasks.push(
+      tasks.push(() =>
         sendSplitNotification(uid, {
           title: `Added to ${groupName}`,
           body: `${actor.displayName} added you to "${groupName}".`,
@@ -357,7 +375,7 @@ export const notifySplitGroupMembersChanged = onDocumentUpdated(
       if (!uid || uid === actorUid) {
         continue;
       }
-      tasks.push(
+      tasks.push(() =>
         sendSplitNotification(uid, {
           title: `Removed from ${groupName}`,
           body: `${actor.displayName} removed you from "${groupName}".`,
@@ -382,7 +400,7 @@ export const notifySplitGroupMembersChanged = onDocumentUpdated(
         if (!uid || uid === actorUid) {
           continue;
         }
-        tasks.push(
+        tasks.push(() =>
           sendSplitNotification(uid, {
             title: 'Group renamed',
             body: `${actor.displayName} renamed "${beforeName}" to "${groupName}".`,
@@ -396,7 +414,7 @@ export const notifySplitGroupMembersChanged = onDocumentUpdated(
       }
     }
 
-    await Promise.all(tasks);
+    await runNotificationFanOut('split-group-members-changed', tasks);
   }
 );
 

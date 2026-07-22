@@ -241,6 +241,102 @@ public enum SkeletonView {
         }
     }
 
+    // MARK: - Split Skeletons
+
+    /// A group card skeleton (cover tile + name + balance line).
+    public struct GroupCard: View {
+        public init() {}
+
+        public var body: some View {
+            HStack(spacing: SpendWiseSpacing.md) {
+                RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
+                    .fill(SpendWiseColors.surface)
+                    .frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 7) {
+                    Bar(width: 140, height: 15)
+                    Bar(width: 90, height: 11)
+                }
+                Spacer()
+                Bar(width: 64, height: 15)
+            }
+            .padding(SpendWiseSpacing.lg)
+            .background(SpendWiseColors.surface.opacity(0.5))
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
+        }
+    }
+
+    /// The full Split tab cold-load scaffold: status strip, a couple of group
+    /// cards, then a few activity rows — shaped like the real page so the
+    /// content appears to "resolve" rather than pop in from a blank screen.
+    public struct SplitScaffold: View {
+        public init() {}
+
+        public var body: some View {
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                Card(height: 60, cornerRadius: SpendWiseRadius.lg)   // status strip
+
+                SectionHeader()
+                VStack(spacing: SpendWiseSpacing.sm) {
+                    GroupCard()
+                    GroupCard()
+                }
+
+                SectionHeader()
+                VStack(spacing: SpendWiseSpacing.sm) {
+                    ExpenseRow()
+                    ExpenseRow()
+                    ExpenseRow()
+                }
+            }
+            .accessibilityLabel("Loading shared expenses")
+        }
+    }
+
+    /// Group-detail cold-load scaffold: cover hero, a balance card, activity.
+    public struct GroupDetailScaffold: View {
+        public init() {}
+
+        public var body: some View {
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                Card(height: 180, cornerRadius: SpendWiseRadius.xl)   // cover hero
+                Card(height: 92, cornerRadius: SpendWiseRadius.lg)    // balance card
+                SectionHeader()
+                VStack(spacing: SpendWiseSpacing.sm) {
+                    ExpenseRow()
+                    ExpenseRow()
+                    ExpenseRow()
+                }
+            }
+            .accessibilityLabel("Loading group")
+        }
+    }
+
+    /// The full Home cold-load scaffold, shaped like the real dashboard —
+    /// hero, budget card, a row of stat cards, then recent activity — so Home
+    /// resolves in place instead of showing a spinner (which read as slower
+    /// and less premium than the rest of the app's skeleton loads).
+    public struct DashboardScaffold: View {
+        public init() {}
+
+        public var body: some View {
+            VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                DashboardHero()
+                BudgetProgressCard()
+                HStack(spacing: SpendWiseSpacing.md) {
+                    StatCard()
+                    StatCard()
+                }
+                SectionHeader()
+                VStack(spacing: SpendWiseSpacing.sm) {
+                    ExpenseRow()
+                    ExpenseRow()
+                    ExpenseRow()
+                }
+            }
+            .accessibilityLabel("Opening Home")
+        }
+    }
+
     /// Chart placeholder skeleton.
     public struct ChartPlaceholder: View {
         public init() {}

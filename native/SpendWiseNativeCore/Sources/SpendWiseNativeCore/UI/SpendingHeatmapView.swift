@@ -41,7 +41,7 @@ public struct SpendingHeatmapView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+        .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
         #endif
         .task { await viewModel.load(userId: userId) }
         .sheet(isPresented: $showDaySheet) {

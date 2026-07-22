@@ -19,6 +19,15 @@ public struct NativeSplitView: View {
     /// One page, no lenses: status → what needs you → groups → friends →
     /// recent. The full activity feed is a pushed screen, not a tab.
     @State private var showAllActivity = false
+    /// Rendered slice of the activity feed; grows on scroll so imported
+    /// histories are fully reachable.
+    @State private var visibleFeedCount = 30
+    /// Duplicate-payment cluster awaiting removal confirmation.
+    @State private var confirmingDuplicateCluster: SplitViewModel.DuplicatePaymentCluster?
+    /// Hardened button contract: re-entry lockout, confirm-after-success,
+    /// never-silent failure. Every fallible mutation on this screen routes
+    /// through here so no tap resolves without a confirmation or an error.
+    @State private var actions = SplitActionRunner()
     /// Top-left avatar cluster tapped → friends drawer.
     @State private var showFriendsList = false
     /// Which pane of the friends drawer is showing.
@@ -33,8 +42,13 @@ public struct NativeSplitView: View {
     @State private var showAddFriend = false
     @State private var showCreateGroup = false
     @State private var settleTarget: FriendBalance?
+    /// "Why?" for a Settle Up row — where that balance comes from.
+    @State private var explanationTarget: BalanceExplanationPresentation?
     @State private var selectedGroup: SplitGroup?
     @State private var showPastGroups = false
+    /// Receipt push for feed rows — owned here, outside the lazy stack.
+    @State private var feedReceiptExpense: SplitExpense?
+    @State private var showSplitwiseImport = false
     // Drawer → next-surface handoffs, consumed in the drawer's onDismiss.
     @State private var pendingFriendFromDrawer: SplitFriend?
     @State private var pendingAddFriendFromDrawer = false
@@ -48,6 +62,12 @@ public struct NativeSplitView: View {
     @State private var hasSeededActivityMotion = false
     @State private var knownActivityIDs: Set<String> = []
     @State private var landingActivityID: String?
+    /// Zoom-transition namespace: the tapped group card morphs into the
+    /// detail hero instead of the screen cross-fading.
+    @Namespace private var groupZoom
+    #if canImport(Network)
+    @State private var networkMonitor = NetworkMonitor.shared
+    #endif
 
     /// Deep-link request: "open this group as soon as you can". Consumed
     /// (set back to nil) once the group sheet is presented.
@@ -69,6 +89,15 @@ public struct NativeSplitView: View {
         self.onUploadGroupPhoto = onUploadGroupPhoto
     }
 
+    /// "As of 9:41 AM" for a snapshot saved today; adds the date once the
+    /// snapshot is older — a stale Tuesday paint must not read as "today".
+    static func asOfLabel(_ savedAt: Date) -> String {
+        if Calendar.current.isDateInToday(savedAt) {
+            return "As of \(savedAt.formatted(date: .omitted, time: .shortened))"
+        }
+        return "As of \(savedAt.formatted(date: .abbreviated, time: .shortened))"
+    }
+
     /// Fulfils a pending open-group request once the roster is loaded.
     private func fulfilGroupRequestIfPossible() {
         guard let requested = openGroupIdRequest,
@@ -84,13 +113,27 @@ public struct NativeSplitView: View {
                     VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
                         statusStrip
 
-                        if viewModel.isLoading && viewModel.expenses.isEmpty && viewModel.friends.isEmpty {
-                            ScreenStatusBanner("Loading shared expenses", style: .info, isLoading: true)
+                        // CACHE HONESTY: this frame is a disk snapshot the
+                        // network hasn't reconfirmed yet. Say so — quietly,
+                        // one caption line, gone the moment fresh data lands.
+                        if let savedAt = viewModel.cachedPaintSavedAt {
+                            Text(Self.asOfLabel(savedAt))
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
+
+                        // Cold load: a scaffold shaped like the real page, so
+                        // content resolves in place instead of popping from a
+                        // spinner. Only shows on a true empty cold open — the
+                        // snapshot cache paints instantly whenever it can.
+                        if viewModel.isLoading && viewModel.expenses.isEmpty && viewModel.friends.isEmpty && viewModel.groups.isEmpty {
+                            SkeletonView.SplitScaffold()
                         } else if let error = viewModel.errorMessage {
                             ScreenErrorBanner(error)
                         }
 
-                        if viewModel.friends.isEmpty && viewModel.expenses.isEmpty && !viewModel.isLoading {
+                        if viewModel.friends.isEmpty && viewModel.expenses.isEmpty && viewModel.groups.isEmpty && !viewModel.isLoading {
                             EmptyStateView(
                                 icon: "person.2",
                                 iconTint: SpendWiseColors.accentBlue,
@@ -108,6 +151,8 @@ public struct NativeSplitView: View {
                             // behind the toolbar button — groups ARE the page.
                             attentionBlock
                             groupsBlock
+                                .spendWisePrefetchImages(avatarPrefetchURLs, targetSize: 64)
+                                .spendWisePrefetchImages(coverPrefetchURLs, targetSize: 640)
                             recentActivityPreview
                         }
 
@@ -124,8 +169,17 @@ public struct NativeSplitView: View {
                     await viewModel.load(userId: userId)
                 }
                 .task {
-                    await viewModel.load(userId: userId)
+                    // Appear path: throttled — tab switches must not re-run
+                    // the full fetch fan-out every time (CPU + radio heat).
+                    await viewModel.load(userId: userId, force: false)
                 }
+                #if canImport(Network)
+                // Signal returns → land everything parked offline, now.
+                .onChange(of: networkMonitor.isConnected) { _, connected in
+                    guard connected else { return }
+                    Task { await viewModel.flushPendingWrites(userId: userId, force: true) }
+                }
+                #endif
                 .onAppear {
                     seedActivityMotionStateIfNeeded()
                 }
@@ -177,6 +231,7 @@ public struct NativeSplitView: View {
                         toastManager: toastManager,
                         onUploadGroupPhoto: onUploadGroupPhoto
                     )
+                    .navigationTransition(.zoom(sourceID: group.id, in: groupZoom))
                 }
                 .sheet(item: $settleTarget) { balance in
                     SettleUpSheet(
@@ -190,6 +245,11 @@ public struct NativeSplitView: View {
                     .presentationDetents([.large])
                     .presentationDragIndicator(.hidden)
                 }
+                .sheet(item: $explanationTarget) { presentation in
+                    BalanceExplanationSheet(presentation: presentation)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.hidden)
+                }
                 .navigationDestination(item: $selectedFriend) { friend in
                     FriendDetailView(
                         viewModel: viewModel,
@@ -198,6 +258,17 @@ public struct NativeSplitView: View {
                         currencyCode: currencyCode,
                         toastManager: toastManager
                     )
+                }
+                .sheet(isPresented: $showSplitwiseImport) {
+                    SplitwiseImportSheet(
+                        viewModel: viewModel,
+                        userId: userId,
+                        onImported: { name in
+                            toastManager?.show("\(name) imported from Splitwise", style: .success)
+                        }
+                    )
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.hidden)
                 }
                 .sheet(isPresented: $showFriendsList, onDismiss: {
                     if let friend = pendingFriendFromDrawer {
@@ -229,6 +300,20 @@ public struct NativeSplitView: View {
             .spendWiseLargeNavigationTitle("Split")
             .toolbar {
                 #if os(iOS)
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button {
+                            HapticFeedback.light()
+                            showSplitwiseImport = true
+                        } label: {
+                            Label("Import from Splitwise", systemImage: "square.and.arrow.down")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
+                    .accessibilityLabel("More options")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     friendsNavButton
                 }
@@ -243,47 +328,76 @@ public struct NativeSplitView: View {
 
     // MARK: - Top Bar
 
-    /// Friends live behind the classic generic avatar (the gray-circle
-    /// silhouette), top-right — universally read as "people live here".
+    /// Friends live top-right, but the button IS your people now: a capsule
+    /// cluster of real faces wrapped in the brand's blue→teal hairline —
+    /// not an anonymous gray silhouette. Falls back to the classic glyph
+    /// only until the first friend accepts. Incoming requests wear a
+    /// counted red badge instead of a mute dot: "2 people are waiting",
+    /// not just "something happened".
     private var friendsNavButton: some View {
-        Button {
+        let faces = Array(viewModel.acceptedFriends.prefix(3))
+
+        return Button {
             HapticFeedback.light()
             showFriendsList = true
         } label: {
             ZStack(alignment: .topTrailing) {
-                // Same glyph as the Split tab icon — one symbol for
-                // "your people", with a + badge for "manage them here".
-                ZStack {
-                    Circle()
-                        .fill(SpendWiseColors.surfaceActive)
-                    Image(systemName: "person.2.fill")
-                        .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                }
-                .frame(width: 36, height: 36)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(SpendWiseColors.iconHairline, lineWidth: 0.6))
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(SpendWiseFont.scaled(size: 14, weight: .bold))
-                        .foregroundStyle(.white, SpendWiseColors.accentBlue)
-                        .background(Circle().fill(SpendWiseColors.background).padding(1))
-                        .offset(x: 3, y: 3)
+                Group {
+                    if faces.isEmpty {
+                        ZStack {
+                            Circle()
+                                .fill(SpendWiseColors.surfaceActive)
+                            Image(systemName: "person.2.fill")
+                                .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.textSecondary)
+                        }
+                        .frame(width: 36, height: 36)
+                        .overlay(Circle().strokeBorder(premiumHairline, lineWidth: 1))
+                    } else {
+                        HStack(spacing: -9) {
+                            ForEach(faces) { friend in
+                                SplitAvatarView(name: friend.displayName, photoURL: friend.photoURL, size: 27)
+                                    .overlay(Circle().strokeBorder(SpendWiseColors.background, lineWidth: 1.6))
+                            }
+                        }
+                        .padding(.horizontal, 5)
+                        .frame(height: 36)
+                        .background(Capsule().fill(SpendWiseColors.surfaceActive))
+                        .overlay(Capsule().strokeBorder(premiumHairline, lineWidth: 1))
+                        .shadow(color: SpendWiseColors.accentBlue.opacity(0.18), radius: 6, y: 2)
+                    }
                 }
 
                 if !viewModel.incomingRequests.isEmpty {
-                    Circle()
-                        .fill(SpendWiseColors.accentRed)
-                        .frame(width: 9, height: 9)
-                        .overlay(Circle().strokeBorder(SpendWiseColors.background, lineWidth: 1.5))
-                        .offset(x: 2, y: -2)
+                    Text("\(viewModel.incomingRequests.count)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(SpendWiseColors.accentRed))
+                        .overlay(Capsule().strokeBorder(SpendWiseColors.background, lineWidth: 1.5))
+                        .offset(x: 6, y: -5)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.spendWiseTappable)
         .accessibilityLabel("Friends")
+        .accessibilityValue(viewModel.incomingRequests.isEmpty ? "" : "\(viewModel.incomingRequests.count) pending requests")
         .accessibilityHint("Opens your friends list")
+    }
+
+    /// The brand gradient at border weight — blue leading into teal, the
+    /// same signature as the primary action, quiet enough for chrome.
+    private var premiumHairline: LinearGradient {
+        LinearGradient(
+            colors: [
+                SpendWiseColors.accentBlue.opacity(0.55),
+                SpendWiseColors.accentCyan.opacity(0.28)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     /// Drawer pane picker — same capsule language as the main segments.
@@ -322,6 +436,74 @@ public struct NativeSplitView: View {
         .clipShape(Capsule())
     }
 
+    /// The drawer's marquee: your circle at a glance — the faces, the
+    /// count, and the three states a friendship can be in (they owe you,
+    /// you owe them, all square). Hidden until the first friend exists;
+    /// an empty hero celebrating nobody would be the old screen's sin.
+    @ViewBuilder
+    private var drawerHero: some View {
+        let friends = viewModel.acceptedFriends
+        if !friends.isEmpty {
+            let owedUids = Set(viewModel.friendBalances.filter { $0.netBalance > 0 }.map(\.friendUid))
+            let oweUids = Set(viewModel.friendBalances.filter { $0.netBalance < 0 }.map(\.friendUid))
+            let squareCount = max(0, friends.count - owedUids.union(oweUids).count)
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, elevation: .raised) {
+                VStack(spacing: SpendWiseSpacing.md) {
+                    // The mosaic: up to five faces shoulder-to-shoulder,
+                    // the overflow folded into a "+N" coin.
+                    HStack(spacing: -12) {
+                        ForEach(Array(friends.prefix(5))) { friend in
+                            SplitAvatarView(name: friend.displayName, photoURL: friend.photoURL, size: 46)
+                                .overlay(Circle().strokeBorder(SpendWiseColors.surface, lineWidth: 2))
+                        }
+                        if friends.count > 5 {
+                            ZStack {
+                                Circle().fill(SpendWiseColors.surfaceActive)
+                                Text("+\(friends.count - 5)")
+                                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(SpendWiseColors.textSecondary)
+                            }
+                            .frame(width: 46, height: 46)
+                            .overlay(Circle().strokeBorder(SpendWiseColors.surface, lineWidth: 2))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    Text("\(friends.count) \(friends.count == 1 ? "friend" : "friends")")
+                        .font(SpendWiseFont.title2)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                        .frame(maxWidth: .infinity)
+
+                    HStack(spacing: SpendWiseSpacing.sm) {
+                        heroStatChip("arrow.down.left", "\(owedUids.count) owe you", SpendWiseColors.accentGreen, dim: owedUids.isEmpty)
+                        heroStatChip("arrow.up.right", "you owe \(oweUids.count)", SpendWiseColors.accentOrange, dim: oweUids.isEmpty)
+                        heroStatChip("checkmark.seal.fill", "\(squareCount) square", SpendWiseColors.accentCyan, dim: squareCount == 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(friends.count) friends. \(owedUids.count) owe you, you owe \(oweUids.count), \(squareCount) settled up.")
+        }
+    }
+
+    /// One relationship state as a tinted pill; dims to gray when the
+    /// count is zero so live states carry the color.
+    private func heroStatChip(_ icon: String, _ text: String, _ tint: Color, dim: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(SpendWiseFont.scaled(size: 10, weight: .bold))
+            Text(text)
+                .font(SpendWiseFont.label)
+        }
+        .foregroundStyle(dim ? SpendWiseColors.textTertiary : tint)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(dim ? SpendWiseColors.surfaceActive : tint.opacity(0.12)))
+        .overlay(Capsule().strokeBorder(dim ? SpendWiseColors.surfaceBorder : tint.opacity(0.25), lineWidth: 0.8))
+    }
+
     /// Requests pane: incoming (answer me) then sent (waiting on them).
     @ViewBuilder
     private var requestsPane: some View {
@@ -348,6 +530,7 @@ public struct NativeSplitView: View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
+                    drawerHero
                     drawerTabPicker
 
                     Group {
@@ -372,7 +555,7 @@ public struct NativeSplitView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -417,8 +600,14 @@ public struct NativeSplitView: View {
     @ViewBuilder
     private var statusStrip: some View {
         let nets = heroNetsByCurrency
+        // A RING IS NOT SQUARE. Per-currency nets sum owed − owe ACROSS
+        // friends, so "Dhruvil owes you 1,055.68, you owe Abhi 800.68 and
+        // Shreyank 255.00" nets to exactly zero — and the strip used to
+        // stamp "All square" over three open balances listed right below
+        // it. Square means NO open balance with anyone, not a zero sum.
+        let openBalances = viewModel.friendBalances.filter { $0.netBalance != 0 }
 
-        if nets.isEmpty {
+        if nets.isEmpty && openBalances.isEmpty {
             HStack(spacing: 7) {
                 Image(systemName: "checkmark.seal.fill")
                     .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
@@ -439,6 +628,27 @@ public struct NativeSplitView: View {
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("All settled up")
+        } else if nets.isEmpty {
+            // Balanced overall, but money still needs to move — say exactly
+            // that, and let the Settle Up plan below do the clearing.
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                Text("Balanced overall")
+                    .font(SpendWiseFont.caption.weight(.semibold))
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text("\(openBalances.count) \(openBalances.count == 1 ? "balance" : "balances") to clear")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, 9)
+            .background(SpendWiseColors.surface)
+            .clipShape(Capsule())
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Balanced overall, \(openBalances.count) open balances to clear")
         } else {
             // Every currency gets the SAME hero treatment — no currency is
             // "primary". A divider keeps each balance distinct (we never sum
@@ -524,11 +734,123 @@ public struct NativeSplitView: View {
         if !viewModel.incomingRequests.isEmpty {
             friendRequestsSection
         }
+        duplicatePaymentsSection
         settleUpSection
+    }
+
+    // MARK: - Duplicate payments
+
+    /// TRUST REPAIR: the same handover recorded twice (a retried settle, or
+    /// both parties logging it) doesn't cancel — it overshoots and flips
+    /// who owes whom. Surface the suspects where the balances live, with
+    /// the evidence and a one-tap fix. The first record stays; only the
+    /// echoes are offered for removal, behind a confirmation.
+    @ViewBuilder
+    private var duplicatePaymentsSection: some View {
+        let clusters = viewModel.suspectedDuplicatePayments(currentUid: userId)
+        if !clusters.isEmpty {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                SectionHeader(
+                    "Recorded twice?",
+                    subtitle: "These look like the same payment entered more than once"
+                )
+
+                GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                    VStack(spacing: SpendWiseSpacing.md) {
+                        ForEach(clusters) { cluster in
+                            duplicateClusterRow(cluster)
+                            if cluster.id != clusters.last?.id {
+                                Divider().overlay(SpendWiseColors.separator)
+                            }
+                        }
+                    }
+                }
+            }
+            .alert(
+                "Remove duplicate payment?",
+                isPresented: Binding(
+                    get: { confirmingDuplicateCluster != nil },
+                    set: { if !$0 { confirmingDuplicateCluster = nil } }
+                ),
+                presenting: confirmingDuplicateCluster
+            ) { cluster in
+                Button("Remove \(cluster.duplicates.count == 1 ? "duplicate" : "\(cluster.duplicates.count) duplicates")", role: .destructive) {
+                    let doomed = cluster.duplicates
+                    confirmingDuplicateCluster = nil
+                    actions.run(
+                        key: "dedupe-\(cluster.id)",
+                        toast: toastManager,
+                        successToast: doomed.count == 1 ? "Duplicate removed" : "\(doomed.count) duplicates removed",
+                        failureFallback: "Couldn't remove a duplicate — try again.",
+                        work: {
+                            // All-or-report: stop at the first failure so the
+                            // toast reflects reality instead of a blind success.
+                            for duplicate in doomed {
+                                if !(await viewModel.deleteSettlement(userId: userId, settlementId: duplicate.id)) {
+                                    return false
+                                }
+                            }
+                            return true
+                        },
+                        viewModelError: { viewModel.errorMessage }
+                    )
+                }
+                Button("They're separate payments", role: .cancel) { confirmingDuplicateCluster = nil }
+            } message: { cluster in
+                Text("The first record (\(cluster.keep.createdAt.formatted(date: .abbreviated, time: .shortened))) stays. \(cluster.duplicates.count == 1 ? "The later copy" : "The \(cluster.duplicates.count) later copies") will be removed and balances recalculate for everyone.")
+            }
+        }
+    }
+
+    private func duplicateClusterRow(_ cluster: SplitViewModel.DuplicatePaymentCluster) -> some View {
+        let doc = cluster.keep
+        let youPaid = doc.fromUid == userId
+        let counterpart = youPaid ? doc.toUid : doc.fromUid
+        let name = viewModel.displayName(for: counterpart, currentUserId: userId)
+        let code = doc.resolvedSettlementCurrency.isEmpty ? currencyCode : doc.resolvedSettlementCurrency
+        let amountText = CurrencyFormatter.format(doc.amount, currencyCode: code)
+        let times = cluster.duplicates.count + 1
+
+        return HStack(spacing: SpendWiseSpacing.md) {
+            Image(systemName: "doc.on.doc.fill")
+                .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
+                .foregroundStyle(SpendWiseColors.accentOrange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(youPaid ? "You paid \(name) \(amountText)" : "\(name) paid you \(amountText)")
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .lineLimit(1)
+                Text("Recorded \(times)× within hours · \(viewModel.ledgerDisplayName(for: doc.groupId))")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+
+            SecondaryButton("Review", size: .compact) {
+                HapticFeedback.light()
+                confirmingDuplicateCluster = cluster
+            }
+        }
     }
 
     /// Groups with their own "New" affordance in the header — no floating
     /// pill button competing with the section it creates into.
+    /// Friend avatars to warm (they appear across the feed and drawer).
+    private var avatarPrefetchURLs: [URL] {
+        viewModel.friends.compactMap { $0.photoURL.flatMap(URL.init(string:)) }
+    }
+
+    /// Group cover photos to warm at the DETAIL hero's size, so tapping into
+    /// a group shows its cover already decoded — no placeholder-to-photo flash
+    /// at the top (the "shudder" when opening a group). Keyed at hero size
+    /// (640) because a smaller key wouldn't satisfy the hero's request.
+    private var coverPrefetchURLs: [URL] {
+        viewModel.groups.compactMap { $0.coverPhotoURL.flatMap(URL.init(string:)) }
+    }
+
     private var groupsBlock: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
             SectionHeader(
@@ -647,11 +969,29 @@ public struct NativeSplitView: View {
             .padding(.top, SpendWiseSpacing.sm)
         }
         .spendWiseScreenBackground()
+        .navigationDestination(item: $feedReceiptExpense) { expense in
+            SplitActivityRow.receiptDestination(
+                for: expense,
+                userId: userId,
+                viewModel: viewModel,
+                onEditExpense: { editingSplitExpense = $0 },
+                onDeleteExpense: { expense in
+                    actions.run(
+                        key: "delete-expense-\(expense.id)",
+                        toast: toastManager,
+                        successToast: "Bill deleted",
+                        failureFallback: "Couldn't delete that bill — try again.",
+                        work: { await viewModel.deleteExpense(userId: userId, expenseId: expense.id) },
+                        viewModelError: { viewModel.errorMessage }
+                    )
+                }
+            )
+        }
         .navigationTitle("Activity")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+        .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
         #endif
     }
 
@@ -827,7 +1167,9 @@ public struct NativeSplitView: View {
             .padding(.top, SpendWiseSpacing.lg)
         } else {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                SectionHeader("Friends", trailing: .count(allFriends.count))
+                // The hero already announces the count; the header just
+                // names the list.
+                SectionHeader("All friends")
 
                 ForEach(allFriends) { friend in
                     friendCard(friend)
@@ -836,13 +1178,20 @@ public struct NativeSplitView: View {
         }
     }
 
-    /// Relationship card, not a ledger row: face, state of the relationship,
-    /// what you last did together, and the one action that matters.
+    /// Relationship card, richer: the face wears a ring tinted by the state
+    /// of the ledger, the trailing edge carries the number itself instead of
+    /// a chevron, and square friendships get a quiet teal seal — being even
+    /// is a state worth a mark, not gray silence.
     private func friendCard(_ friend: SplitFriend) -> some View {
-        // A friend can carry balances in several currencies; show each line.
+        // A friend can carry balances in several currencies; the largest
+        // leads, the rest fold into "+N more".
         let balances = viewModel.currencyBalances(with: friend.friendUid)
         let primary = balances.first
-        let primaryTheyOwe = (primary?.netBalance ?? 0) > 0
+        let net = primary?.netBalance ?? 0
+        let theyOwe = net > 0
+        let tint: Color = balances.isEmpty
+            ? SpendWiseColors.accentCyan
+            : (theyOwe ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
         let lastSplit = viewModel.lastSharedExpense(with: friend.friendUid)
 
         return Button {
@@ -851,7 +1200,13 @@ public struct NativeSplitView: View {
         } label: {
             GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
                 HStack(spacing: SpendWiseSpacing.md) {
-                    SplitAvatarView(name: friend.displayName, photoURL: friend.photoURL, size: 44)
+                    SplitAvatarView(name: friend.displayName, photoURL: friend.photoURL, size: 46)
+                        .overlay(
+                            Circle().strokeBorder(
+                                balances.isEmpty ? SpendWiseColors.iconHairline : tint.opacity(0.55),
+                                lineWidth: balances.isEmpty ? 0.6 : 1.4
+                            )
+                        )
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(friend.displayName)
@@ -859,30 +1214,47 @@ public struct NativeSplitView: View {
                             .foregroundStyle(SpendWiseColors.textPrimary)
                             .lineLimit(1)
 
-                        if balances.isEmpty {
-                            Text("All settled up")
-                                .font(SpendWiseFont.caption)
-                                .foregroundStyle(SpendWiseColors.textTertiary)
-                        } else {
-                            Text(balances.map { balanceLabel($0) }.joined(separator: " · "))
-                                .font(SpendWiseFont.caption.weight(.semibold))
-                                .foregroundStyle(primaryTheyOwe ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
-                                .lineLimit(2)
-                        }
-
                         if let lastSplit {
-                            Text("Last split: \(lastSplit.description) · \(SplitActivityRow.relativeDate(lastSplit.createdAt))")
+                            Text("\(lastSplit.description) · \(SplitActivityRow.relativeDate(lastSplit.createdAt))")
                                 .font(SpendWiseFont.caption)
                                 .foregroundStyle(SpendWiseColors.textTertiary)
                                 .lineLimit(1)
+                        } else {
+                            Text("No shared expenses yet")
+                                .font(SpendWiseFont.caption)
+                                .foregroundStyle(SpendWiseColors.textTertiary)
                         }
                     }
 
                     Spacer(minLength: 0)
 
-                    Image(systemName: "chevron.right")
-                        .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    if balances.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(SpendWiseFont.scaled(size: 11, weight: .semibold))
+                            Text("Square")
+                                .font(SpendWiseFont.label)
+                        }
+                        .foregroundStyle(SpendWiseColors.accentCyan)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(SpendWiseColors.accentCyan.opacity(0.10)))
+                        .overlay(Capsule().strokeBorder(SpendWiseColors.accentCyan.opacity(0.22), lineWidth: 0.8))
+                    } else if let primary {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(CurrencyFormatter.format(abs(net), currencyCode: primary.currency.isEmpty ? currencyCode : primary.currency))
+                                .font(SpendWiseFont.amount)
+                                .foregroundStyle(tint)
+                            Text(theyOwe ? "owes you" : "you owe")
+                                .font(SpendWiseFont.label)
+                                .foregroundStyle(tint.opacity(0.85))
+                            if balances.count > 1 {
+                                Text("+\(balances.count - 1) more")
+                                    .font(SpendWiseFont.label)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -903,20 +1275,21 @@ public struct NativeSplitView: View {
         showFriendsList = false
     }
 
-    /// "owes you $50" / "you owe ₹1,000" for a single-currency balance, using
-    /// the balance's own currency (falling back to the screen currency).
-    private func balanceLabel(_ balance: FriendBalance) -> String {
-        let code = balance.currency.isEmpty ? currencyCode : balance.currency
-        let verb = balance.netBalance > 0 ? "owes you" : "you owe"
-        return "\(verb) \(CurrencyFormatter.format(abs(balance.netBalance), currencyCode: code))"
-    }
-
     // MARK: - Groups
 
     private func groupCard(_ group: SplitGroup) -> some View {
-        let net = viewModel.groupNet(group, currentUid: userId)
+        // ONE ENGINE, PER CURRENCY: the card shows the largest of the
+        // viewer's per-currency nets IN ITS OWN CURRENCY. The old path
+        // summed every currency into one number and formatted it in the
+        // group's currency — ฿1,000 + $30 rendered as dollars.
+        let nets = viewModel.groupNetsByCurrency(group, currentUid: userId)
+        let primary = nets.first
+        let net = primary?.net ?? 0
+        let netCode = (primary?.currency.isEmpty == false)
+            ? primary!.currency
+            : (group.currency ?? currencyCode)
         let isOwed = net > 0
-        let isSettled = net == 0
+        let isSettled = nets.isEmpty
         let netColor = isSettled
             ? SpendWiseColors.textTertiary
             : (isOwed ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
@@ -952,13 +1325,20 @@ public struct NativeSplitView: View {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(isSettled
                                  ? "Settled up"
-                                 : CurrencyFormatter.format(isOwed ? net : -net, currencyCode: group.currency ?? currencyCode))
+                                 : CurrencyFormatter.format(isOwed ? net : -net, currencyCode: netCode))
                                 .font(isSettled ? SpendWiseFont.caption : SpendWiseFont.amount)
                                 .foregroundStyle(netColor)
                             if !isSettled {
                                 Text(isOwed ? "you're owed" : "you owe")
                                     .font(SpendWiseFont.label)
                                     .foregroundStyle(netColor)
+                            }
+                            // More currencies open in this group — each its
+                            // own balance, never blended into the headline.
+                            if nets.count > 1 {
+                                Text("+\(nets.count - 1) more \(nets.count == 2 ? "currency" : "currencies")")
+                                    .font(SpendWiseFont.label)
+                                    .foregroundStyle(SpendWiseColors.textTertiary)
                             }
                         }
                     }
@@ -984,7 +1364,9 @@ public struct NativeSplitView: View {
             }
         }
         .buttonStyle(.spendWiseTappable)
-        .accessibilityLabel("\(group.name), \(group.memberUids.count) members. \(isSettled ? "Settled up" : (isOwed ? "You're owed" : "You owe") + " " + CurrencyFormatter.format(isOwed ? net : -net, currencyCode: currencyCode))")
+        // Zoom source: this card morphs into the detail hero on tap.
+        .matchedTransitionSource(id: group.id, in: groupZoom)
+        .accessibilityLabel("\(group.name), \(group.memberUids.count) members. \(isSettled ? "Settled up" : (isOwed ? "You're owed" : "You owe") + " " + CurrencyFormatter.format(isOwed ? net : -net, currencyCode: netCode))")
     }
 
     /// Deterministic accent palette: same group, same color, every launch.
@@ -1086,7 +1468,16 @@ public struct NativeSplitView: View {
                 Task {
                     let ok = await viewModel.declineFriendRequest(userId: userId, friendUid: request.friendUid)
                     respondingUid = nil
-                    if ok { HapticFeedback.light() }
+                    if ok {
+                        HapticFeedback.light()
+                    } else {
+                        // No longer silent: a decline that didn't take says so.
+                        HapticFeedback.error()
+                        toastManager?.show(
+                            viewModel.errorMessage ?? "Couldn't decline that request — try again.",
+                            style: .error
+                        )
+                    }
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -1110,6 +1501,13 @@ public struct NativeSplitView: View {
                     if ok {
                         HapticFeedback.success()
                         toastManager?.show("You're now friends with \(request.displayName)", style: .success)
+                    } else {
+                        // No longer silent: an accept that didn't take says so.
+                        HapticFeedback.error()
+                        toastManager?.show(
+                            viewModel.errorMessage ?? "Couldn't accept that request — try again.",
+                            style: .error
+                        )
                     }
                 }
             } label: {
@@ -1177,9 +1575,16 @@ public struct NativeSplitView: View {
                 SectionHeader("Settle Up", subtitle: "Fewest payments to clear everything")
 
                 GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                    VStack(spacing: SpendWiseSpacing.md) {
-                        ForEach(Array(suggestions.enumerated()), id: \.offset) { _, transfer in
+                    VStack(spacing: 0) {
+                        ForEach(Array(suggestions.enumerated()), id: \.offset) { index, transfer in
+                            if index > 0 {
+                                // Hairline between rows, indented past the
+                                // direction icon like every other list.
+                                Divider().overlay(SpendWiseColors.separator)
+                                    .padding(.leading, 32)
+                            }
                             suggestionRow(transfer)
+                                .padding(.vertical, SpendWiseSpacing.sm)
                         }
                     }
                 }
@@ -1194,19 +1599,33 @@ public struct NativeSplitView: View {
         let transferCode = transfer.currency.isEmpty ? currencyCode : transfer.currency
 
         return HStack(spacing: SpendWiseSpacing.md) {
-            Image(systemName: youPay ? "arrow.up.right.circle.fill" : "arrow.down.left.circle.fill")
-                .font(SpendWiseFont.scaled(size: 20, weight: .semibold))
-                .foregroundStyle(youPay ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen)
+            // THE ROW IS THE QUESTION: tap anywhere on the statement to see
+            // where this balance comes from (the same engine lines the
+            // friend page explains with). The Settle button stays its own
+            // separate verb.
+            Button {
+                HapticFeedback.light()
+                presentRailExplanation(for: transfer)
+            } label: {
+                HStack(spacing: SpendWiseSpacing.md) {
+                    Image(systemName: youPay ? "arrow.up.right.circle.fill" : "arrow.down.left.circle.fill")
+                        .font(SpendWiseFont.scaled(size: 20, weight: .semibold))
+                        .foregroundStyle(youPay ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen)
 
-            Text(youPay ? "Pay \(name)" : "\(name) pays you")
-                .font(SpendWiseFont.callout)
-                .foregroundStyle(SpendWiseColors.textPrimary)
+                    Text(youPay ? "Pay \(name)" : "\(name) pays you")
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
 
-            Spacer()
+                    Spacer()
 
-            Text(CurrencyFormatter.format(transfer.amount, currencyCode: transferCode))
-                .font(SpendWiseFont.amount)
-                .foregroundStyle(SpendWiseColors.textPrimary)
+                    Text(CurrencyFormatter.format(transfer.amount, currencyCode: transferCode))
+                        .font(SpendWiseFont.amount)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.spendWiseTappable)
+            .accessibilityHint("Shows how this balance adds up")
 
             SecondaryButton(settlingUid == counterpart ? "Settling…" : "Settle", size: .compact) {
                 guard settlingUid == nil else { return }
@@ -1224,6 +1643,23 @@ public struct NativeSplitView: View {
                     settlingUid = nil
                     if success {
                         HapticFeedback.success()
+                        // POST-WRITE TRUTH: the receipt reports what the
+                        // recomputed ledger actually says, not the outcome
+                        // we hoped for. The balance may have moved under us
+                        // (live listener, concurrent bill) between tap and
+                        // write — asserting "settled up" would be a guess.
+                        let residual = viewModel.friendBalances.first {
+                            $0.friendUid == counterpart && $0.currency == transfer.currency
+                        }?.netBalance ?? 0
+                        let settled = abs((residual as NSDecimalNumber).doubleValue) < 0.01
+                        let outcome: String
+                        if settled {
+                            outcome = "You're now settled up"
+                        } else if residual > 0 {
+                            outcome = "\(name) still owes you \(CurrencyFormatter.format(residual, currencyCode: transferCode))"
+                        } else {
+                            outcome = "You still owe \(CurrencyFormatter.format(-residual, currencyCode: transferCode))"
+                        }
                         presentSettlementReceipt(
                             fromName: youPay ? "You" : name,
                             toName: youPay ? name : "you",
@@ -1232,13 +1668,41 @@ public struct NativeSplitView: View {
                             amount: transfer.amount,
                             currencyCode: transferCode,
                             context: "Saved across shared balances",
-                            outcome: "You're now settled up"
+                            outcome: outcome,
+                            isPartial: !settled
                         )
                     }
                 }
             }
             .disabled(settlingUid != nil)
         }
+    }
+
+    /// Where a Settle Up row's number comes from: the ONE engine's
+    /// friend-level explanation for that (friend, currency) — pairwise docs
+    /// for pairwise/ad-hoc ledgers plus one net-edge line per simplified
+    /// group, summing exactly to the amount on the row.
+    private func presentRailExplanation(for transfer: SuggestedTransfer) {
+        let youPay = transfer.fromUid == userId
+        let counterpart = youPay ? transfer.toUid : transfer.fromUid
+        let name = viewModel.displayName(for: counterpart)
+        let code = transfer.currency.isEmpty ? currencyCode : transfer.currency
+        let amount = CurrencyFormatter.format(transfer.amount, currencyCode: code)
+
+        explanationTarget = BalanceExplanationPresentation(
+            friendName: name,
+            question: youPay
+                ? "Why do you pay \(name) \(amount)?"
+                : "Why does \(name) pay you \(amount)?",
+            subtitle: youPay ? "You owe \(name)" : "\(name) owes you",
+            total: youPay ? -transfer.amount : transfer.amount,
+            currencyCode: code,
+            lines: viewModel.friendBalanceExplanation(
+                with: counterpart,
+                currentUid: userId,
+                currency: code
+            )
+        )
     }
 
     private func presentSettlementReceipt(
@@ -1287,28 +1751,57 @@ public struct NativeSplitView: View {
         return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
             SectionHeader("Activity", trailing: .count(feed.count))
 
-            VStack(spacing: SpendWiseSpacing.md) {
-                ForEach(SplitActivityRow.groupByDay(Array(feed.prefix(30)))) { day in
-                    SplitActivityDaySeparator(label: day.label)
-                    ForEach(day.items) { item in
-                        SplitActivityRow(
-                            item: item,
-                            userId: userId,
-                            viewModel: viewModel,
-                            showGroupContext: true,
-                            onDeleteExpense: { expense in
-                                Task {
-                                    _ = await viewModel.deleteExpense(userId: userId, expenseId: expense.id)
-                                }
-                            },
-                            onEditExpense: { expense in
-                                editingSplitExpense = expense
-                            },
-                            isLanding: landingActivityID == item.id
-                        )
-                        .id(item.id)
-                        .transition(Self.momentTransition(for: item))
-                    }
+            LazyVStack(spacing: SpendWiseSpacing.md) {
+                // One date voice: cards carry their own date leaf now.
+                ForEach(Array(feed.prefix(visibleFeedCount))) { item in
+                    SplitActivityRow(
+                        item: item,
+                        userId: userId,
+                        viewModel: viewModel,
+                        showGroupContext: true,
+                        onDeleteExpense: { expense in
+                            actions.run(
+                                key: "delete-expense-\(expense.id)",
+                                toast: toastManager,
+                                successToast: "Bill deleted",
+                                failureFallback: "Couldn't delete that bill — try again.",
+                                work: { await viewModel.deleteExpense(userId: userId, expenseId: expense.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        },
+                        onEditExpense: { expense in
+                            editingSplitExpense = expense
+                        },
+                        isLanding: landingActivityID == item.id,
+                        onOpenReceipt: { feedReceiptExpense = $0 },
+                        onDeletePayment: { payment in
+                            actions.run(
+                                key: "delete-payment-\(payment.id)",
+                                toast: toastManager,
+                                successToast: "Payment removed",
+                                failureFallback: "Couldn't remove that payment — try again.",
+                                work: { await viewModel.deleteSettlement(userId: userId, settlementId: payment.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        }
+                    )
+                    .id(item.id)
+                    .transition(Self.momentTransition(for: item))
+                }
+
+                // The feed must reach all the way back — imported histories
+                // made a hard cap read as "the import lost my expenses".
+                if feed.count > visibleFeedCount {
+                    Color.clear
+                        .frame(height: 1)
+                        .onAppear {
+                            visibleFeedCount = min(feed.count, visibleFeedCount + 30)
+                        }
+                    Text("Loading earlier…")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, SpendWiseSpacing.sm)
                 }
             }
             .animation(SpendWiseAnimation.spring, value: activityFeedIDs)

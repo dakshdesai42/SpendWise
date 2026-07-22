@@ -19,8 +19,13 @@ public final class SyncStatusCenter {
     /// Network writes currently in flight (optimistic writes confirming).
     public private(set) var inFlightWrites = 0
 
-    /// Mutations parked in the offline queue, waiting for a connection.
+    /// Mutations parked in offline queues, waiting for a connection.
+    /// Multiple features queue independently (personal expenses, split
+    /// writes) — the banner shows their SUM, so reporters use domains
+    /// instead of clobbering each other.
     public private(set) var pendingOfflineCount = 0
+
+    private var pendingByDomain: [String: Int] = [:]
 
     public init() {}
 
@@ -39,7 +44,8 @@ public final class SyncStatusCenter {
         return try await operation()
     }
 
-    public func reportPendingOffline(_ count: Int) {
-        pendingOfflineCount = max(0, count)
+    public func reportPendingOffline(_ count: Int, domain: String = "expenses") {
+        pendingByDomain[domain] = max(0, count)
+        pendingOfflineCount = pendingByDomain.values.reduce(0, +)
     }
 }

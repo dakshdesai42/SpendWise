@@ -59,6 +59,9 @@ public struct EntryComposerSheet: View {
     /// Learned merchant→category model (on-device). Used as a fallback when
     /// history cannot provide a stronger smart-fill suggestion.
     private let onSuggestCategory: ((String) -> CategorySuggestion?)?
+    /// TRIP MODE: name + switch action. When set (and not editing), a quiet
+    /// hint offers to log this into the active trip instead.
+    private let tripSuggestion: (name: String, onSwitch: () -> Void)?
 
     private enum Field: Hashable { case quickAdd, amount, merchant, note }
     private enum DuplicateMode { case submit, addAnother }
@@ -70,6 +73,9 @@ public struct EntryComposerSheet: View {
     // MARK: Magic bar (command field)
     @State private var quickAddText: String = ""
     @State private var parsedQuickEntry: ParsedQuickEntry?
+    /// Debounces the magic-bar parse+apply so a fast typist doesn't run the
+    /// full parser on every character.
+    @State private var quickParseTask: Task<Void, Never>?
     @State private var isApplyingQuickAdd = false
     /// onChange is delivered asynchronously — after `isApplyingQuickAdd`
     /// has already been reset. These markers carry "the machine just wrote
@@ -81,10 +87,17 @@ public struct EntryComposerSheet: View {
     @State private var commandOwnsDate = false
     @State private var commandOwnsMerchant = false
     @State private var commandOwnsRecurring = false
+    /// True while the Repeats chip was armed by picking a subscription
+    /// category rather than by the user. Lets the offer be withdrawn if the
+    /// category changes, and dropped the moment the user takes the chip.
+    @State private var categoryOwnsRecurring = false
 
     // MARK: Smart Fill
     @State private var smartFillSuggestion: SmartExpenseFillSuggestion?
     @State private var categorySuggestion: CategorySuggestion?
+    /// Debounces merchant intelligence: one in-flight task, cancelled by
+    /// the next keystroke, so typing never races the catalog or history.
+    @State private var smartFillTask: Task<Void, Never>?
     @State private var userPickedCategory = false
     @State private var userEditedAmount = false
     @State private var userEditedDate = false
@@ -152,7 +165,8 @@ public struct EntryComposerSheet: View {
         userId: String? = nil,
         onSubmit: @escaping (ExpenseDraft) async -> Bool,
         onSaveAndAddAnother: ((ExpenseDraft) async -> Bool)? = nil,
-        onSuggestCategory: ((String) -> CategorySuggestion?)? = nil
+        onSuggestCategory: ((String) -> CategorySuggestion?)? = nil,
+        tripSuggestion: (name: String, onSwitch: () -> Void)? = nil
     ) {
         self.entryType = editingExpense?.type == .income ? .income : (editingExpense?.type == .expense ? .expense : entryType)
         self.mode = editingExpense != nil ? .full : mode
@@ -166,6 +180,7 @@ public struct EntryComposerSheet: View {
         self.onSubmit = onSubmit
         self.onSaveAndAddAnother = onSaveAndAddAnother
         self.onSuggestCategory = onSuggestCategory
+        self.tripSuggestion = tripSuggestion
 
         let existingRecurringRule = editingExpense.flatMap { expense in
             recurringRules.first { $0.id == expense.recurringId }
@@ -207,6 +222,9 @@ public struct EntryComposerSheet: View {
                     }
                     heroAmount
                     smartFillUndoPill
+                    if let tripSuggestion, editingExpense == nil {
+                        tripHint(tripSuggestion)
+                    }
                     entryCard
                     if showAllCategories {
                         allCategoriesGrid
@@ -243,7 +261,7 @@ public struct EntryComposerSheet: View {
             }
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .alert("Possible Duplicate", isPresented: $showDuplicateWarning) {
                 Button("Add Anyway", role: .destructive) {
@@ -335,8 +353,13 @@ public struct EntryComposerSheet: View {
                     .tint(accentColor)
                     .autocorrectionDisabled()
                     .onChange(of: quickAddText) { _, newValue in
-                        parsedQuickEntry = QuickEntryParser.parse(newValue)
-                        applyParsedLive(parsedQuickEntry)
+                        quickParseTask?.cancel()
+                        quickParseTask = Task {
+                            try? await Task.sleep(nanoseconds: 130_000_000)
+                            guard !Task.isCancelled, quickAddText == newValue else { return }
+                            parsedQuickEntry = QuickEntryParser.parse(newValue)
+                            applyParsedLive(parsedQuickEntry)
+                        }
                     }
                     .onSubmit {
                         // Return: jump to whatever's missing, or settle.
@@ -444,7 +467,7 @@ public struct EntryComposerSheet: View {
                 }
 
             HStack(spacing: 6) {
-                if let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 {
+                if let amount = Decimal(moneyInput: amountText), amount > 0 {
                     Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
                         .font(SpendWiseFont.moneyCaption)
                         .foregroundStyle(SpendWiseColors.textTertiary)
@@ -514,6 +537,37 @@ public struct EntryComposerSheet: View {
 
     // MARK: - Entry card (the form IS the entry)
 
+    /// TRIP MODE hint: one tap swaps this personal entry for a split into
+    /// the active trip — where a purchase made on a trip usually belongs.
+    private func tripHint(_ suggestion: (name: String, onSwitch: () -> Void)) -> some View {
+        Button {
+            HapticFeedback.light()
+            suggestion.onSwitch()
+        } label: {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                Image(systemName: "airplane")
+                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.accentCyan)
+                Text("On the trip? Add this to \(suggestion.name) instead")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(SpendWiseFont.scaled(size: 10, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, 10)
+            .background(SpendWiseColors.accentCyan.opacity(0.08))
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityHint("Opens the trip's split composer")
+    }
+
     private var entryCard: some View {
         GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg, elevation: .raised) {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
@@ -563,7 +617,9 @@ public struct EntryComposerSheet: View {
                 // Smart Fill reacts to ALL merchant changes (including
                 // command-parsed ones) — that's how a parsed merchant
                 // still gets its learned category and history fill.
-                refreshSmartFill(for: newValue)
+                // Debounced: intelligence runs once typing pauses, not on
+                // every keystroke.
+                scheduleSmartFill(for: newValue)
             }
         }
     }
@@ -584,7 +640,7 @@ public struct EntryComposerSheet: View {
                     .foregroundStyle(SpendWiseColors.textTertiary)
                     .lineLimit(1)
             }
-            .transition(.opacity)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 
@@ -815,6 +871,7 @@ public struct EntryComposerSheet: View {
                             isRecurring.toggle()
                             // Manual touch = the user owns recurring now.
                             commandOwnsRecurring = false
+                            categoryOwnsRecurring = false
                             if isRecurring, recurringFrequency == nil {
                                 recurringFrequency = .monthly
                             }
@@ -1070,9 +1127,20 @@ public struct EntryComposerSheet: View {
 
     // MARK: - Smart Fill
 
+    /// Debounced entry point for keystrokes: cancels the in-flight pass and
+    /// waits ~180ms of quiet before running the full intelligence.
+    private func scheduleSmartFill(for merchantText: String) {
+        smartFillTask?.cancel()
+        smartFillTask = Task {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            await refreshSmartFill(for: merchantText)
+        }
+    }
+
     /// Fills untouched fields from matching recent merchant behavior. New
     /// entries only — edits already carry the user's intentional values.
-    private func refreshSmartFill(for merchantText: String) {
+    private func refreshSmartFill(for merchantText: String) async {
         guard editingExpense == nil else {
             clearSmartFill(restoreFields: false)
             return
@@ -1089,13 +1157,22 @@ public struct EntryComposerSheet: View {
             ? MerchantLogoCatalog.suggestedCategory(for: trimmed).map { CategorySuggestion(categoryKey: $0, confidence: 0.7) }
             : nil
         let categoryFallback = learnedCategory ?? brandCategory
-        let historySuggestion = SmartExpenseFillEngine.suggestion(
-            for: trimmed,
-            recentExpenses: existingExpenses,
-            entryType: entryType,
-            currencyCode: currencyCode,
-            referenceDate: Date()
-        )
+        // The history scan walks the whole expense list — run it off the
+        // main actor so typing stays glass-smooth on big histories.
+        let expensesSnapshot = existingExpenses
+        let scanType = entryType
+        let scanCurrency = currencyCode
+        let historySuggestion = await Task.detached(priority: .userInitiated) {
+            SmartExpenseFillEngine.suggestion(
+                for: trimmed,
+                recentExpenses: expensesSnapshot,
+                entryType: scanType,
+                currencyCode: scanCurrency,
+                referenceDate: Date()
+            )
+        }.value
+        // Stale guard: the field moved on while we were computing.
+        guard !Task.isCancelled, merchant == merchantText else { return }
 
         if let historySuggestion {
             withAnimation(SpendWiseAnimation.quick) {
@@ -1238,6 +1315,46 @@ public struct EntryComposerSheet: View {
         } else if isSmartFill {
             smartFilledCategory = true
         }
+
+        armRecurringForSubscriptionCategory()
+    }
+
+    /// A subscription is recurring by definition — Netflix does not bill you
+    /// once. So choosing that category pre-arms the Repeats chip at monthly
+    /// instead of making the user state the obvious twice.
+    ///
+    /// It only ever *offers*: the chip stays visible and switchable, and this
+    /// yields to anyone with a stronger claim — the phrase parser (which may
+    /// have said "weekly"), an explicit tap on the chip, and any expense
+    /// already linked to a bill. If the category moves off subscriptions and
+    /// nobody has touched the chip since, the offer is withdrawn.
+    private func armRecurringForSubscriptionCategory() {
+        // Income never recurs through this pipeline, an edit already has its
+        // answer, and a phrase-driven cadence outranks a category guess.
+        guard entryType == .expense, editingExpense == nil, !commandOwnsRecurring else { return }
+
+        if isSubscriptionCategory {
+            guard !isRecurring else { return }
+            withAnimation(SpendWiseAnimation.snappy) {
+                isRecurring = true
+                if recurringFrequency == nil { recurringFrequency = .monthly }
+            }
+            categoryOwnsRecurring = true
+        } else if categoryOwnsRecurring {
+            withAnimation(SpendWiseAnimation.snappy) {
+                isRecurring = false
+            }
+            categoryOwnsRecurring = false
+        }
+    }
+
+    /// Matches the built-in "subscription" key and user-renamed variants
+    /// ("Subscriptions", "My subscriptions") without claiming every category
+    /// that merely contains a word like "monthly".
+    private var isSubscriptionCategory: Bool {
+        let name = selectedCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.isEmpty else { return false }
+        return name.contains("subscription")
     }
 
     private var merchantPreviewTitle: String {
@@ -1297,7 +1414,7 @@ public struct EntryComposerSheet: View {
                 )
             }
             .buttonStyle(.spendWiseTappable)
-            .transition(.opacity)
+            .transition(.opacity.combined(with: .scale(scale: 0.92)))
             .accessibilityLabel("Suggested category: \(info.label). Based on your past entries. Tap to apply.")
         }
     }
@@ -1731,7 +1848,7 @@ public struct EntryComposerSheet: View {
     private func buildDraft() -> ExpenseDraft? {
         errorMessage = nil
 
-        guard let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 else {
+        guard let amount = Decimal(moneyInput: amountText), amount > 0 else {
             errorMessage = "Enter a valid amount."
             return nil
         }
@@ -1783,6 +1900,7 @@ public struct EntryComposerSheet: View {
         commandOwnsDate = false
         commandOwnsMerchant = false
         commandOwnsRecurring = false
+        categoryOwnsRecurring = false
         machineAmountWrite = nil
         machineMerchantWrite = nil
         focusedField = showsMagicBar ? .quickAdd : .amount

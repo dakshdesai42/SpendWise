@@ -85,7 +85,7 @@ public struct BudgetEditSheet: View {
             }
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
         }
         .onAppear { recalculateOverall() }

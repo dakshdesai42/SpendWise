@@ -33,6 +33,7 @@ public final class AppBootstrapper {
                 snapshot = nil
                 clearCachedProfile()
                 DashboardSnapshotCache.clear()
+                SplitSnapshotCache.clear()
                 stateStore.setPhase(.authRequired)
                 return
             }

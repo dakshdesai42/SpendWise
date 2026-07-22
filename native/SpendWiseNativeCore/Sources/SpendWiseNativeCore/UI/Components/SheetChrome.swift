@@ -138,7 +138,7 @@ private struct SpendWiseLargeNavigationTitleModifier: ViewModifier {
         return content
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
         #else
         return content
             .navigationTitle(title)

@@ -45,6 +45,64 @@ final class ImageCache: @unchecked Sendable {
     }
 }
 
+/// Coalesces identical in-flight loads. Without this, two visible rows asking
+/// for the same not-yet-cached (url, size) each download AND decode it — twice
+/// the network, twice the CPU, for one image. Here the second caller awaits
+/// the first's Task instead. One shared decode per unique thumbnail.
+actor ImageLoader {
+    static let shared = ImageLoader()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+    func image(url: URL, maxPixel: CGFloat, key: String) async -> UIImage? {
+        if let cached = ImageCache.shared.image(forKey: key) { return cached }
+        if let existing = inFlight[key] { return await existing.value }
+
+        let task = Task<UIImage?, Never> {
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            guard let image = ThumbnailDecoder.downsample(data, maxPixel: maxPixel) else { return nil }
+            ImageCache.shared.insert(image, forKey: key)
+            return image
+        }
+        inFlight[key] = task
+        let result = await task.value
+        inFlight[key] = nil
+        return result
+    }
+
+    /// Warm the cache for images about to appear (group covers, avatars just
+    /// below the fold) so they're already decoded when the row scrolls in —
+    /// no fade-in, no "pop". Fire-and-forget; results land in the shared cache.
+    func prefetch(urls: [URL], targetSize: CGFloat) {
+        let maxPixel = targetSize * 3   // matches CachedImage.displayScale
+        for url in urls {
+            let key = "\(url.absoluteString)|\(Int(maxPixel))"
+            guard ImageCache.shared.image(forKey: key) == nil, inFlight[key] == nil else { continue }
+            Task { _ = await image(url: url, maxPixel: maxPixel, key: key) }
+        }
+    }
+}
+
+/// Decodes local avatar `Data` (the signed-in user's own photo) ONCE and
+/// reuses the `UIImage`. Both Home and Settings show this avatar in computed
+/// properties that re-run `UIImage(data:)` on every body pass — decoding the
+/// same JPEG dozens of times per scroll. Keyed by the data's bytes so a photo
+/// change re-decodes but a re-render doesn't.
+enum LocalAvatarCache {
+    private static let cache: NSCache<NSNumber, UIImage> = {
+        let c = NSCache<NSNumber, UIImage>()
+        c.countLimit = 4   // just the current user's photo, a couple of sizes
+        return c
+    }()
+
+    static func image(for data: Data) -> UIImage? {
+        let key = NSNumber(value: data.hashValue)
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let decoded = UIImage(data: data) else { return nil }
+        cache.setObject(decoded, forKey: key)
+        return decoded
+    }
+}
+
 enum ThumbnailDecoder {
     /// Decodes `data` straight to a thumbnail no larger than `maxPixel` on its
     /// longest side, without ever materializing the full-resolution bitmap.
@@ -112,6 +170,11 @@ struct CachedImage<Content: View, Placeholder: View>: View {
         Group {
             if let uiImage {
                 content(Image(uiImage: uiImage))
+                    // Crossfade in, so a resolving photo never HARD-CUTS from
+                    // the placeholder colour — that hard swap is the "shudder"
+                    // at the top of a screen (e.g. the group cover hero). A
+                    // cache hit skips the animation entirely (see load()).
+                    .transition(.opacity)
             } else {
                 placeholder()
             }
@@ -128,23 +191,24 @@ struct CachedImage<Content: View, Placeholder: View>: View {
         }
         let maxPixel = targetSize * Self.displayScale
         let key = "\(url.absoluteString)|\(Int(maxPixel))"
+        // Cache hit → already decoded → paint instantly, no fade (no flash).
         if let cached = ImageCache.shared.image(forKey: key) {
             uiImage = cached
             return
         }
         let result = await Self.fetchAndDecode(url: url, maxPixel: maxPixel, key: key)
         guard !Task.isCancelled else { return }
-        uiImage = result
+        // Fresh decode → ease it in so it resolves rather than pops.
+        withAnimation(.easeOut(duration: 0.28)) {
+            uiImage = result
+        }
     }
 
-    /// Nonisolated so the network wait and the CPU-heavy decode run off the
-    /// main actor; only the final state assignment hops back.
+    /// Routes through the shared loader so concurrent requests for the same
+    /// thumbnail collapse to ONE download + decode. Off the main actor; only
+    /// the final state assignment hops back.
     private static func fetchAndDecode(url: URL, maxPixel: CGFloat, key: String) async -> UIImage? {
-        if let cached = ImageCache.shared.image(forKey: key) { return cached }
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
-        guard let image = ThumbnailDecoder.downsample(data, maxPixel: maxPixel) else { return nil }
-        ImageCache.shared.insert(image, forKey: key)
-        return image
+        await ImageLoader.shared.image(url: url, maxPixel: maxPixel, key: key)
     }
 }
 
@@ -182,4 +246,17 @@ struct CachedImage<Content: View, Placeholder: View>: View {
 }
 
 #endif
+
+// A prefetch modifier that works on every platform: on iOS it warms the
+// decode cache; elsewhere it's a harmless no-op so call sites compile.
+public extension View {
+    func spendWisePrefetchImages(_ urls: [URL], targetSize: CGFloat) -> some View {
+        task(id: urls.map(\.absoluteString).joined(separator: "|")) {
+            #if canImport(UIKit)
+            await ImageLoader.shared.prefetch(urls: urls, targetSize: targetSize)
+            #endif
+        }
+    }
+}
+
 #endif

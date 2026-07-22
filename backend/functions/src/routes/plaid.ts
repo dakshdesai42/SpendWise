@@ -4,6 +4,7 @@ import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getPlaidClient } from '../config/plaid';
 import { mapPlaidCategory } from '../utils/categoryMapper';
 import { updateMonthlySummary } from '../utils/monthlySummary';
+import { safeError } from '../utils/safeError';
 
 export const plaidRouter = Router();
 
@@ -25,7 +26,7 @@ plaidRouter.post('/create-link-token', async (req: Request, res: Response) => {
 
     res.json({ linkToken: response.data.link_token });
   } catch (err) {
-    console.error('create-link-token error:', err);
+    console.error('create-link-token error:', safeError(err));
     const message = err instanceof Error ? err.message : 'Failed to create link token';
     res.status(502).json({ error: message });
   }
@@ -86,7 +87,7 @@ plaidRouter.post('/exchange-public-token', async (req: Request, res: Response) =
 
     res.json({ connectionId, institutionName });
   } catch (err) {
-    console.error('exchange-public-token error:', err);
+    console.error('exchange-public-token error:', safeError(err));
     const message = err instanceof Error ? err.message : 'Failed to exchange token';
     res.status(502).json({ error: message });
   }
@@ -248,7 +249,7 @@ plaidRouter.post('/sync-transactions', async (req: Request, res: Response) => {
           updatedAt: FieldValue.serverTimestamp(),
         });
       } catch (connErr) {
-        console.error(`sync error for connection ${connId}:`, connErr);
+        console.error(`sync error for connection ${connId}:`, safeError(connErr));
         totalErrors++;
       }
     }
@@ -266,7 +267,7 @@ plaidRouter.post('/sync-transactions', async (req: Request, res: Response) => {
       lastSyncAt,
     });
   } catch (err) {
-    console.error('sync-transactions error:', err);
+    console.error('sync-transactions error:', safeError(err));
     const message = err instanceof Error ? err.message : 'Failed to sync transactions';
     res.status(500).json({ error: message });
   }
@@ -299,7 +300,7 @@ plaidRouter.post('/disconnect', async (req: Request, res: Response) => {
         try {
           await plaid.itemRemove({ access_token: accessToken });
         } catch (plaidErr) {
-          console.warn('Plaid itemRemove failed (continuing):', plaidErr);
+          console.warn('Plaid itemRemove failed (continuing):', safeError(plaidErr));
         }
       }
 
@@ -319,7 +320,7 @@ plaidRouter.post('/disconnect', async (req: Request, res: Response) => {
 
     res.json({ success: true });
   } catch (err) {
-    console.error('disconnect error:', err);
+    console.error('disconnect error:', safeError(err));
     const message = err instanceof Error ? err.message : 'Failed to disconnect';
     res.status(500).json({ error: message });
   }

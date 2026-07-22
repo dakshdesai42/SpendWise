@@ -7,6 +7,8 @@ import AppIntents
 struct SpendWiseWidgetBundle: WidgetBundle {
     var body: some Widget {
         SpendWiseMonthlyWidget()
+        // The trip, pinned to the Lock Screen while it's happening.
+        TripLiveActivity()
         // Control Center / Lock Screen / Action Button quick-add (iOS 18+).
         if #available(iOS 18.0, *) {
             SpendWiseQuickAddControl()

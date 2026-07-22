@@ -106,6 +106,10 @@ public final class WalletImportViewModel {
     }
 
     private func fetchCandidates(userId: String, service: WalletImportService) async {
+        // RE-ENTRANCY GUARD: the foreground sweep and the inbox's onAppear
+        // can call refresh() in the same beat — overlapping fetches would
+        // auto-file the same candidate twice before markHandled lands.
+        guard !isSyncing else { return }
         isSyncing = true
         errorMessage = nil
         defer { isSyncing = false }
@@ -141,8 +145,54 @@ public final class WalletImportViewModel {
                     return candidate
                 }
             stateStore.setSyncAnchor(now(), userId: userId)
+            // AUTO-FILE: merchants the user has taught SpendWise get logged
+            // straight to the ledger; only genuinely new ones wait in the inbox.
+            await autoFileConfidentCandidates(userId: userId)
         } catch {
             errorMessage = "Couldn't load Apple Wallet transactions. Pull to refresh to try again."
+        }
+    }
+
+    // MARK: - Auto-file
+
+    /// User preference: purchases the learner recognizes with near-certainty
+    /// are logged without review. Off by default — the inbox stays the
+    /// default until the user opts in.
+    public static func autoFileEnabled(userId: String) -> Bool {
+        UserDefaults.standard.bool(forKey: "spendwise.wallet.autofile.\(userId)")
+    }
+
+    public static func setAutoFileEnabled(_ enabled: Bool, userId: String) {
+        UserDefaults.standard.set(enabled, forKey: "spendwise.wallet.autofile.\(userId)")
+    }
+
+    /// Host-provided logging path (same one the inbox's Approve uses).
+    public var autoFileHandler: ((ExpenseDraft) async -> Bool)?
+
+    /// How many candidates the LAST sync filed automatically — the host
+    /// surfaces this as one quiet toast.
+    public private(set) var lastAutoFiledCount = 0
+
+    /// Exact-merchant learner hits report 0.95 — this threshold means
+    /// "the user has logged this exact merchant before".
+    private static let autoFileConfidence = 0.9
+
+    private func autoFileConfidentCandidates(userId: String) async {
+        lastAutoFiledCount = 0
+        guard Self.autoFileEnabled(userId: userId), let handler = autoFileHandler else { return }
+
+        let confident = candidates.filter { candidate in
+            guard candidate.suggestedType == .expense else { return false }
+            guard let learned = categorySuggester?.suggestion(for: candidate.transaction.merchant, userId: userId) else { return false }
+            return learned.confidence >= Self.autoFileConfidence
+        }
+
+        for candidate in confident {
+            let filed = await handler(candidate.draft(categoryOverride: candidate.suggestedCategory))
+            if filed {
+                markHandled(candidate, userId: userId)
+                lastAutoFiledCount += 1
+            }
         }
     }
 

@@ -33,7 +33,12 @@ struct SpendWiseNativePrototypeHostView: View {
     /// THE SIGNATURE: cold-launch opening. The host is created once per
     /// process, so foregrounding never replays it.
     @State private var showSignatureLaunch = true
+    /// TRIP MODE: presents the active trip's split composer from Home.
+    @State private var showTripComposer = false
     @State private var showWalletImportInbox = false
+    /// Splitwise import, reached from Settings › Import. The Split tab's own
+    /// menu keeps its entry point; this is the second, findable door.
+    @State private var showSplitwiseImportFromSettings = false
     @State private var merchantDetailTarget: MerchantDetailTarget?
     @State private var merchantDetailViewModel: MerchantDetailViewModel?
     /// Splitwise-style shared expenses. Nil outside Firebase builds (the
@@ -226,6 +231,7 @@ struct SpendWiseNativePrototypeHostView: View {
             }
             if isAppLocked {
                 appLockOverlay
+                    .zIndex(80)
             }
         }
         .onChange(of: appAppearancePreference) { _, _ in
@@ -251,7 +257,6 @@ struct SpendWiseNativePrototypeHostView: View {
         }
         .onAppear {
             SpendWiseUIKitAppearance.apply(appAppearancePreference)
-            configureTabBarAppearance()
         }
     }
 
@@ -294,10 +299,6 @@ struct SpendWiseNativePrototypeHostView: View {
         }
         .onChange(of: appAppearanceRawValue) { _, _ in
             SpendWiseUIKitAppearance.apply(appAppearancePreference)
-            configureTabBarAppearance()
-        }
-        .onChange(of: colorScheme) { _, _ in
-            configureTabBarAppearance()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             // Coalesce: skip if we just ran the sweep (e.g. the launch double
@@ -411,6 +412,12 @@ struct SpendWiseNativePrototypeHostView: View {
                     },
                     onSuggestCategory: { merchant in
                         Self.merchantLearner.suggestion(for: merchant, userId: userId)
+                    },
+                    tripSuggestion: activeTripPulse.map { pulse in
+                        (name: pulse.name, onSwitch: {
+                            showEntryComposer = false
+                            showTripComposer = true
+                        })
                     }
                 )
                 .presentationDetents([.large])
@@ -418,6 +425,24 @@ struct SpendWiseNativePrototypeHostView: View {
                 .onDisappear {
                     editingExpense = nil
                 }
+            }
+        }
+        .sheet(isPresented: $showTripComposer) {
+            if let vm = splitViewModel,
+               let userId = activeUserId,
+               let groupId = TripModeStore.shared.activeGroupId,
+               let group = vm.groups.first(where: { $0.id == groupId }),
+               !group.isClosed {
+                GroupExpenseComposerSheet(
+                    viewModel: vm,
+                    userId: userId,
+                    currencyCode: group.currency ?? (activeProfile?.currency ?? "USD"),
+                    group: group
+                ) {
+                    toastManager.show("Added to \(group.name)", style: .success)
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
             }
         }
         .sheet(item: $splittingExpense) { expense in
@@ -490,6 +515,19 @@ struct SpendWiseNativePrototypeHostView: View {
                 .presentationDragIndicator(.visible)
             }
         }
+        .sheet(isPresented: $showSplitwiseImportFromSettings) {
+            if let userId = activeUserId, let splitViewModel {
+                SplitwiseImportSheet(
+                    viewModel: splitViewModel,
+                    userId: userId,
+                    onImported: { name in
+                        toastManager.show("\(name) imported from Splitwise", style: .success)
+                    }
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+            }
+        }
     }
 
     // MARK: - Apple Wallet Import (FinanceKit)
@@ -523,9 +561,47 @@ struct SpendWiseNativePrototypeHostView: View {
         return nil
     }
 
+    /// TRIP MODE: the active trip's vitals for Home — nil when no trip is
+    /// active (or its group vanished), which switches every surface off.
+    private var activeTripPulse: TripPulseData? {
+        guard let userId = activeUserId,
+              let vm = splitViewModel,
+              let groupId = TripModeStore.shared.activeGroupId,
+              let group = vm.groups.first(where: { $0.id == groupId }),
+              !group.isClosed else { return nil }
+        let summary = GroupSummaryCalculator.summarize(
+            group: group,
+            expenses: vm.expenses,
+            fallbackCurrency: activeProfile?.currency ?? "USD"
+        )
+        // The pulse speaks ONE currency (the group's). Your net is that
+        // currency's bucket from the ONE debt engine — never a
+        // cross-currency sum beside a group-currency total.
+        let yourNet = vm.groupNetsByCurrency(group, currentUid: userId)
+            .first { $0.currency == summary.currencyCode }?.net ?? 0
+        return TripPulseData(
+            groupId: group.id,
+            name: group.name,
+            totalSpent: summary.totalSpent,
+            yourNet: yourNet,
+            currencyCode: summary.currencyCode,
+            billCount: vm.groupExpenses(group).count
+        )
+    }
+
     private func refreshWalletImport() async {
         guard let userId = activeUserId else { return }
         await walletImportViewModel.refresh(userId: userId)
+        // One quiet receipt for the invisible work.
+        let filed = walletImportViewModel.lastAutoFiledCount
+        if filed > 0 {
+            toastManager.show(
+                filed == 1
+                    ? "1 Wallet purchase added automatically"
+                    : "\(filed) Wallet purchases added automatically",
+                style: .success
+            )
+        }
     }
 
     // MARK: - Merchant Detail
@@ -734,6 +810,16 @@ struct SpendWiseNativePrototypeHostView: View {
                         } ?? [],
                         onOpenSplit: {
                             withAnimation { selectedTab = 4 }
+                        },
+                        tripPulse: activeTripPulse,
+                        onTripTap: {
+                            if let groupId = TripModeStore.shared.activeGroupId {
+                                pendingSplitGroupId = groupId
+                                withAnimation { selectedTab = 4 }
+                            }
+                        },
+                        onTripQuickAdd: {
+                            showTripComposer = true
                         }
                     )
                     .onAppear {
@@ -1019,6 +1105,9 @@ struct SpendWiseNativePrototypeHostView: View {
                         onShowWalletImport: Self.walletImportFeatureCanBeOffered ? {
                             showWalletImportInbox = true
                         } : nil,
+                        onShowSplitwiseImport: splitViewModel != nil ? {
+                            showSplitwiseImportFromSettings = true
+                        } : nil,
                         onEndOfDayReviewChange: { _ in
                             Task { await handleEndOfDayReviewPreferenceChange() }
                         },
@@ -1064,12 +1153,11 @@ struct SpendWiseNativePrototypeHostView: View {
                     }
                     .tag(3)
                 }
+                // iOS 26: let the system render its floating Liquid Glass
+                // tab bar. We only tint the selected item to the brand color;
+                // no opaque override, no forced background — content scrolls
+                // under the glass the way the platform intends.
                 .tint(SpendWiseColors.accentPrimary)
-                .toolbarBackground(SpendWiseColors.background, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
-                .onAppear {
-                    configureTabBarAppearance()
-                }
                 // Tab swipe gesture removed — standard iOS tab app behavior
                 } // end VStack
             }
@@ -1105,28 +1193,6 @@ struct SpendWiseNativePrototypeHostView: View {
         }
 
         return (false, "App Lock")
-    }
-
-    private func configureTabBarAppearance() {
-        let appearance = UITabBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor(SpendWiseColors.background)
-
-        let normalColor = UIColor(SpendWiseColors.textTertiary)
-        let selectedColor = UIColor(SpendWiseColors.accentPrimary)
-        for itemAppearance in [
-            appearance.stackedLayoutAppearance,
-            appearance.inlineLayoutAppearance,
-            appearance.compactInlineLayoutAppearance
-        ] {
-            itemAppearance.normal.iconColor = normalColor
-            itemAppearance.normal.titleTextAttributes = [.foregroundColor: normalColor]
-            itemAppearance.selected.iconColor = selectedColor
-            itemAppearance.selected.titleTextAttributes = [.foregroundColor: selectedColor]
-        }
-
-        UITabBar.appearance().standardAppearance = appearance
-        UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
     private var firstLaunchOnboardingState: FirstLaunchOnboardingState {
@@ -1412,7 +1478,12 @@ struct SpendWiseNativePrototypeHostView: View {
             }
             .onAppear {
                 withAnimation(.easeOut(duration: 0.5)) { appeared = true }
-                withAnimation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true)) { pulse = true }
+                // The bootstrap pulse is decorative — skip the forever loop
+                // in Low Power Mode (and if loading hangs offline, don't burn
+                // the battery breathing at a blank screen).
+                if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    withAnimation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true)) { pulse = true }
+                }
             }
         }
     }
@@ -1471,6 +1542,7 @@ struct SpendWiseNativePrototypeHostView: View {
             // and must never delay flipping the UI back to the auth screen.
             Task { await PushNotificationManager.shared.bindUser(nil) }
             activeUserId = nil
+            TripModeStore.shared.configure(userId: nil)
             activeProfile = nil
             activeProfilePhotoData = nil
             startupHydrationTask?.cancel()
@@ -1510,6 +1582,7 @@ struct SpendWiseNativePrototypeHostView: View {
 
     private func primeSession(from snapshot: StartupSnapshot) {
         activeUserId = snapshot.userId
+        TripModeStore.shared.configure(userId: snapshot.userId)
         activeProfile = snapshot.profile
         activeProfilePhotoData = nil
         configureTelemetryUser()
@@ -1546,6 +1619,10 @@ struct SpendWiseNativePrototypeHostView: View {
             await drain
             await wallet
             await split
+            // SPOTLIGHT: what users remember by name — merchants + groups.
+            let merchants = expensesViewModel.expenses.map(\.cleanedMerchantName).filter { !$0.isEmpty }
+            let groups = (splitViewModel?.groups ?? []).map { (id: $0.id, name: $0.name) }
+            SpendWiseSpotlight.reindex(merchants: merchants, groups: groups)
         }
     }
 
@@ -2512,6 +2589,27 @@ struct SpendWiseNativePrototypeHostView: View {
             selectedTab = 3
         case "split", "split-tab":
             selectedTab = 4
+        case let dest where dest.hasPrefix("add-friend:"):
+            // Invite link tapped: land on Split and send the request.
+            withAnimation { selectedTab = 4 }
+            let inviterUid = String(dest.dropFirst("add-friend:".count))
+            if let vm = splitViewModel, let userId = activeUserId, inviterUid != userId {
+                Task {
+                    let sent = await vm.sendFriendRequest(
+                        userId: userId,
+                        friend: SplitFriend(friendUid: inviterUid, displayName: "Friend", email: "", status: .outgoing)
+                    )
+                    toastManager.show(
+                        sent ? "Friend request sent — once accepted, they can add you to the group"
+                             : (vm.errorMessage ?? "Couldn't send the request"),
+                        style: sent ? .success : .error
+                    )
+                }
+            }
+        case let dest where dest.hasPrefix("merchant:"):
+            // Spotlight: straight to the merchant's diary page.
+            selectedTab = 0
+            presentMerchantDetail(String(dest.dropFirst("merchant:".count)))
         case let dest where dest.hasPrefix("group:"):
             // "Rahul added ₹450 in Goa" lands INSIDE Goa.
             pendingSplitGroupId = String(dest.dropFirst("group:".count))

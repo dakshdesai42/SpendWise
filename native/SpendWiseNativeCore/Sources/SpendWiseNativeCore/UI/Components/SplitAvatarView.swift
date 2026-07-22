@@ -33,10 +33,17 @@ struct SplitAvatarView: View {
         // Same premium finish as SpendWiseIconContainer, circular: hairline
         // ring + soft accent shadow, so faces and icon tiles share one shelf.
         .overlay(Circle().strokeBorder(SpendWiseColors.iconHairline, lineWidth: 0.6))
-        .shadow(
-            color: SpendWiseColors.accentBlue.opacity(0.14),
-            radius: max(2, size * 0.10),
-            y: max(1, size * 0.04)
+        // SCROLL PERF: shadow cast from a circle PATH behind the face, not
+        // from the clipped image's alpha — feeds show many faces at once and
+        // per-frame alpha shadows are a real scroll cost. Same soft look.
+        .background(
+            Circle()
+                .fill(SpendWiseColors.surface)
+                .shadow(
+                    color: SpendWiseColors.accentBlue.opacity(0.14),
+                    radius: max(2, size * 0.10),
+                    y: max(1, size * 0.04)
+                )
         )
         .accessibilityHidden(true)
     }

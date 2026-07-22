@@ -3,7 +3,11 @@ import {
   onDocumentDeleted,
   onDocumentUpdated,
 } from 'firebase-functions/v2/firestore';
-import { PushNotificationPayload, sendNotificationToUser } from './utils/pushNotifications';
+import {
+  PushNotificationPayload,
+  runNotificationFanOut,
+  sendNotificationToUser,
+} from './utils/pushNotifications';
 
 // ---------------------------------------------------------------------------
 // Split change receipts
@@ -110,10 +114,11 @@ export const recordSplitExpenseEdited = onDocumentUpdated(
     // Tell the other participants their money moved.
     if (amountChanged || sharesChanged) {
       const actorName = await displayName(actorUid);
-      await Promise.all(
+      await runNotificationFanOut(
+        'split-expense-edited',
         participants
           .filter((uid) => uid && uid !== actorUid)
-          .map((uid) => {
+          .map((uid) => () => {
             const delta = deltas[uid];
             const deltaText = delta
               ? delta > 0
@@ -141,6 +146,16 @@ export const recordSplitExpenseDeleted = onDocumentDeleted(
   async (firestoreEvent) => {
     const before = firestoreEvent.data?.data() as Data | undefined;
     if (!before) return;
+
+    // Group-teardown cascade: when the group doc is gone, this delete is
+    // part of `cleanupDeletedGroupLedger` — the group deletion was already
+    // announced once. Per-bill receipts for a hundred cascaded docs would
+    // be noise about a room that no longer exists.
+    const cascadeGroupId = str(before.groupId);
+    if (cascadeGroupId) {
+      const group = await getFirestore().doc(`splitGroups/${cascadeGroupId}`).get();
+      if (!group.exists) return;
+    }
 
     const shares = numMap(before.splitAmounts);
     const deltas: Record<string, number> = {};

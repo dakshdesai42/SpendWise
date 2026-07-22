@@ -179,7 +179,7 @@ public struct ManageCategoriesView: View {
     private var archivedSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
             Button {
-                withAnimation { showArchived.toggle() }
+                withAnimation(SpendWiseAnimation.snappy) { showArchived.toggle() }
             } label: {
                 HStack(spacing: SpendWiseSpacing.sm) {
                     Text("Archived (\(viewModel.archivedCategories.count))")

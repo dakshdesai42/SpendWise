@@ -45,6 +45,19 @@ public enum SettingsAccountDeletionMethod: Sendable {
     case apple
 }
 
+// MARK: - NativeSettingsView
+//
+// Redesigned around frequency of use, in the grammar of Apple Settings:
+// calm, monochrome rows with a single blue accent, no per-row colored icons,
+// and quiet uppercase group labels. Three groups plus a bottom account zone:
+//
+//   You                identity card, currency, categories, appearance,
+//                      merchant logos
+//   Money & Automation heatmap, wallet import, notifications, app lock,
+//                      change password
+//   Support & Data     report a problem, privacy, diagnostics, refresh
+//   (no header)        sign out, delete account, version footer
+
 public struct NativeSettingsView: View {
     @Environment(\.openURL) private var openURL
     @Bindable private var budgetAlerts: BudgetAlertPreferencesStore
@@ -57,7 +70,7 @@ public struct NativeSettingsView: View {
     private let privacyPolicyURL: URL?
     private let supportURL: URL?
     private let diagnosticsInfo: SettingsDiagnosticsInfo
-    /// Push pipeline self-diagnosis (nil hides the section).
+    /// Push pipeline self-diagnosis (nil hides the Diagnostics row).
     private let pushHealthProvider: (() async -> PushNotificationHealth)?
     /// Queues an end-to-end test push; returns a user-facing outcome line.
     private let onSendTestPush: (() async -> String)?
@@ -79,6 +92,7 @@ public struct NativeSettingsView: View {
     private let onManageCategories: (() -> Void)?
     private let onShowHeatmap: (() -> Void)?
     private let onShowWalletImport: (() -> Void)?
+    private let onShowSplitwiseImport: (() -> Void)?
     private let onEndOfDayReviewChange: ((Bool) -> Void)?
     private let onSafeToSpendNudgeChange: ((Bool) -> Void)?
     private let onWeeklyDigestChange: ((Bool) -> Void)?
@@ -96,6 +110,9 @@ public struct NativeSettingsView: View {
     @State private var isSchedulingTestNotification = false
 
     private let profileAvatarSize: CGFloat = 64
+    /// Enlarged versus the old 64pt previews — the theme miniatures are the
+    /// one crafted moment on this screen, so they get room to be seen.
+    private let themePreviewHeight: CGFloat = 88
 
     public init(
         budgetAlerts: BudgetAlertPreferencesStore,
@@ -126,6 +143,7 @@ public struct NativeSettingsView: View {
         onManageCategories: (() -> Void)? = nil,
         onShowHeatmap: (() -> Void)? = nil,
         onShowWalletImport: (() -> Void)? = nil,
+        onShowSplitwiseImport: (() -> Void)? = nil,
         onEndOfDayReviewChange: ((Bool) -> Void)? = nil,
         onSafeToSpendNudgeChange: ((Bool) -> Void)? = nil,
         onWeeklyDigestChange: ((Bool) -> Void)? = nil,
@@ -164,8 +182,11 @@ public struct NativeSettingsView: View {
         self.onManageCategories = onManageCategories
         self.onShowHeatmap = onShowHeatmap
         self.onShowWalletImport = onShowWalletImport
+        self.onShowSplitwiseImport = onShowSplitwiseImport
         self.onEndOfDayReviewChange = onEndOfDayReviewChange
     }
+
+    // MARK: - Screen
 
     public var body: some View {
         NavigationStack {
@@ -176,238 +197,20 @@ public struct NativeSettingsView: View {
                 feedbackBanner(feedback)
             }
 
-            // Profile hero — the SpendWise identity, front and centre, matching
-            // the hero treatment on Dashboard / Split.
-            profileHero
+            // MARK: You
+            youGroup
 
-            // MARK: Account
-            if onUpdateProfile != nil {
-                settingsSection("Account") {
-                    editProfileButton
-                }
-            }
+            // MARK: Money & automation
+            moneyAndAutomationGroup
 
-            // MARK: Preferences
-            settingsSection("Preferences") {
-                currencyRow
-                if onManageCategories != nil {
-                    categoriesRow
-                }
-                appearancePicker
-                merchantLogosToggle
-            }
+            // MARK: Import
+            importGroup
 
-            // MARK: Notifications
-            // Budget alerts + bill reminders share one "nudge me about my money"
-            // header, with thin in-card subheads separating the groups.
-            settingsSection("Notifications") {
-                Button {
-                    HapticFeedback.light()
-                    showNotificationPreferences = true
-                } label: {
-                    settingsRow(
-                        icon: "bell.badge.fill",
-                        iconColor: SpendWiseColors.accentOrange,
-                        title: "Notification Preferences",
-                        subtitle: nil,
-                        showChevron: true
-                    )
-                }
-                .buttonStyle(.spendWiseTappable)
-            }
+            // MARK: Support & data
+            supportAndDataGroup
 
-            // MARK: Security
-            settingsSection("Security") {
-                Toggle(
-                    isOn: Binding(
-                        get: { appLockEnabled },
-                        set: {
-                            AnalyticsTracker.shared.track(.appLockChanged(enabled: $0))
-                            onAppLockChange?($0)
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Use \(appLockLabel) to unlock")
-                            .font(SpendWiseFont.body)
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                        Text(
-                            appLockAvailable
-                                ? "Require authentication when reopening the app."
-                                : "App lock isn't available on this device."
-                        )
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                    }
-                }
-                .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
-                .disabled(!appLockAvailable)
-                .opacity(appLockAvailable ? 1 : 0.55)
-
-                // Apple-only accounts have no password to change.
-                if onChangePassword != nil && deleteAccountMethod == .password {
-                    Button { showChangePasswordSheet = true } label: {
-                        HStack(spacing: SpendWiseSpacing.md) {
-                            Image(systemName: "key.fill")
-                                .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
-                                .foregroundStyle(SpendWiseColors.accentBlue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Change Password")
-                                    .font(SpendWiseFont.body)
-                                    .foregroundStyle(SpendWiseColors.textPrimary)
-                                Text("Update your password from inside the app.")
-                                    .font(SpendWiseFont.caption)
-                                    .foregroundStyle(SpendWiseColors.textSecondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
-                                .foregroundStyle(SpendWiseColors.textTertiary)
-                        }
-                    }
-                    .buttonStyle(.spendWiseTappable)
-                }
-            }
-
-            if privacyPolicyURL != nil || supportURL != nil || onReportProblem != nil {
-                settingsSection("Legal & Support") {
-                    if let privacyPolicyURL {
-                        Button {
-                            AnalyticsTracker.shared.track(.privacyPolicyOpened)
-                            openURL(privacyPolicyURL)
-                        } label: {
-                            settingsRow(
-                                icon: "hand.raised.fill",
-                                iconColor: SpendWiseColors.accentBlue,
-                                title: "Privacy Policy",
-                                subtitle: nil,
-                                showChevron: true
-                            )
-                        }
-                        .buttonStyle(.spendWiseTappable)
-                    }
-
-                    if let supportURL {
-                        Button {
-                            AnalyticsTracker.shared.track(.supportOpened)
-                            openURL(supportURL)
-                        } label: {
-                            settingsRow(
-                                icon: "questionmark.bubble.fill",
-                                iconColor: SpendWiseColors.accentGreen,
-                                title: "Support",
-                                subtitle: nil,
-                                showChevron: true
-                            )
-                        }
-                        .buttonStyle(.spendWiseTappable)
-                    }
-
-                    if let onReportProblem {
-                        Button {
-                            AnalyticsTracker.shared.track(.reportProblemOpened)
-                            onReportProblem()
-                        } label: {
-                            settingsRow(
-                                icon: "exclamationmark.bubble.fill",
-                                iconColor: SpendWiseColors.accentOrange,
-                                title: "Report a Problem",
-                                subtitle: "Open support and share diagnostics if we need more detail",
-                                showChevron: true
-                            )
-                        }
-                        .buttonStyle(.spendWiseTappable)
-                    }
-                }
-            }
-
-            // MARK: Data & Tools
-            // Heatmap is a report, not a setting, so it sits with Refresh Data.
-            settingsSection("Data & Tools") {
-                if onShowHeatmap != nil {
-                    subgroupHeader("Insights")
-                    heatmapRow
-                }
-                subgroupHeader("Data")
-                if onShowWalletImport != nil {
-                    walletImportRow
-                }
-                Button {
-                    HapticFeedback.light()
-                    onRefresh()
-                } label: {
-                    settingsRow(
-                        icon: "arrow.triangle.2.circlepath",
-                        iconColor: SpendWiseColors.accentCyan,
-                        title: "Refresh Data",
-                        subtitle: "Re-sync everything from the cloud right now",
-                        showChevron: false
-                    )
-                }
-                .buttonStyle(.spendWiseTappable)
-            }
-
-            // MARK: Account Actions
-            // Deliberate, not alarming: signing out is an ordinary act and
-            // reads like one; deletion states its consequences quietly and
-            // still confirms before doing anything.
-            settingsSection("Account Actions") {
-                Button {
-                    HapticFeedback.light()
-                    onSignOut()
-                } label: {
-                    settingsRow(
-                        icon: "rectangle.portrait.and.arrow.right",
-                        iconColor: SpendWiseColors.textSecondary,
-                        title: "Sign Out",
-                        subtitle: "Your data stays saved — sign back in anytime",
-                        showChevron: false
-                    )
-                }
-                .buttonStyle(.spendWiseTappable)
-
-                if onDeleteAccount != nil {
-                    Divider().overlay(SpendWiseColors.separator)
-                    Button { showDeleteAccountSheet = true } label: {
-                        settingsRow(
-                            icon: "trash",
-                            iconColor: SpendWiseColors.accentRed,
-                            title: "Delete Account",
-                            subtitle: "Erases your data everywhere. You'll confirm first.",
-                            titleColor: SpendWiseColors.accentRed,
-                            showChevron: false
-                        )
-                    }
-                    .buttonStyle(.spendWiseTappable)
-                }
-            }
-
-            // Footer — branded wordmark. Triple-tap the version for Diagnostics.
-            VStack(spacing: 6) {
-                Text("SpendWise")
-                    .font(SpendWiseFont.scaled(size: 18, weight: .bold, design: .rounded))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentCyan],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                Text("Spend with intention.")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                Text("Version \(diagnosticsInfo.version) (\(diagnosticsInfo.build))")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textTertiary.opacity(0.5))
-                    .padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, SpendWiseSpacing.lg)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 3) {
-                AnalyticsTracker.shared.track(.diagnosticsOpened)
-                showDiagnosticsSheet = true
-            }
+            // MARK: Account zone (no header)
+            accountZone
 
             Spacer(minLength: 120)
             }
@@ -484,6 +287,558 @@ public struct NativeSettingsView: View {
         }
     }
 
+    // MARK: - Group containers
+
+    /// A quiet group: an uppercase whisper label above its cards. No icon
+    /// badges — the screen's depth comes from grouping, not chrome.
+    @ViewBuilder
+    private func settingsGroup<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            quietGroupHeader(title)
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                content()
+            }
+        }
+    }
+
+    private func quietGroupHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(SpendWiseFont.label)
+            .tracking(0.8)
+            .foregroundStyle(SpendWiseColors.textTertiary)
+            .padding(.horizontal, SpendWiseSpacing.xs)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// A card of adjacent settings rows separated by hairline dividers —
+    /// the Apple Settings grouped-list look, on the app's glass surface.
+    @ViewBuilder
+    private func settingsRowCard<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+        }
+    }
+
+    private var rowDivider: some View {
+        Divider().overlay(SpendWiseColors.separator)
+    }
+
+    // MARK: - Row grammar
+
+    /// The one row shape for the whole screen: title, optional trailing
+    /// value, optional chevron. No icons, no color — calm and scannable.
+    private func plainRow(
+        title: String,
+        subtitle: String? = nil,
+        value: String? = nil,
+        showChevron: Bool = false
+    ) -> some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if let value {
+                Text(value)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+        }
+        .padding(.vertical, SpendWiseLayout.rowVerticalPadding)
+        .minTouchTarget()
+    }
+
+    // MARK: - You
+
+    private var youGroup: some View {
+        settingsGroup("You") {
+            profileIdentityCard
+
+            settingsRowCard {
+                Button { showCurrencyPicker = true } label: {
+                    plainRow(
+                        title: "Currency",
+                        value: profile?.currency ?? "USD",
+                        showChevron: true
+                    )
+                }
+                .buttonStyle(.spendWiseTappable)
+
+                if onManageCategories != nil {
+                    rowDivider
+                    Button { onManageCategories?() } label: {
+                        plainRow(title: "Manage Categories", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                }
+            }
+
+            appearanceCard
+
+            settingsRowCard {
+                merchantLogosToggle
+            }
+        }
+    }
+
+    /// The identity card: avatar (still tap-to-change via the existing
+    /// PhotosPicker), name, email, and a small Edit affordance. No chip row.
+    private var profileIdentityCard: some View {
+        GlassCard {
+            HStack(spacing: SpendWiseSpacing.md) {
+                avatarView
+
+                if let profile, onUpdateProfile != nil {
+                    Button {
+                        HapticFeedback.light()
+                        showEditProfileSheet = true
+                    } label: {
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            profileNameAndEmail(profile)
+                            Spacer(minLength: 0)
+                            Text("Edit")
+                                .font(SpendWiseFont.callout)
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                        }
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    .accessibilityLabel("Edit profile")
+                } else {
+                    profileNameAndEmail(profile)
+                    Spacer(minLength: 0)
+                }
+            }
+            .minTouchTarget()
+        }
+    }
+
+    private func profileNameAndEmail(_ profile: UserProfile?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(profile?.displayName ?? "SpendWise User")
+                .font(SpendWiseFont.headline)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+            if let email = profile?.email, !email.isEmpty {
+                Text(email)
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    // MARK: Appearance
+
+    /// THE crafted moment of the screen: a segmented control AND enlarged
+    /// tappable miniatures of each theme, both driving the same preference.
+    private var appearanceCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Appearance")
+                        .font(SpendWiseFont.body)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    Text(appAppearance.subtitle)
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+
+                SegmentedControl(
+                    selection: Binding<AppAppearancePreference>(
+                        get: { appAppearance },
+                        set: { appAppearance = $0 }
+                    ),
+                    segments: AppAppearancePreference.allCases.map {
+                        SegmentedControl<AppAppearancePreference>.Segment(id: $0, label: $0.title)
+                    }
+                )
+
+                // Three little windows into each mode — a theme deserves to be
+                // SEEN before it's chosen, not read off a segmented control.
+                HStack(spacing: SpendWiseSpacing.md) {
+                    ForEach(AppAppearancePreference.allCases) { option in
+                        themePreviewCard(option)
+                    }
+                }
+            }
+        }
+    }
+
+    @AppStorage(MerchantLogoView.preferenceKey) private var showMerchantLogos = true
+    @AppStorage(AppAppearancePreference.storageKey) private var appAppearanceRawValue = AppAppearancePreference.system.rawValue
+
+    private var appAppearance: AppAppearancePreference {
+        get { AppAppearancePreference.value(for: appAppearanceRawValue) }
+        nonmutating set { appAppearanceRawValue = newValue.rawValue }
+    }
+
+    private func themePreviewCard(_ option: AppAppearancePreference) -> some View {
+        let isSelected = appAppearance == option
+        return Button {
+            HapticFeedback.selection()
+            appAppearance = option
+        } label: {
+            VStack(spacing: SpendWiseSpacing.sm) {
+                themePreviewCanvas(option)
+                    .frame(height: themePreviewHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? SpendWiseColors.accentBlue : SpendWiseColors.surfaceBorder,
+                                lineWidth: isSelected ? 2 : 0.5
+                            )
+                    )
+
+                HStack(spacing: 3) {
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(SpendWiseFont.scaled(size: 10, weight: .bold))
+                            .foregroundStyle(SpendWiseColors.accentBlue)
+                    }
+                    Text(option.title)
+                        .font(SpendWiseFont.caption.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityLabel("\(option.title)\(isSelected ? ", selected" : "")")
+        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    /// Literal theme colors on purpose — a preview shows THE THEME, not the
+    /// current appearance.
+    @ViewBuilder
+    private func themePreviewCanvas(_ option: AppAppearancePreference) -> some View {
+        switch option {
+        case .light:
+            daylightMiniature
+        case .dark:
+            midnightMiniature
+        case .system:
+            // Half daylight, half midnight — "follows your iPhone".
+            ZStack {
+                daylightMiniature
+                midnightMiniature
+                    .mask(
+                        HStack(spacing: 0) {
+                            Color.clear
+                            Color.black
+                        }
+                    )
+            }
+        }
+    }
+
+    private var daylightMiniature: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.984, green: 0.973, blue: 0.945), Color(red: 0.933, green: 0.953, blue: 0.973)],
+                startPoint: .top, endPoint: .bottom
+            )
+            VStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 3).fill(Color.white)
+                    .frame(height: 14)
+                    .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
+                RoundedRectangle(cornerRadius: 3).fill(Color.white)
+                    .frame(height: 14)
+                    .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+
+    private var midnightMiniature: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.039, green: 0.075, blue: 0.133), Color(red: 0.02, green: 0.031, blue: 0.051)],
+                startPoint: .top, endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [Color(red: 0.247, green: 0.514, blue: 0.973).opacity(0.35), Color.clear],
+                center: .top, startRadius: 1, endRadius: 46
+            )
+            VStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color(red: 0.047, green: 0.071, blue: 0.122))
+                    .frame(height: 14)
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.62, green: 0.757, blue: 1).opacity(0.18), lineWidth: 0.5))
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color(red: 0.047, green: 0.071, blue: 0.122))
+                    .frame(height: 14)
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.62, green: 0.757, blue: 1).opacity(0.18), lineWidth: 0.5))
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+
+    private var merchantLogosToggle: some View {
+        Toggle(isOn: $showMerchantLogos) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Merchant Logos")
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text("Show brand icons for known merchants. Fetched anonymously from a public icon service.")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+        }
+        .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentPrimary))
+        .padding(.vertical, SpendWiseLayout.rowVerticalPadding)
+    }
+
+    // MARK: - Import
+
+    /// Bringing money in from elsewhere had no home: Splitwise lived behind
+    /// an unlabeled "•••" in the Split tab, and Wallet only surfaced as a
+    /// banner when transactions happened to be waiting. Both are the same
+    /// intent — "I have history somewhere else" — so they share one section
+    /// that is always here, whether or not there is anything to review.
+    @ViewBuilder
+    private var importGroup: some View {
+        if onShowSplitwiseImport != nil || onShowWalletImport != nil {
+            settingsGroup("Import") {
+                settingsRowCard {
+                    if onShowSplitwiseImport != nil {
+                        Button {
+                            HapticFeedback.light()
+                            onShowSplitwiseImport?()
+                        } label: {
+                            plainRow(
+                                title: "Import from Splitwise",
+                                subtitle: "Bring a group's expenses over from a Splitwise CSV export.",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(.spendWiseTappable)
+                    }
+
+                    if onShowSplitwiseImport != nil && onShowWalletImport != nil {
+                        rowDivider
+                    }
+
+                    if onShowWalletImport != nil {
+                        Button {
+                            HapticFeedback.light()
+                            onShowWalletImport?()
+                        } label: {
+                            plainRow(
+                                title: "Apple Wallet Import",
+                                subtitle: "Review Apple Pay transactions and file them into categories.",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(.spendWiseTappable)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Money & automation
+
+    private var moneyAndAutomationGroup: some View {
+        settingsGroup("Money & Automation") {
+            settingsRowCard {
+                if onShowHeatmap != nil {
+                    Button { onShowHeatmap?() } label: {
+                        plainRow(title: "Spending Heatmap", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    rowDivider
+                }
+
+                Button {
+                    HapticFeedback.light()
+                    showNotificationPreferences = true
+                } label: {
+                    plainRow(
+                        title: "Notifications",
+                        value: notificationsSummary,
+                        showChevron: true
+                    )
+                }
+                .buttonStyle(.spendWiseTappable)
+
+                if appLockAvailable {
+                    rowDivider
+                    appLockToggle
+                }
+
+                // Apple-only accounts have no password to change.
+                if onChangePassword != nil && deleteAccountMethod == .password {
+                    rowDivider
+                    Button { showChangePasswordSheet = true } label: {
+                        plainRow(title: "Change Password", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                }
+            }
+        }
+    }
+
+    /// A one-line summary of the five notification preference stores, e.g.
+    /// "3 on" — or "Off" when everything is silenced.
+    private var notificationsSummary: String {
+        let enabled = [
+            budgetAlerts.isEnabled,
+            billReminders.isEnabled,
+            endOfDayReviews.isEnabled,
+            safeToSpendNudges.isEnabled,
+            weeklyDigests.isEnabled
+        ].filter { $0 }.count
+        return enabled == 0 ? "Off" : "\(enabled) on"
+    }
+
+    private var appLockToggle: some View {
+        Toggle(
+            isOn: Binding(
+                get: { appLockEnabled },
+                set: {
+                    AnalyticsTracker.shared.track(.appLockChanged(enabled: $0))
+                    onAppLockChange?($0)
+                }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Use \(appLockLabel) to unlock")
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text("Require authentication when reopening the app.")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+        }
+        .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentPrimary))
+        .padding(.vertical, SpendWiseLayout.rowVerticalPadding)
+    }
+
+    // MARK: - Support & data
+
+    private var supportAndDataGroup: some View {
+        settingsGroup("Support & Data") {
+            settingsRowCard {
+                if let onReportProblem {
+                    Button {
+                        AnalyticsTracker.shared.track(.reportProblemOpened)
+                        onReportProblem()
+                    } label: {
+                        plainRow(title: "Report a Problem", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    rowDivider
+                } else if let supportURL {
+                    Button {
+                        AnalyticsTracker.shared.track(.supportOpened)
+                        openURL(supportURL)
+                    } label: {
+                        plainRow(title: "Support", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    rowDivider
+                }
+
+                if let privacyPolicyURL {
+                    Button {
+                        AnalyticsTracker.shared.track(.privacyPolicyOpened)
+                        openURL(privacyPolicyURL)
+                    } label: {
+                        plainRow(title: "Privacy Policy", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    rowDivider
+                }
+
+                if pushHealthProvider != nil {
+                    Button {
+                        AnalyticsTracker.shared.track(.diagnosticsOpened)
+                        showDiagnosticsSheet = true
+                    } label: {
+                        plainRow(title: "Diagnostics", showChevron: true)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    rowDivider
+                }
+
+                Button {
+                    HapticFeedback.light()
+                    onRefresh()
+                } label: {
+                    plainRow(title: "Refresh Data", showChevron: false)
+                }
+                .buttonStyle(.spendWiseTappable)
+            }
+        }
+    }
+
+    // MARK: - Account zone
+
+    /// Deliberate, not alarming: signing out is an ordinary act and reads
+    /// like one; deletion is quiet text that still confirms in a sheet.
+    private var accountZone: some View {
+        VStack(spacing: SpendWiseSpacing.xs) {
+            Button {
+                HapticFeedback.light()
+                onSignOut()
+            } label: {
+                Text("Sign Out")
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .minTouchTarget()
+            }
+            .buttonStyle(.spendWiseTappable)
+
+            if onDeleteAccount != nil {
+                Button { showDeleteAccountSheet = true } label: {
+                    Text("Delete Account")
+                        .font(SpendWiseFont.body)
+                        .foregroundStyle(SpendWiseColors.accentRed)
+                        .frame(maxWidth: .infinity)
+                        .minTouchTarget()
+                }
+                .buttonStyle(.spendWiseTappable)
+            }
+
+            // Version footer. Triple-tap still opens Diagnostics.
+            Text("Version \(diagnosticsInfo.version) (\(diagnosticsInfo.build))")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .frame(maxWidth: .infinity)
+                .minTouchTarget()
+                .onTapGesture(count: 3) {
+                    AnalyticsTracker.shared.track(.diagnosticsOpened)
+                    showDiagnosticsSheet = true
+                }
+                .padding(.top, SpendWiseSpacing.sm)
+        }
+        .padding(.top, SpendWiseSpacing.sm)
+    }
+
+    // MARK: - Notification preferences sheet
 
     /// All notification toggles, in their own room — Settings stays a
     /// scannable index instead of a wall of switches.
@@ -652,9 +1007,7 @@ public struct NativeSettingsView: View {
                 Button {
                     Task { await sendTestNotification() }
                 } label: {
-                    settingsRow(
-                        icon: "bell.badge.fill",
-                        iconColor: SpendWiseColors.accentBlue,
+                    plainRow(
                         title: isSchedulingTestNotification ? "Sending…" : "Send Test Notification",
                         subtitle: "A sample alert arrives in about 5 seconds",
                         showChevron: false
@@ -674,7 +1027,7 @@ public struct NativeSettingsView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -685,298 +1038,6 @@ public struct NativeSettingsView: View {
         }
     }
 
-    // MARK: - Section container
-
-    /// Mirrors the Dashboard section pattern: a header label above a glass card
-    /// that groups the rows, all on the screen's branded background — instead of
-    /// the system grouped-`List` look.
-    @ViewBuilder
-    private func settingsSection<Content: View>(
-        _ title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            // The rich label (icon + subtitle) that was built for exactly
-            // this — every section now introduces itself.
-            sectionLabel(title)
-            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-                    content()
-                }
-            }
-        }
-    }
-
-    // MARK: - Account Section Rows
-
-    /// Centered, branded identity hero: a glowing avatar (still tap-to-change
-    /// via the existing PhotosPicker), name, email, and a currency chip.
-    private var profileHero: some View {
-        VStack(spacing: SpendWiseSpacing.md) {
-            avatarView
-                .background(
-                    Circle()
-                        .fill(SpendWiseColors.accentBlue.opacity(0.18))
-                        .frame(width: profileAvatarSize + 28, height: profileAvatarSize + 28)
-                        .blur(radius: 16)
-                )
-
-            VStack(spacing: 3) {
-                Text(profile?.displayName ?? "SpendWise User")
-                    .font(SpendWiseFont.headline)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                if let email = profile?.email, !email.isEmpty {
-                    Text(email)
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-
-            heroChip(icon: "creditcard.fill", text: profile?.currency ?? "USD")
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, SpendWiseSpacing.lg)
-        .padding(.bottom, SpendWiseSpacing.sm)
-    }
-
-    private func heroChip(icon: String, text: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(SpendWiseFont.scaled(size: 11, weight: .semibold))
-            Text(text)
-                .font(SpendWiseFont.caption.weight(.semibold))
-        }
-        .foregroundStyle(SpendWiseColors.accentBlue)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(SpendWiseColors.blueSelectedSurface)
-        .clipShape(Capsule())
-        .overlay(Capsule().strokeBorder(SpendWiseColors.accentBlue.opacity(0.25), lineWidth: 0.5))
-    }
-
-    private var editProfileButton: some View {
-        Button { showEditProfileSheet = true } label: {
-            HStack(spacing: SpendWiseSpacing.md) {
-                // "person.crop.circle.badge.pencil" doesn't exist in the SF
-                // Symbols set (rendered blank) — this one does.
-                Image(systemName: "pencil.circle.fill")
-                    .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.accentBlue)
-                Text("Edit Profile")
-                    .font(SpendWiseFont.body)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-        }
-        .buttonStyle(.spendWiseTappable)
-    }
-
-    // MARK: - Preferences Rows
-
-    private var currencyRow: some View {
-        let currentCode = profile?.currency ?? "USD"
-        let selectedItem = SupportedCurrencies.all.first(where: { $0.code == currentCode })
-
-        return Button { showCurrencyPicker = true } label: {
-            settingsRow(
-                icon: "banknote.fill",
-                iconColor: SpendWiseColors.accentBlue,
-                title: "Currency",
-                subtitle: {
-                    if let item = selectedItem {
-                        return "\(item.flag) \(item.code) – \(item.name)"
-                    }
-                    return currentCode
-                }(),
-                showChevron: true
-            )
-        }
-        .buttonStyle(.spendWiseTappable)
-    }
-
-    private var categoriesRow: some View {
-        Button { onManageCategories?() } label: {
-            settingsRow(
-                icon: "tag.fill",
-                iconColor: SpendWiseColors.accentCyan,
-                title: "Categories",
-                subtitle: nil,
-                showChevron: true
-            )
-        }
-        .buttonStyle(.spendWiseTappable)
-    }
-
-    private var heatmapRow: some View {
-        Button { onShowHeatmap?() } label: {
-            settingsRow(
-                icon: "calendar.day.timeline.leading",
-                iconColor: SpendWiseColors.accentOrange,
-                title: "Spending Heatmap",
-                subtitle: nil,
-                showChevron: true
-            )
-        }
-        .buttonStyle(.spendWiseTappable)
-    }
-
-    @AppStorage(MerchantLogoView.preferenceKey) private var showMerchantLogos = true
-    @AppStorage(AppAppearancePreference.storageKey) private var appAppearanceRawValue = AppAppearancePreference.system.rawValue
-
-    private var appAppearance: AppAppearancePreference {
-        get { AppAppearancePreference.value(for: appAppearanceRawValue) }
-        nonmutating set { appAppearanceRawValue = newValue.rawValue }
-    }
-
-    private var appearancePicker: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            HStack(spacing: SpendWiseSpacing.md) {
-                Image(systemName: "circle.lefthalf.filled")
-                    .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.accentBlue)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Appearance")
-                        .font(SpendWiseFont.body)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Text(appAppearance.subtitle)
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                }
-            }
-
-            // Three little windows into each mode — a theme deserves to be
-            // SEEN before it's chosen, not read off a segmented control.
-            HStack(spacing: SpendWiseSpacing.md) {
-                ForEach(AppAppearancePreference.allCases) { option in
-                    themePreviewCard(option)
-                }
-            }
-        }
-        .padding(.vertical, SpendWiseSpacing.sm)
-    }
-
-    private func themePreviewCard(_ option: AppAppearancePreference) -> some View {
-        let isSelected = appAppearance == option
-        return Button {
-            HapticFeedback.selection()
-            appAppearance = option
-        } label: {
-            VStack(spacing: 6) {
-                themePreviewCanvas(option)
-                    .frame(height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? SpendWiseColors.accentBlue : SpendWiseColors.surfaceBorder,
-                                lineWidth: isSelected ? 2 : 0.5
-                            )
-                    )
-
-                HStack(spacing: 3) {
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(SpendWiseFont.scaled(size: 10, weight: .bold))
-                            .foregroundStyle(SpendWiseColors.accentBlue)
-                    }
-                    Text(option.title)
-                        .font(SpendWiseFont.caption.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.spendWiseTappable)
-        .accessibilityLabel("\(option.title)\(isSelected ? ", selected" : "")")
-        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
-    }
-
-    /// Literal theme colors on purpose — a preview shows THE THEME, not the
-    /// current appearance.
-    @ViewBuilder
-    private func themePreviewCanvas(_ option: AppAppearancePreference) -> some View {
-        switch option {
-        case .light:
-            daylightMiniature
-        case .dark:
-            midnightMiniature
-        case .system:
-            // Half daylight, half midnight — "follows your iPhone".
-            ZStack {
-                daylightMiniature
-                midnightMiniature
-                    .mask(
-                        HStack(spacing: 0) {
-                            Color.clear
-                            Color.black
-                        }
-                    )
-            }
-        }
-    }
-
-    private var daylightMiniature: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.984, green: 0.973, blue: 0.945), Color(red: 0.933, green: 0.953, blue: 0.973)],
-                startPoint: .top, endPoint: .bottom
-            )
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 3).fill(Color.white)
-                    .frame(height: 14)
-                    .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
-                RoundedRectangle(cornerRadius: 3).fill(Color.white)
-                    .frame(height: 14)
-                    .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
-            }
-            .padding(.horizontal, 10)
-        }
-    }
-
-    private var midnightMiniature: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.039, green: 0.075, blue: 0.133), Color(red: 0.02, green: 0.031, blue: 0.051)],
-                startPoint: .top, endPoint: .bottom
-            )
-            RadialGradient(
-                colors: [Color(red: 0.247, green: 0.514, blue: 0.973).opacity(0.35), Color.clear],
-                center: .top, startRadius: 1, endRadius: 46
-            )
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color(red: 0.047, green: 0.071, blue: 0.122))
-                    .frame(height: 14)
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.62, green: 0.757, blue: 1).opacity(0.18), lineWidth: 0.5))
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color(red: 0.047, green: 0.071, blue: 0.122))
-                    .frame(height: 14)
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.62, green: 0.757, blue: 1).opacity(0.18), lineWidth: 0.5))
-            }
-            .padding(.horizontal, 10)
-        }
-    }
-
-    private var merchantLogosToggle: some View {
-        Toggle(isOn: $showMerchantLogos) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Merchant logos")
-                    .font(SpendWiseFont.body)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                Text("Show brand icons for known merchants. Fetched anonymously from a public icon service.")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-            }
-        }
-        .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
-        .padding(.vertical, SpendWiseSpacing.xs)
-    }
-
     private var endOfDayReviewTimeText: String {
         var components = DateComponents()
         components.hour = endOfDayReviews.snapshot.hour
@@ -985,26 +1046,13 @@ public struct NativeSettingsView: View {
         return date.formatted(.dateTime.hour(.defaultDigits(amPM: .abbreviated)).minute())
     }
 
-    private var walletImportRow: some View {
-        Button { onShowWalletImport?() } label: {
-            settingsRow(
-                icon: "wallet.bifold",
-                iconColor: SpendWiseColors.accentBlue,
-                title: "Apple Wallet Import",
-                subtitle: "Review Apple Card & Apple Cash activity",
-                showChevron: true
-            )
-        }
-        .buttonStyle(.spendWiseTappable)
-    }
-
     // MARK: - Avatar
 
     @ViewBuilder
     private var avatarView: some View {
         if onPhotoSelected != nil {
             PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                avatarViewContent(showsEditLabel: true)
+                avatarViewContent
             }
             .buttonStyle(.spendWiseTappable)
             .onChange(of: selectedPhotoItem) { _, newItem in
@@ -1067,50 +1115,43 @@ public struct NativeSettingsView: View {
                 }
             }
         } else {
-            avatarViewContent(showsEditLabel: false)
+            avatarViewContent
         }
     }
 
-    private func avatarViewContent(showsEditLabel: Bool) -> some View {
-        VStack(spacing: 4) {
-            ZStack {
-                if let localAvatarImage {
-                    localAvatarImage
+    private var avatarViewContent: some View {
+        ZStack {
+            if let localAvatarImage {
+                localAvatarImage
+                    .resizable()
+                    .scaledToFill()
+            } else if let photoURL = profile?.photoURL, let url = URL(string: photoURL) {
+                CachedImage(url: url, targetSize: profileAvatarSize) { image in
+                    image
                         .resizable()
                         .scaledToFill()
-                } else if let photoURL = profile?.photoURL, let url = URL(string: photoURL) {
-                    CachedImage(url: url, targetSize: profileAvatarSize) { image in
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } placeholder: {
-                        initialsFallback
-                    }
-                } else {
+                } placeholder: {
                     initialsFallback
                 }
-
-                if isUploadingPhoto {
-                    Circle()
-                        .fill(Color.black.opacity(0.4))
-                    ProgressView()
-                        .tint(.white)
-                }
+            } else {
+                initialsFallback
             }
-            .frame(width: profileAvatarSize, height: profileAvatarSize)
-            .clipShape(Circle())
 
-            if showsEditLabel {
-                Text("Edit")
-                    .font(SpendWiseFont.scaled(size: 10, weight: .medium))
-                    .foregroundStyle(SpendWiseColors.accentBlue)
+            if isUploadingPhoto {
+                Circle()
+                    .fill(Color.black.opacity(0.4))
+                ProgressView()
+                    .tint(.white)
             }
         }
+        .frame(width: profileAvatarSize, height: profileAvatarSize)
+        .clipShape(Circle())
     }
 
     #if canImport(UIKit)
     private var localAvatarImage: Image? {
-        guard let localAvatarData, let uiImage = UIImage(data: localAvatarData) else {
+        // Decoded once and cached — this runs on every body pass otherwise.
+        guard let localAvatarData, let uiImage = LocalAvatarCache.image(for: localAvatarData) else {
             return nil
         }
         return Image(uiImage: uiImage)
@@ -1219,7 +1260,7 @@ public struct NativeSettingsView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1329,6 +1370,8 @@ public struct NativeSettingsView: View {
         return "SpendWise could not update your profile photo. Try another image."
     }
 
+    // MARK: - Test notification
+
     @MainActor
     private func sendTestNotification() async {
         guard !isSchedulingTestNotification else { return }
@@ -1437,58 +1480,9 @@ public struct NativeSettingsView: View {
     }
     #endif
 
-    // MARK: - Reusable Components
+    // MARK: - Reusable rows (notification sheet)
 
-
-
-
-
-
-
-    private func sectionLabel(_ title: String) -> some View {
-        let metadata = settingsSectionMetadata(for: title)
-
-        // Rows already carry icons — the header repeating them read as
-        // clutter. Title + subtitle only.
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-                .tracking(0.4)
-            Text(metadata.subtitle)
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .textCase(nil)
-        .padding(.top, SpendWiseSpacing.sm)
-        .padding(.bottom, SpendWiseSpacing.xs)
-    }
-
-    private func settingsSectionMetadata(for title: String) -> (subtitle: String, icon: String, color: Color) {
-        switch title {
-        case "Account":
-            return ("Your profile and identity inside SpendWise.", "person.crop.circle.fill", SpendWiseColors.accentBlue)
-        case "Preferences":
-            return ("Tune the app's look, currency, categories, and merchant display.", "slider.horizontal.3", SpendWiseColors.accentCyan)
-        case "Notifications":
-            return ("Choose the money nudges that should reach you outside the app.", "bell.badge.fill", SpendWiseColors.accentOrange)
-        case "Security":
-            return ("Keep financial data guarded on this device.", "lock.shield.fill", SpendWiseColors.accentGreen)
-        case "Legal & Support":
-            return ("Privacy, support, and problem reporting.", "lifepreserver.fill", SpendWiseColors.accentBlue)
-        case "Data & Tools":
-            return ("Import, refresh, and inspect your spending data.", "tray.full.fill", SpendWiseColors.accentCyan)
-        case "Account Actions":
-            return ("Sign out, or remove your account entirely.", "person.crop.circle.badge.minus", SpendWiseColors.accentBlue)
-        default:
-            return ("", "circle.grid.2x2.fill", SpendWiseColors.accentBlue)
-        }
-    }
-
-    /// Thin in-section header, used inside the merged Notifications section to
-    /// distinguish the "Budget alerts" vs "Bill reminders" subgroups without
-    /// having to split them into separate top-level Sections again.
+    /// Thin in-card header separating the notification subgroups.
     private func subgroupHeader(_ title: String) -> some View {
         Text(title.uppercased())
             .font(SpendWiseFont.label)
@@ -1510,45 +1504,6 @@ public struct NativeSettingsView: View {
         }
         .toggleStyle(SwitchToggleStyle(tint: SpendWiseColors.accentBlue))
         .padding(.vertical, SpendWiseSpacing.xs)
-    }
-
-    private func settingsRow(
-        icon: String,
-        iconColor: Color,
-        title: String,
-        subtitle: String?,
-        titleColor: Color = SpendWiseColors.textPrimary,
-        showChevron: Bool
-    ) -> some View {
-        HStack(spacing: SpendWiseSpacing.md) {
-            // Same premium tile as category/brand icons — Settings stops
-            // looking like a utility screen the moment its icons match.
-            SpendWiseIconContainer(size: 40, accent: iconColor, style: .category) {
-                Image(systemName: icon)
-                    .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
-                    .foregroundStyle(iconColor)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(SpendWiseFont.body)
-                    .foregroundStyle(titleColor)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            if showChevron {
-                Image(systemName: "chevron.right")
-                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-        }
-        .padding(.vertical, SpendWiseSpacing.sm)
     }
 
     private func notificationStatusRow(authorized: Bool, label: String, message: String?) -> some View {
@@ -1573,6 +1528,8 @@ public struct NativeSettingsView: View {
         .padding(.vertical, SpendWiseSpacing.xs)
     }
 }
+
+// MARK: - Diagnostics sheet
 
 private struct NativeSettingsDiagnosticsSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -1695,7 +1652,7 @@ private struct NativeSettingsDiagnosticsSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

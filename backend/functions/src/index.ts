@@ -9,6 +9,7 @@ import {
   sendNotificationToDeviceDocs,
   sendNotificationToUser,
 } from './utils/pushNotifications';
+export { cleanupDeletedGroupLedger, validateSplitExpenseIntegrity } from './splitIntegrity';
 export {
   notifySplitExpenseCreated,
   notifySplitExpenseDeleted,

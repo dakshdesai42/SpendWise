@@ -337,7 +337,7 @@ struct SplitViewModelTests {
         #expect(groupBalances.count == 1)
         #expect(groupBalances.first?.friendUid == "b")
         #expect(groupBalances.first?.netBalance == 25)
-        #expect(vm.groupNet(group, currentUid: "me") == 25)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").first?.net == 25)
         // Overall balances still include both worlds.
         #expect(vm.friendBalances.count == 2)
     }
@@ -424,7 +424,7 @@ struct SplitViewModelTests {
         ]
         let vm = SplitViewModel(service: stub)
         await vm.load(userId: "me")
-        #expect(vm.groupNet(group, currentUid: "me") == -25)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").first?.net == -25)
 
         let success = await vm.recordSettlement(
             userId: "me", fromUid: "me", toUid: "b",
@@ -433,7 +433,7 @@ struct SplitViewModelTests {
 
         #expect(success)
         #expect(stub.addedSettlements.first?.groupId == "g1")
-        #expect(vm.groupNet(group, currentUid: "me") == 0)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").isEmpty)
     }
 
     @Test
@@ -572,7 +572,7 @@ struct SplitViewModelTests {
         #expect(slices.reduce(Decimal(0)) { $0 + $1.net } == vm.friendBalances.first?.netBalance)
 
         // Group view shows only its own slice.
-        #expect(vm.groupNet(group, currentUid: "me") == 20)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").first?.net == 20)
 
         // Full settle ($25) clears the group ledger AND the personal one.
         let ok = await vm.settleWithFriend(userId: "me", friendUid: "a", amount: 25, currency: "USD")
@@ -581,7 +581,7 @@ struct SplitViewModelTests {
         #expect(stub.addedSettlements.contains { $0.groupId == "g1" && $0.amount == 20 })
         #expect(stub.addedSettlements.contains { $0.groupId == nil && $0.amount == 5 })
         #expect(vm.friendBalances.isEmpty)
-        #expect(vm.groupNet(group, currentUid: "me") == 0)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").isEmpty)
         #expect(vm.balanceBreakdown(with: "a", currentUid: "me").isEmpty)
     }
 
@@ -611,7 +611,9 @@ struct SplitViewModelTests {
         // The balance reads in the group's settlement currency.
         #expect(vm.friendBalances.first?.currency == "INR")
         #expect(vm.friendBalances.first?.netBalance == 4000)
-        #expect(vm.groupNet(group, currentUid: "me") == 4000)
+        let nets = vm.groupNetsByCurrency(group, currentUid: "me")
+        #expect(nets.first?.net == 4000)
+        #expect(nets.first?.currency == "INR")
     }
 
     @Test
@@ -727,7 +729,7 @@ struct SplitViewModelTests {
         // …so BOTH views agree: nothing left to settle anywhere.
         #expect(vm.suggestedSettlements(currentUid: "me").isEmpty)
         #expect(vm.groupSuggestedSettlements(group, currentUid: "me").isEmpty)
-        #expect(vm.groupNet(group, currentUid: "me") == 0)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").isEmpty)
 
         // And a second settle is refused outright.
         let again = await vm.settleWithFriend(userId: "me", friendUid: "fr", amount: 20, currency: "USD")

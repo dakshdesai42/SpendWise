@@ -164,7 +164,7 @@ public struct SavingsGoalSheet: View {
             errorMessage = "Enter a goal name."
             return
         }
-        guard let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 else {
+        guard let amount = Decimal(moneyInput: amountText), amount > 0 else {
             errorMessage = "Enter a valid target amount."
             return
         }

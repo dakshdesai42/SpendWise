@@ -112,6 +112,16 @@ struct AmountKeypadEngine: Equatable {
         return expression
     }
 
+    /// One shared grouping formatter — building a NumberFormatter per
+    /// keystroke (this runs on every display-text change) is pure waste.
+    private static let groupingFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = ","
+        f.maximumFractionDigits = 0
+        return f
+    }()
+
     private static func grouped(_ text: String) -> String {
         let cleaned = text.replacingOccurrences(of: ",", with: "")
         guard !cleaned.isEmpty else { return "" }
@@ -125,11 +135,7 @@ struct AmountKeypadEngine: Equatable {
             return ""
         }
 
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.groupingSeparator = ","
-        formatter.maximumFractionDigits = 0
-        let formatted = formatter.string(from: NSNumber(value: Int(digits) ?? 0)) ?? digits
+        let formatted = Self.groupingFormatter.string(from: NSNumber(value: Int(digits) ?? 0)) ?? digits
 
         if parts.count > 1 {
             let decimals = String(parts[1].prefix(2)).filter(\.isNumber)
@@ -223,7 +229,9 @@ struct MoneySheetDock<Actions: View>: View {
                 .ignoresSafeArea()
                 .spendWiseDockShadow()
         )
-        .animation(SpendWiseAnimation.standard, value: keypadVisible)
+        // A keypad is a direct response to a tap, so it SNAPS into thumb's
+        // reach (spring) rather than floating up on an ease curve.
+        .animation(SpendWiseAnimation.springTight, value: keypadVisible)
     }
 }
 

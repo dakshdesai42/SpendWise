@@ -213,7 +213,14 @@ public struct SpendWiseIconContainer<Content: View>: View {
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .shadow(color: accent.opacity(style == .brandLogo ? 0.10 : 0.16), radius: max(2, size * 0.12), y: max(1, size * 0.05))
+        // SCROLL PERF: cast the shadow from the shape's PATH (an opaque tile
+        // behind), not from the clipped ZStack's alpha — this icon renders in
+        // every expense row and category chip, so a per-frame alpha shadow was
+        // a real list cost. Identical look, near-free.
+        .background(shape.fill(baseFill).shadow(
+            color: accent.opacity(style == .brandLogo ? 0.10 : 0.16),
+            radius: max(2, size * 0.12), y: max(1, size * 0.05)
+        ))
     }
 
     private var cornerRadius: CGFloat {

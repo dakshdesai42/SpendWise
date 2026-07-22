@@ -510,7 +510,7 @@ public struct NativeExpensesView: View {
             }
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
         }
     }
@@ -731,7 +731,7 @@ public struct NativeExpensesView: View {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: SpendWiseSpacing.xl, bottom: 0, trailing: SpendWiseSpacing.xl))
         } else {
-            ForEach(groupedExpenses, id: \.key) { group in
+            ForEach(viewModel.daySections) { group in
                 Section {
                     ForEach(group.expenses) { expense in
                         Button {
@@ -803,10 +803,15 @@ public struct NativeExpensesView: View {
                         // hairline separators, a soft blue wash while a new
                         // entry lands. The inset-grouped list rounds each
                         // day as one unit.
+                        // One concrete background view (no AnyView, which would
+                        // defeat row diffing and rebuild every row on scroll):
+                        // the surface, tinted only for the row that's landing.
                         .listRowBackground(
-                            landingExpenseID == expense.id
-                                ? AnyView(SpendWiseColors.accentBlue.opacity(0.10).background(SpendWiseColors.surface))
-                                : AnyView(SpendWiseColors.surface)
+                            SpendWiseColors.surface.overlay(
+                                landingExpenseID == expense.id
+                                    ? SpendWiseColors.accentBlue.opacity(0.10)
+                                    : Color.clear
+                            )
                         )
                         .listRowSeparatorTint(SpendWiseColors.separator)
                     }
@@ -898,55 +903,18 @@ public struct NativeExpensesView: View {
         }
     }
 
-    private struct ExpenseGroup {
-        let key: String
-        let expenses: [Expense]
-    }
 
-    private static let groupDateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "EEEE, MMM d"
-        return f
-    }()
 
     // Used for dates outside the current year — cross-month search can surface
     // entries from prior years, where a year-less header would be ambiguous.
-    private static let groupDateWithYearFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "EEEE, MMM d, yyyy"
-        return f
-    }()
 
-    private var groupedExpenses: [ExpenseGroup] {
-        let calendar = Calendar.current
-        let currentYear = calendar.component(.year, from: Date())
-        var groups: [String: [Expense]] = [:]
-        var order: [String] = []
-
-        for expense in viewModel.filteredExpenses {
-            let key: String
-            if calendar.isDateInToday(expense.date) {
-                key = "Today"
-            } else if calendar.isDateInYesterday(expense.date) {
-                key = "Yesterday"
-            } else if calendar.component(.year, from: expense.date) == currentYear {
-                key = Self.groupDateFormatter.string(from: expense.date)
-            } else {
-                key = Self.groupDateWithYearFormatter.string(from: expense.date)
-            }
-            if groups[key] == nil { order.append(key) }
-            groups[key, default: []].append(expense)
-        }
-
-        return order.map { ExpenseGroup(key: $0, expenses: groups[$0] ?? []) }
-    }
 
     // Takes the already-built group so the header doesn't re-run the whole
     // grouping pass per section (previously: full sort/group × section count
     // on every render).
     /// The diary's date line: "TODAY" leading, the day's net trailing —
     /// negative days (more income than spend) show as a green "+".
-    private func dateHeader(_ group: ExpenseGroup) -> some View {
+    private func dateHeader(_ group: ExpensesFeatureViewModel.ExpenseDaySection) -> some View {
         let dayTotal = group.expenses.reduce(Decimal.zero) { sum, e in
             e.type == .income ? sum - e.amount : sum + e.amount
         }
@@ -972,11 +940,15 @@ public struct NativeExpensesView: View {
         let catKey = CategoryResolver.key(for: expense)
         let isIncome = expense.type == .income
         let info = CategoryIcon.info(for: catKey)
+        // Resolve the merchant name ONCE — it was used by both the logo and
+        // the title, and each access rebuilds an 11-field cache key + does a
+        // merchant lookup. Hoisting halves that per-row work on fast scrolls.
+        let merchantName = expense.cleanedMerchantName
 
         return HStack(spacing: SpendWiseSpacing.md) {
             // Leading: brand logo when known, category icon otherwise
             ZStack(alignment: .bottomTrailing) {
-                MerchantLogoView(merchant: expense.cleanedMerchantName, category: catKey, size: 42)
+                MerchantLogoView(merchant: merchantName, category: catKey, size: 42)
                 if isIncome {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(SpendWiseFont.scaled(size: 14, weight: .bold))
@@ -988,7 +960,7 @@ public struct NativeExpensesView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 // Merchant name — primary emphasis
-                Text(expense.cleanedMerchantName)
+                Text(merchantName)
                     .font(SpendWiseFont.callout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .lineLimit(1)
@@ -1069,7 +1041,7 @@ public struct NativeExpensesView: View {
         }
         .animation(SpendWiseAnimation.spring, value: isLanding)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(expense.cleanedMerchantName), \(info.label), \(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))\(isIncome ? " income" : "")\(expense.isRecurring ? ", recurring" : "")")
+        .accessibilityLabel("\(merchantName), \(info.label), \(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))\(isIncome ? " income" : "")\(expense.isRecurring ? ", recurring" : "")")
     }
 
     // MARK: - Empty State

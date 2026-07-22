@@ -3,11 +3,26 @@ import SwiftUI
 
 // MARK: - NativeFirstLaunchOnboardingView
 //
-// The first 30 seconds of the app's life. Four story pages that SHOW the
-// app's three hooks — the magic bar, the streak flame, one-tap splitting —
-// each with a live micro-demo in the app's own motion grammar, then a
-// launchpad page with the four setup moves. Skippable at every moment;
-// respectful of Reduce Motion throughout.
+// The first 30 seconds of the app's life, redesigned as a night walk through
+// the product. Five pages under one visual grammar:
+//
+//   0 WELCOME   — the brand mark under a slow orbit of category icons; the
+//                 app introduces itself as a constellation of your spending.
+//   1 MAGIC BAR — the typewriter demo, now with the parse made visible:
+//                 amount / category / cadence chips stamp in before the
+//                 entry card drops. Show the intelligence, not just the result.
+//   2 STREAK    — a labeled week lights up day by day, a live counter climbs,
+//                 and the flame stamps in on day seven.
+//   3 SPLIT     — a dinner folds into two shares, then a "Settled up" pill
+//                 stamps the moment closed.
+//   4 LAUNCHPAD — a progress ring + four numbered moves; the CTA glows only
+//                 when setup is complete.
+//
+// Chrome: a segmented progress rail on top (fills as you advance), one CTA
+// below (one-primary-per-screen rule), Skip always available until the end.
+// Every animation is a MotionGrammar verb or lives inside this file's
+// choreography (raw durations are sanctioned here — timing IS the design).
+// Reduce Motion collapses every demo to its finished state.
 
 public struct NativeFirstLaunchOnboardingView: View {
     private let state: FirstLaunchOnboardingState
@@ -18,8 +33,13 @@ public struct NativeFirstLaunchOnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var currentPage = 0
 
+    // Welcome orbit
+    @State private var orbitAngle: Double = 0
+    @State private var heroBreathing = false
+
     // Magic bar demo
     @State private var typedDemo = ""
+    @State private var parsedChipCount = 0
     @State private var showDemoCard = false
 
     // Streak demo
@@ -28,6 +48,7 @@ public struct NativeFirstLaunchOnboardingView: View {
 
     // Split demo
     @State private var showShares = false
+    @State private var showSettled = false
 
     private static let demoPhrase = "chai 20 daily"
     private static let pageCount = 5
@@ -70,24 +91,41 @@ public struct NativeFirstLaunchOnboardingView: View {
 
     // MARK: - Chrome
 
+    /// Segmented progress rail + Skip. The rail is the flow's map: five
+    /// segments, filled through the current page, animating as you move.
     private var topBar: some View {
-        HStack {
-            Spacer()
+        HStack(spacing: SpendWiseSpacing.lg) {
+            HStack(spacing: 6) {
+                ForEach(0..<Self.pageCount, id: \.self) { index in
+                    Capsule()
+                        .fill(
+                            index <= currentPage
+                                ? SpendWiseColors.accentBlue
+                                : SpendWiseColors.progressTrack
+                        )
+                        .frame(height: 4)
+                        .animation(SpendWiseAnimation.standard, value: currentPage)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Page \(currentPage + 1) of \(Self.pageCount)")
+
             Button("Skip") { onSkip() }
                 .font(SpendWiseFont.callout)
                 .foregroundStyle(SpendWiseColors.textTertiary)
-                .padding(.horizontal, SpendWiseSpacing.xl)
-                .padding(.top, SpendWiseSpacing.lg)
+                .opacity(currentPage == Self.pageCount - 1 ? 0 : 1)
+                .disabled(currentPage == Self.pageCount - 1)
+                .animation(SpendWiseAnimation.quick, value: currentPage)
                 .accessibilityLabel("Skip onboarding")
         }
+        .padding(.horizontal, SpendWiseSpacing.xl)
+        .padding(.top, SpendWiseSpacing.lg)
     }
 
     private var bottomControls: some View {
         VStack(spacing: SpendWiseSpacing.lg) {
-            pageDots
-
             if currentPage < Self.pageCount - 1 {
-                PrimaryButton(currentPage == 0 ? "Show me" : "Next") {
+                PrimaryButton(currentPage == 0 ? "Show me" : "Continue") {
                     HapticFeedback.light()
                     withAnimation(SpendWiseMotionGrammar.morph) {
                         currentPage += 1
@@ -97,6 +135,9 @@ public struct NativeFirstLaunchOnboardingView: View {
                 PrimaryButton(state.isComplete ? "Start using SpendWise" : "Finish setup later") {
                     onFinish()
                 }
+                // The one glow: the finish line CTA breathes on the navy
+                // night (clear in light mode via the adaptive token).
+                .shadow(color: SpendWiseColors.primaryActionGlow, radius: 18, y: 4)
             }
         }
         .padding(.horizontal, SpendWiseSpacing.xl)
@@ -104,29 +145,23 @@ public struct NativeFirstLaunchOnboardingView: View {
         .padding(.top, SpendWiseSpacing.md)
     }
 
-    private var pageDots: some View {
-        HStack(spacing: 8) {
-            ForEach(0..<Self.pageCount, id: \.self) { index in
-                Capsule()
-                    .fill(index == currentPage ? SpendWiseColors.accentBlue : SpendWiseColors.surfaceBorder)
-                    .frame(width: index == currentPage ? 22 : 7, height: 7)
-                    .animation(SpendWiseMotionGrammar.arrive, value: currentPage)
-            }
-        }
-        .accessibilityLabel("Page \(currentPage + 1) of \(Self.pageCount)")
-    }
-
-    /// Shared page scaffold: demo stage on top, statement below.
+    /// Shared page scaffold: an ambient-lit demo stage on top, statement below.
+    /// Each page hands in its accent so the room's light changes with the story.
     private func page<Stage: View>(
         title: String,
         subtitle: String,
+        accent: Color,
         @ViewBuilder stage: () -> Stage
     ) -> some View {
         VStack(spacing: SpendWiseSpacing.xxl) {
             Spacer(minLength: 0)
-            stage()
-                .frame(maxWidth: .infinity)
-                .frame(height: 240)
+            ZStack {
+                stageGlow(accent)
+                stage()
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 260)
+
             VStack(spacing: SpendWiseSpacing.md) {
                 Text(title)
                     .font(SpendWiseFont.title)
@@ -144,35 +179,94 @@ public struct NativeFirstLaunchOnboardingView: View {
         .padding(.horizontal, SpendWiseSpacing.xl)
     }
 
-    // MARK: - Page 0: Welcome
+    /// The stage's ambient light — a soft pool of the page's accent color.
+    private func stageGlow(_ color: Color) -> some View {
+        Circle()
+            .fill(
+                RadialGradient(
+                    colors: [color.opacity(0.26), .clear],
+                    center: .center,
+                    startRadius: 10,
+                    endRadius: 150
+                )
+            )
+            .frame(width: 300, height: 300)
+            .accessibilityHidden(true)
+    }
+
+    // MARK: - Page 0: Welcome (orbit)
+
+    private static let orbitIcons: [(symbol: String, color: Color)] = [
+        ("fork.knife", SpendWiseColors.accentOrange),
+        ("cart.fill", SpendWiseColors.accentBlue),
+        ("house.fill", SpendWiseColors.accentCyan),
+        ("airplane", SpendWiseColors.accentGreen),
+        ("cup.and.saucer.fill", SpendWiseColors.accentPink),
+        ("gift.fill", SpendWiseColors.accentYellow)
+    ]
 
     private var welcomePage: some View {
         page(
             title: "Know where it goes.",
-            subtitle: "SpendWise turns everyday spending into plain sentences — what you spent, where, and what's left."
+            subtitle: "SpendWise turns everyday spending into plain sentences — what you spent, where, and what's left.",
+            accent: SpendWiseColors.accentBlue
         ) {
             ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [SpendWiseColors.accentBlue.opacity(0.35), .clear],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: 130
-                        )
-                    )
-                    .frame(width: 260, height: 260)
+                // The orbit: six category moons circling the brand mark.
+                ZStack {
+                    Circle()
+                        .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 1)
+                        .frame(width: 216, height: 216)
 
-                VStack(spacing: SpendWiseSpacing.md) {
-                    Image(systemName: "creditcard.fill")
-                        .font(SpendWiseFont.scaled(size: 44, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.accentBlue)
-                    Text("SpendWise")
-                        .font(SpendWiseFont.largeTitle)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    ForEach(Array(Self.orbitIcons.enumerated()), id: \.offset) { index, item in
+                        orbitChip(symbol: item.symbol, color: item.color)
+                            .offset(y: -108)
+                            .rotationEffect(.degrees(Double(index) / Double(Self.orbitIcons.count) * 360))
+                    }
                 }
+                .rotationEffect(.degrees(orbitAngle))
+
+                // The brand mark: a gradient tile that breathes.
+                RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous)
+                    .fill(SpendWiseColors.primaryActionGradient)
+                    .frame(width: 84, height: 84)
+                    .overlay(
+                        Image(systemName: "creditcard.fill")
+                            .font(SpendWiseFont.scaled(size: 34, weight: .semibold))
+                            .foregroundStyle(.white)
+                    )
+                    .shadow(color: SpendWiseColors.primaryActionGlow, radius: 22, y: 6)
+                    .scaleEffect(heroBreathing ? 1.04 : 1)
             }
-            .accessibilityHidden(true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("SpendWise. Spending categories orbiting the app icon.")
+            .onAppear { startOrbit() }
+        }
+    }
+
+    /// One orbiting category moon. Counter-rotated so the glyph stays upright
+    /// while the ring turns. (The chip's own placement rotation is undone by
+    /// the shared -orbitAngle; both ride the same animated value.)
+    private func orbitChip(symbol: String, color: Color) -> some View {
+        ZStack {
+            Circle()
+                .fill(SpendWiseColors.surface)
+                .overlay(Circle().strokeBorder(SpendWiseColors.iconHairline, lineWidth: 1))
+                .frame(width: 44, height: 44)
+            Image(systemName: symbol)
+                .font(SpendWiseFont.scaled(size: 17, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .rotationEffect(.degrees(-orbitAngle))
+    }
+
+    private func startOrbit() {
+        guard !reduceMotion, orbitAngle == 0 else { return }
+        withAnimation(.linear(duration: 28).repeatForever(autoreverses: false)) {
+            orbitAngle = 360
+        }
+        withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
+            heroBreathing = true
         }
     }
 
@@ -181,10 +275,11 @@ public struct NativeFirstLaunchOnboardingView: View {
     private var magicBarPage: some View {
         page(
             title: "Type it like you'd say it.",
-            subtitle: "One line — amount, place, and when. SpendWise fills in the rest, category included."
+            subtitle: "One line — amount, place, and when. SpendWise reads it and files everything for you.",
+            accent: SpendWiseColors.accentBlue
         ) {
             VStack(spacing: SpendWiseSpacing.lg) {
-                // Mock magic bar with a typewriter demo.
+                // The magic bar, mid-thought.
                 HStack(spacing: SpendWiseSpacing.md) {
                     Image(systemName: "sparkles")
                         .font(SpendWiseFont.scaled(size: 16, weight: .medium))
@@ -208,7 +303,29 @@ public struct NativeFirstLaunchOnboardingView: View {
                         .strokeBorder(SpendWiseColors.accentBlue.opacity(0.5), lineWidth: 1.5)
                 )
 
-                // The parsed entry drops in, exactly like the real thing.
+                // The parse, made visible: what SpendWise understood, stamped
+                // in piece by piece before the entry lands.
+                HStack(spacing: SpendWiseSpacing.sm) {
+                    if parsedChipCount > 0 {
+                        parseChip(
+                            icon: "banknote.fill",
+                            label: CurrencyFormatter.format(20, currencyCode: state.currencyCode),
+                            color: SpendWiseColors.accentGreen
+                        )
+                        .transition(SpendWiseMotionGrammar.stampIn)
+                    }
+                    if parsedChipCount > 1 {
+                        parseChip(icon: "fork.knife", label: "Food", color: SpendWiseColors.accentOrange)
+                            .transition(SpendWiseMotionGrammar.stampIn)
+                    }
+                    if parsedChipCount > 2 {
+                        parseChip(icon: "repeat", label: "Daily", color: SpendWiseColors.accentBlue)
+                            .transition(SpendWiseMotionGrammar.stampIn)
+                    }
+                }
+                .frame(height: 32)
+
+                // The entry card drops — the same verb a real expense uses.
                 if showDemoCard {
                     GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg, elevation: .raised) {
                         HStack(spacing: SpendWiseSpacing.md) {
@@ -245,16 +362,34 @@ public struct NativeFirstLaunchOnboardingView: View {
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Demo: typing chai 20 daily creates a Food entry of 20 that repeats daily.")
+            .accessibilityLabel("Demo: typing chai 20 daily is read as 20 for Food repeating daily, and becomes an entry.")
         }
+    }
+
+    private func parseChip(icon: String, label: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(SpendWiseFont.scaled(size: 11, weight: .semibold))
+            Text(label)
+                .font(SpendWiseFont.moneyCaption)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, SpendWiseSpacing.md)
+        .padding(.vertical, 6)
+        .background(SpendWiseColors.surface)
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(color.opacity(0.3), lineWidth: 1))
     }
 
     // MARK: - Page 2: Streak
 
+    private static let weekLabels = ["S", "M", "T", "W", "T", "F", "S"]
+
     private var streakPage: some View {
         page(
             title: "One log a day keeps the flame.",
-            subtitle: "Log anything once a day and your streak grows. Small habit, full picture."
+            subtitle: "Log anything once a day and your streak grows. Small habit, full picture.",
+            accent: SpendWiseColors.accentOrange
         ) {
             VStack(spacing: SpendWiseSpacing.xl) {
                 ZStack {
@@ -267,27 +402,43 @@ public struct NativeFirstLaunchOnboardingView: View {
                                 endRadius: 90
                             )
                         )
-                        .frame(width: 180, height: 180)
+                        .frame(width: 170, height: 170)
 
                     Image(systemName: "flame.fill")
-                        .font(SpendWiseFont.scaled(size: 56, weight: .semibold))
+                        .font(SpendWiseFont.scaled(size: 54, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.accentOrange)
                         .scaleEffect(showFlame ? 1 : 0.3)
                         .opacity(showFlame ? 1 : 0)
                         .animation(SpendWiseMotionGrammar.stamp, value: showFlame)
                 }
 
-                HStack(spacing: SpendWiseSpacing.md) {
-                    ForEach(0..<7, id: \.self) { day in
-                        Circle()
-                            .fill(day < litDays ? SpendWiseColors.accentOrange : SpendWiseColors.surface)
-                            .overlay(
-                                Circle().strokeBorder(
-                                    day < litDays ? SpendWiseColors.accentOrange.opacity(0.4) : SpendWiseColors.surfaceBorder,
-                                    lineWidth: 1
-                                )
+                // The counter climbs with the week.
+                Text("\(litDays)-day streak")
+                    .font(SpendWiseFont.moneyCallout)
+                    .foregroundStyle(litDays > 0 ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
+                    .contentTransition(.numericText(value: Double(litDays)))
+                    .animation(SpendWiseAnimation.snappy, value: litDays)
+
+                // A labeled week, lighting up day by day.
+                HStack(spacing: SpendWiseSpacing.sm) {
+                    ForEach(Array(Self.weekLabels.enumerated()), id: \.offset) { index, label in
+                        let lit = index < litDays
+                        Text(label)
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(lit ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
+                            .frame(width: 32, height: 32)
+                            .background(
+                                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                                    .fill(lit ? SpendWiseColors.accentOrange.opacity(0.16) : SpendWiseColors.surface)
                             )
-                            .frame(width: 16, height: 16)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
+                                    .strokeBorder(
+                                        lit ? SpendWiseColors.accentOrange.opacity(0.4) : SpendWiseColors.surfaceBorder,
+                                        lineWidth: 1
+                                    )
+                            )
+                            .scaleEffect(lit ? 1 : 0.92)
                             .animation(SpendWiseMotionGrammar.arrive, value: litDays)
                     }
                 }
@@ -302,7 +453,8 @@ public struct NativeFirstLaunchOnboardingView: View {
     private var splitPage: some View {
         page(
             title: "Split it in one tap.",
-            subtitle: "Dinners, trips, rent — share any expense with friends and settle up without the spreadsheet."
+            subtitle: "Dinners, trips, rent — share any expense with friends and settle up without the spreadsheet.",
+            accent: SpendWiseColors.accentGreen
         ) {
             VStack(spacing: SpendWiseSpacing.lg) {
                 GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg, elevation: .raised) {
@@ -337,10 +489,25 @@ public struct NativeFirstLaunchOnboardingView: View {
                     }
                     .transition(SpendWiseMotionGrammar.fold)
                 }
+
+                if showSettled {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                        Text("Settled up")
+                            .font(SpendWiseFont.caption)
+                    }
+                    .foregroundStyle(SpendWiseColors.accentGreen)
+                    .padding(.horizontal, SpendWiseSpacing.md)
+                    .padding(.vertical, 6)
+                    .background(SpendWiseColors.accentGreen.opacity(0.12))
+                    .clipShape(Capsule())
+                    .transition(SpendWiseMotionGrammar.stampIn)
+                }
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Demo: an 800 dinner splits into two shares of 400 each.")
+            .accessibilityLabel("Demo: an 800 dinner splits into two shares of 400 each, then settles up.")
         }
     }
 
@@ -368,25 +535,24 @@ public struct NativeFirstLaunchOnboardingView: View {
     private var launchpadPage: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-                    Text("Your first four moves")
-                        .font(SpendWiseFont.title)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                    Text("\(state.completedSteps) of \(state.totalSteps) done — each takes under a minute.")
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textSecondary)
+                HStack(spacing: SpendWiseSpacing.lg) {
+                    progressRing
+
+                    VStack(alignment: .leading, spacing: SpendWiseSpacing.xs) {
+                        Text("Your first four moves")
+                            .font(SpendWiseFont.title2)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        Text(state.isComplete
+                             ? "All set — SpendWise is ready."
+                             : "Each takes under a minute.")
+                            .font(SpendWiseFont.callout)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
                 }
                 .padding(.top, SpendWiseSpacing.md)
 
-                BudgetProgressBar(
-                    progress: launchpadProgress,
-                    height: 8,
-                    tint: SpendWiseColors.accentGreen
-                )
-                .accessibilityLabel("Setup progress \(state.completedSteps) of \(state.totalSteps)")
-
-                ForEach(FirstLaunchOnboardingStep.allCases) { step in
-                    stepRow(step)
+                ForEach(Array(FirstLaunchOnboardingStep.allCases.enumerated()), id: \.element.id) { index, step in
+                    stepRow(step, number: index + 1)
                 }
             }
             .padding(.horizontal, SpendWiseSpacing.xl)
@@ -394,12 +560,33 @@ public struct NativeFirstLaunchOnboardingView: View {
         }
     }
 
+    /// Setup progress as a ring — fills green as the four moves complete.
+    private var progressRing: some View {
+        ZStack {
+            Circle()
+                .stroke(SpendWiseColors.progressTrack, lineWidth: 6)
+            Circle()
+                .trim(from: 0, to: launchpadProgress.sanitizedFraction)
+                .stroke(
+                    SpendWiseColors.accentGreen,
+                    style: StrokeStyle(lineWidth: 6, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(SpendWiseAnimation.springSlow, value: launchpadProgress)
+            Text("\(state.completedSteps)/\(state.totalSteps)")
+                .font(SpendWiseFont.moneyCaption)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+        }
+        .frame(width: 60, height: 60)
+        .accessibilityLabel("Setup progress \(state.completedSteps) of \(state.totalSteps)")
+    }
+
     private var launchpadProgress: Double {
         guard state.totalSteps > 0 else { return 0 }
         return Double(state.completedSteps) / Double(state.totalSteps)
     }
 
-    private func stepRow(_ step: FirstLaunchOnboardingStep) -> some View {
+    private func stepRow(_ step: FirstLaunchOnboardingStep, number: Int) -> some View {
         let isComplete = state.isComplete(step)
 
         return Button {
@@ -412,15 +599,22 @@ public struct NativeFirstLaunchOnboardingView: View {
                         Circle()
                             .fill((isComplete ? SpendWiseColors.accentGreen : SpendWiseColors.accentBlue).opacity(0.15))
                             .frame(width: 42, height: 42)
-                        Image(systemName: isComplete ? "checkmark.circle.fill" : step.icon)
-                            .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
-                            .foregroundStyle(isComplete ? SpendWiseColors.accentGreen : SpendWiseColors.accentBlue)
+                        if isComplete {
+                            Image(systemName: "checkmark")
+                                .font(SpendWiseFont.scaled(size: 16, weight: .bold))
+                                .foregroundStyle(SpendWiseColors.accentGreen)
+                        } else {
+                            Image(systemName: step.icon)
+                                .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(step.title)
                             .font(SpendWiseFont.callout)
                             .foregroundStyle(SpendWiseColors.textPrimary)
+                            .strikethrough(isComplete, color: SpendWiseColors.textTertiary)
                         Text(stepDetailText(for: step))
                             .font(SpendWiseFont.caption)
                             .foregroundStyle(SpendWiseColors.textSecondary)
@@ -437,7 +631,7 @@ public struct NativeFirstLaunchOnboardingView: View {
             }
         }
         .buttonStyle(.spendWiseTappable)
-        .accessibilityLabel("\(step.title). \(stepDetailText(for: step))\(isComplete ? " Complete." : "")")
+        .accessibilityLabel("Step \(number). \(step.title). \(stepDetailText(for: step))\(isComplete ? " Complete." : "")")
     }
 
     private func stepDetailText(for step: FirstLaunchOnboardingStep) -> String {
@@ -457,21 +651,25 @@ public struct NativeFirstLaunchOnboardingView: View {
     }
 
     // MARK: - Demo choreography
+    //
+    // Runs the active page's micro-demo. Cancels automatically when the page
+    // changes (task is keyed on currentPage). Reduce Motion shows the
+    // finished state instantly. Raw sleep durations are sanctioned here —
+    // in onboarding, timing IS the design.
 
-    /// Runs the active page's micro-demo. Cancels automatically when the
-    /// page changes (task is keyed on currentPage). Reduce Motion shows
-    /// the finished state instantly.
     private func runPageDemo(_ pageIndex: Int) async {
         switch pageIndex {
         case 1:
             if reduceMotion {
                 typedDemo = Self.demoPhrase
+                parsedChipCount = 3
                 showDemoCard = true
                 return
             }
-            // Loop the typewriter while the page is visible.
+            // Loop while the page is visible: type → parse → land → hold.
             while !Task.isCancelled {
                 typedDemo = ""
+                parsedChipCount = 0
                 showDemoCard = false
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 for char in Self.demoPhrase {
@@ -480,10 +678,18 @@ public struct NativeFirstLaunchOnboardingView: View {
                     HapticFeedback.light()
                     try? await Task.sleep(nanoseconds: 90_000_000)
                 }
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                for chip in 1...3 {
+                    guard !Task.isCancelled else { return }
+                    withAnimation(SpendWiseMotionGrammar.stamp) { parsedChipCount = chip }
+                    HapticFeedback.light()
+                    try? await Task.sleep(nanoseconds: 260_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
                 guard !Task.isCancelled else { return }
                 withAnimation(SpendWiseMotionGrammar.arrive) { showDemoCard = true }
-                try? await Task.sleep(nanoseconds: 2_600_000_000)
+                HapticFeedback.success()
+                try? await Task.sleep(nanoseconds: 2_800_000_000)
             }
         case 2:
             if reduceMotion {
@@ -498,7 +704,7 @@ public struct NativeFirstLaunchOnboardingView: View {
                 guard !Task.isCancelled else { return }
                 litDays = day
                 HapticFeedback.light()
-                try? await Task.sleep(nanoseconds: 180_000_000)
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
             guard !Task.isCancelled else { return }
             showFlame = true
@@ -506,12 +712,18 @@ public struct NativeFirstLaunchOnboardingView: View {
         case 3:
             if reduceMotion {
                 showShares = true
+                showSettled = true
                 return
             }
             showShares = false
+            showSettled = false
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(SpendWiseMotionGrammar.arrive) { showShares = true }
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(SpendWiseMotionGrammar.stamp) { showSettled = true }
+            HapticFeedback.success()
         default:
             break
         }

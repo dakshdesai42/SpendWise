@@ -1,0 +1,80 @@
+name: CI
+
+# The build gate. A silent deletion (like the roster-methods incident) keeps
+# braces balanced but fails to COMPILE — this catches exactly that class of
+# regression before it reaches a human. Runs on every push and PR.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-package:
+    name: SpendWiseNativeCore · build + test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Build (debug)
+        working-directory: native/SpendWiseNativeCore
+        run: swift build -v
+
+      - name: Test
+        working-directory: native/SpendWiseNativeCore
+        run: swift test -v
+
+  backend-functions:
+    name: Cloud Functions · typecheck + lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/functions
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: backend/functions/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck (tsc)
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint --if-present
+
+  # Fast structural pre-check that needs no toolchain, so PRs get an instant
+  # signal even before the macOS build finishes: braces and #if/#endif must
+  # balance in every Swift file.
+  structure:
+    name: Structural sanity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Balance check
+        run: |
+          bad=0
+          while IFS= read -r f; do
+            braces=$(awk 'BEGIN{d=0}{for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="{")d++; if(c=="}")d--}}END{print d}' "$f")
+            ifs=$(awk 'BEGIN{d=0}/^[[:space:]]*#if/{d++}/^[[:space:]]*#endif/{d--}END{print d}' "$f")
+            if [ "$braces" != "0" ] || [ "$ifs" != "0" ]; then
+              echo "::error file=$f::unbalanced braces=$braces #if=$ifs"
+              bad=1
+            fi
+          done < <(find native ios -name '*.swift')
+          exit $bad

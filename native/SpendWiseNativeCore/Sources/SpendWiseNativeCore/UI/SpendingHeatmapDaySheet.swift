@@ -42,7 +42,7 @@ public struct SpendingHeatmapDaySheet: View {
             }
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
         }
         #if os(iOS)

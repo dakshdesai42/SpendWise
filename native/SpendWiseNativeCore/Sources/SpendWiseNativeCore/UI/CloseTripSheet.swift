@@ -25,9 +25,20 @@ struct CloseTripSheet: View {
         )
     }
 
-    /// Settled = nobody's paid-vs-share net exceeds a rounding penny.
-    private var unsettled: [GroupMemberContribution] {
-        summary.perMember.filter { abs(NSDecimalNumber(decimal: $0.paid - $0.share).doubleValue) >= 0.01 }
+    /// THE GATE READS THE ONE DEBT ENGINE. These are the same rows the
+    /// group screen's "Who owes who" card shows, in the group's own
+    /// semantics — the sheet's old private per-member calculator loop
+    /// judged every group pairwise, so a settled simplified ring could
+    /// block Close Trip while the group itself said "All square" (and a
+    /// pairwise ring could slip through a gate its own screen called open).
+    private var openDebts: [SplitViewModel.OpenGroupDebt] {
+        viewModel.openDebts(in: group)
+    }
+
+    /// Settled-ness comes from the SAME engine as the rows, so the gate,
+    /// the badge, and the debt list can never disagree.
+    private var isSettled: Bool {
+        viewModel.isGroupSettled(group)
     }
 
     private var closeLabel: String {
@@ -38,7 +49,7 @@ struct CloseTripSheet: View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
-                    if unsettled.isEmpty {
+                    if isSettled {
                         recapCard
                         shareRow
                         Text("Closing archives \(group.name) from your active groups. Every bill, receipt, and photo stays — you can browse it anytime, and reopen it if the story continues.")
@@ -58,7 +69,7 @@ struct CloseTripSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -70,6 +81,9 @@ struct CloseTripSheet: View {
                 dock
             }
             .task {
+                // Only the settled path shows the recap — rendering behind
+                // the gate produced zero-height images for nothing.
+                guard isSettled else { return }
                 // Let the sheet's slide-in finish before the (main-thread)
                 // ImageRenderer pass — otherwise the open animation hitches.
                 try? await Task.sleep(nanoseconds: 450_000_000)
@@ -97,29 +111,28 @@ struct CloseTripSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 0) {
-                ForEach(Array(unsettled.enumerated()), id: \.element.memberUid) { index, contribution in
+                // The engine's open debts, verbatim — who must still pay
+                // whom, per currency, in this group's own semantics.
+                ForEach(Array(openDebts.enumerated()), id: \.element.id) { index, debt in
                     if index > 0 {
                         Divider().overlay(SpendWiseColors.separator)
                     }
-                    let net = contribution.paid - contribution.share
                     HStack(spacing: SpendWiseSpacing.md) {
                         SplitAvatarView(
-                            name: viewModel.displayName(for: contribution.memberUid, currentUserId: userId),
-                            photoURL: viewModel.photoURL(for: contribution.memberUid),
+                            name: viewModel.displayName(for: debt.fromUid, currentUserId: userId),
+                            photoURL: viewModel.photoURL(for: debt.fromUid),
                             size: 28
                         )
-                        Text(contribution.memberUid == userId
-                             ? "You"
-                             : viewModel.displayName(for: contribution.memberUid, currentUserId: userId))
+                        Text("\(debt.fromUid == userId ? "You" : viewModel.displayName(for: debt.fromUid, currentUserId: userId)) → \(debt.toUid == userId ? "you" : viewModel.displayName(for: debt.toUid, currentUserId: userId))")
                             .font(SpendWiseFont.callout)
                             .foregroundStyle(SpendWiseColors.textPrimary)
                             .lineLimit(1)
                         Spacer(minLength: SpendWiseSpacing.md)
                         MoneyStatusColumn(
-                            label: net > 0 ? "gets back" : "owes",
-                            amount: abs(net),
-                            currencyCode: summary.currencyCode,
-                            tint: net > 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
+                            label: debt.fromUid == userId ? "you owe" : "owes",
+                            amount: debt.amount,
+                            currencyCode: debt.currency,
+                            tint: debt.toUid == userId ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
                         )
                     }
                     .padding(.vertical, SpendWiseSpacing.sm)
@@ -190,13 +203,17 @@ struct CloseTripSheet: View {
     private var dock: some View {
         VStack(spacing: 0) {
             Button {
-                guard !isClosing, unsettled.isEmpty else { return }
+                guard !isClosing, isSettled else { return }
                 isClosing = true
                 HapticFeedback.medium()
                 Task {
                     let closed = await viewModel.closeGroup(userId: userId, groupId: group.id)
                     isClosing = false
                     if closed {
+                        TripModeStore.shared.clearIfActive(group.id)
+                        #if canImport(ActivityKit)
+                        TripLiveActivityController.end(groupId: group.id)
+                        #endif
                         HapticFeedback.success()
                         dismiss()
                         onClosed()
@@ -213,14 +230,14 @@ struct CloseTripSheet: View {
                     Text(closeLabel)
                         .font(SpendWiseFont.subheadline)
                 }
-                .foregroundStyle(unsettled.isEmpty ? .white : SpendWiseColors.textTertiary)
+                .foregroundStyle(isSettled ? .white : SpendWiseColors.textTertiary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
-                .background(unsettled.isEmpty ? SpendWiseColors.buttonBlue : SpendWiseColors.surfaceActive)
+                .background(isSettled ? SpendWiseColors.buttonBlue : SpendWiseColors.surfaceActive)
                 .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
             }
             .buttonStyle(.spendWiseTappable)
-            .disabled(!unsettled.isEmpty || isClosing)
+            .disabled(!isSettled || isClosing)
             .padding(.horizontal, SpendWiseSpacing.xl)
             .padding(.vertical, SpendWiseSpacing.md)
         }
@@ -334,8 +351,11 @@ struct TripRecapCard: View {
     }
 
     private var dateRangeText: String {
-        let start = group.createdAt.formatted(.dateTime.month(.abbreviated).day())
-        let end = (group.closedAt ?? Date()).formatted(.dateTime.month(.abbreviated).day().year())
+        // Trip dates when the group set them; created→closed otherwise.
+        let startDate = group.startDate ?? group.createdAt
+        let endDate = group.endDate ?? group.closedAt ?? Date()
+        let start = startDate.formatted(.dateTime.month(.abbreviated).day())
+        let end = endDate.formatted(.dateTime.month(.abbreviated).day().year())
         return "\(start) – \(end)"
     }
 }

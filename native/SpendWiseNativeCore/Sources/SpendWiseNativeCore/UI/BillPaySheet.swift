@@ -71,7 +71,7 @@ public struct BillPaySheet: View {
             }
             #if os(iOS)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
         }
         #if os(iOS)
@@ -118,7 +118,7 @@ public struct BillPaySheet: View {
                 Text("\(sign)\(CurrencyFormatter.format(diff, currencyCode: currencyCode)) vs. default")
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(diff > 0 ? SpendWiseColors.accentOrange : SpendWiseColors.accentGreen)
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .animation(SpendWiseAnimation.quick, value: parsedAmount)

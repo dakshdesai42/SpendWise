@@ -506,6 +506,11 @@ public enum SpendWiseAnimation {
     /// 0.4s — sheet presentations, large state changes.
     public static let emphasized: Animation = .easeInOut(duration: 0.4)
 
+    /// The universal press feel — every button's tap-down/tap-up rides this,
+    /// so the whole app's tactility is tuned from one line. Snappy and a touch
+    /// springy so a tap feels physical, not mushy.
+    public static let press: Animation = .spring(response: 0.3, dampingFraction: 0.7)
+
     /// Tight spring (0.25 response). For in-sheet micro-interactions — pill
     /// selections inside the composer, chip expansion.
     public static let springTight: Animation = .spring(response: 0.25, dampingFraction: 0.85)
@@ -660,18 +665,26 @@ private struct ElevationModifier: ViewModifier {
                 )
             )
             .clipShape(shape)
-            .modifier(ElevationShadow(shadow: level.shadow))
+            // SCROLL PERF: cast the drop shadow from the shape's PATH, not
+            // from the clipped content's alpha. Shadowing clipped content
+            // forces Core Animation to re-rasterize each card every frame
+            // during a scroll (the app's main list stutter). A shape placed
+            // BEHIND the opaque card — same geometry — gives an identical
+            // shadow that CA derives from the path directly, for near-free.
+            .background(ElevationShadow(shape: shape, fill: level.fill, shadow: level.shadow))
     }
 }
 
-private struct ElevationShadow: ViewModifier {
+private struct ElevationShadow: View {
+    let shape: RoundedRectangle
+    let fill: Color
     let shadow: (color: Color, radius: CGFloat, y: CGFloat)?
 
-    func body(content: Content) -> some View {
+    var body: some View {
         if let s = shadow {
-            content.shadow(color: s.color, radius: s.radius, y: s.y)
-        } else {
-            content
+            // Opaque fill (hidden behind the card) so the shape casts a real
+            // shadow; only the blurred spill shows past the card's edges.
+            shape.fill(fill).shadow(color: s.color, radius: s.radius, y: s.y)
         }
     }
 }
@@ -728,3 +741,19 @@ public enum SpendWiseRadius {
     public static let full: CGFloat = 999
 }
 #endif
+
+
+// MARK: - Fraction hygiene
+//
+// Every progress bar multiplies a track width by a 0…1 fraction. A zero
+// denominator upstream makes that fraction NaN or infinite — and NaN slips
+// straight through min/max clamps into `.frame(width:)`, logging "Invalid
+// frame dimension" and rendering garbage. One law: every fraction is
+// sanitized AT THE SINK, so no caller can break a bar.
+public extension Double {
+    /// Finite and clamped to 0…1; non-finite collapses to 0.
+    var sanitizedFraction: Double {
+        guard isFinite else { return 0 }
+        return Swift.min(Swift.max(self, 0), 1)
+    }
+}

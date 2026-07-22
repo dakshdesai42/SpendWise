@@ -14,6 +14,9 @@ import FirebaseCrashlytics
 #if canImport(FirebaseMessaging)
 import FirebaseMessaging
 #endif
+#if canImport(FirebaseAppCheck)
+import FirebaseAppCheck
+#endif
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
 import AppIntents
@@ -36,6 +39,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 icon: UIApplicationShortcutIcon(systemImageName: "plus.circle.fill")
             )
         ]
+        // App Check: bind every Firestore/Functions request to a genuine,
+        // unmodified instance of THIS app (App Attest in production, a debug
+        // provider in DEBUG). Must be set BEFORE configure(). Inert until the
+        // FirebaseAppCheck SPM product is added to the target + the app is
+        // registered in the Firebase console → App Check.
+        #if canImport(FirebaseAppCheck)
+        AppCheck.setAppCheckProviderFactory(SpendWiseAppCheckProviderFactory())
+        #endif
         FirebaseApp.configure()
         #if canImport(SpendWiseNativeCore)
         // Re-register Siri phrases on every launch — App Shortcuts sometimes
@@ -242,12 +253,30 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = connectionOptions.urlContexts.first?.url {
             routeDeepLink(url)
         }
+        if let activity = connectionOptions.userActivities.first,
+           let destination = SpendWiseSpotlight.destination(for: activity) {
+            NotificationCenter.default.post(
+                name: .spendWisePushNavigationRequested,
+                object: nil,
+                userInfo: ["destination": destination]
+            )
+        }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         #if canImport(SpendWiseNativeCore)
         SpendWiseUIKitAppearance.apply(SpendWiseUIKitAppearance.storedPreference, window: window)
         #endif
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        // Spotlight result tapped while the app is running.
+        guard let destination = SpendWiseSpotlight.destination(for: userActivity) else { return }
+        NotificationCenter.default.post(
+            name: .spendWisePushNavigationRequested,
+            object: nil,
+            userInfo: ["destination": destination]
+        )
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -267,7 +296,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// same navigation channel push notifications use.
     private func routeDeepLink(_ url: URL) {
         guard url.scheme == "spendwise" else { return }
-        let destination = url.host ?? url.lastPathComponent
+        // spendwise://group/<id> (Live Activity) → the "group:<id>" channel.
+        let destination: String
+        if url.host == "group", !url.lastPathComponent.isEmpty, url.lastPathComponent != "group" {
+            destination = "group:" + url.lastPathComponent
+        } else if url.host == "add-friend", !url.lastPathComponent.isEmpty, url.lastPathComponent != "add-friend" {
+            // Invite link: sends a friend request to the inviter.
+            destination = "add-friend:" + url.lastPathComponent
+        } else {
+            destination = url.host ?? url.lastPathComponent
+        }
         NotificationCenter.default.post(
             name: .spendWisePushNavigationRequested,
             object: nil,
@@ -286,3 +324,25 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         return true
     }
 }
+
+
+// MARK: - App Check provider factory
+//
+// App Attest on real devices in Release; a debug provider in DEBUG so the
+// simulator and CI keep working (register the printed debug token in the
+// Firebase console once). Guarded so the app still builds before the
+// FirebaseAppCheck package is added.
+#if canImport(FirebaseAppCheck)
+final class SpendWiseAppCheckProviderFactory: NSObject, AppCheckProviderFactory {
+    func createProvider(with app: FirebaseApp) -> AppCheckProvider? {
+        #if DEBUG
+        return AppCheckDebugProvider(app: app)
+        #else
+        if #available(iOS 14.0, *) {
+            return AppAttestProvider(app: app)
+        }
+        return DeviceCheckProvider(app: app)
+        #endif
+    }
+}
+#endif

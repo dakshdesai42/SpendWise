@@ -51,9 +51,14 @@ service cloud.firestore {
 
     match /users/{userId} {
       // Profiles are readable by any signed-in user: required for
-      // friend-search (name/email) and add-by-email in Split. Note this
-      // exposes the whole profile doc to authenticated users — keep
-      // sensitive data out of the top-level user doc.
+      // name/photo across the social graph and name-prefix friend search.
+      // This exposes the WHOLE profile doc to every authenticated user, so
+      // it must carry only non-sensitive display fields (displayName,
+      // photoURL, currency, streaks). EMAIL MUST NOT LIVE HERE — a readable
+      // email field can be range-queried to harvest the entire user base's
+      // addresses. Email lives only in Firebase Auth; add-by-email resolves
+      // through the backend /split/lookup-email endpoint (exact match, no
+      // enumeration).
       allow read: if request.auth != null;
       allow write: if request.auth != null && request.auth.uid == userId;
 
@@ -160,17 +165,42 @@ service cloud.firestore {
           : allConsented(data.participants, data.createdBy);
       }
 
+      // The whole room sees the bill (Splitwise semantics): participants
+      // always; for group expenses, every group member. Anything narrower
+      // fractures the ledger — members compute group balances from partial
+      // expense sets and the numbers stop agreeing across screens.
       allow read: if request.auth != null
-        && request.auth.uid in resource.data.participants;
+        && (request.auth.uid in resource.data.participants
+            || (resource.data.groupId is string
+                && request.auth.uid in get(/databases/$(database)/documents/splitGroups/$(resource.data.groupId)).data.memberUids));
+      // The creator is a participant — OR, for group expenses, any group
+      // member (log a bill for others; import history). participantsAuthorized
+      // already pins participants to the group's roster.
+      function creatorMayWrite(data) {
+        return request.auth.uid in data.participants
+          || (('groupId' in data && data.groupId is string)
+              && request.auth.uid in get(/databases/$(database)/documents/splitGroups/$(data.groupId)).data.memberUids);
+      }
+
       allow create: if request.auth != null
         && request.auth.uid == request.resource.data.createdBy
-        && request.auth.uid in request.resource.data.participants
+        && creatorMayWrite(request.resource.data)
         && request.resource.data.paidBy in request.resource.data.participants
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
+        && request.resource.data.amount < 1000000000
         && request.resource.data.participants.size() >= 2
         && request.resource.data.participants.size() <= 10
-        && participantsAuthorized(request.resource.data);
+        && participantsAuthorized(request.resource.data)
+        // FX clamp: a forged exchange multiplier silently inflates another
+        // participant's debt in the settlement currency. Optional field, but
+        // when present it must be a sane positive rate — no real pair exceeds
+        // a few thousand, so 100k is a generous ceiling that still blocks a
+        // "×1e9" forgery.
+        && (!('fxRateToSettlement' in request.resource.data)
+            || (request.resource.data.fxRateToSettlement is number
+                && request.resource.data.fxRateToSettlement > 0
+                && request.resource.data.fxRateToSettlement < 100000));
       allow update: if request.auth != null
         && request.auth.uid == resource.data.createdBy
         && request.resource.data.createdBy == resource.data.createdBy
@@ -178,9 +208,19 @@ service cloud.firestore {
         && request.resource.data.paidBy in request.resource.data.participants
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
+        && request.resource.data.amount < 1000000000
         && request.resource.data.participants.size() >= 2
         && request.resource.data.participants.size() <= 10
-        && participantsAuthorized(request.resource.data);
+        && participantsAuthorized(request.resource.data)
+        // FX clamp: a forged exchange multiplier silently inflates another
+        // participant's debt in the settlement currency. Optional field, but
+        // when present it must be a sane positive rate — no real pair exceeds
+        // a few thousand, so 100k is a generous ceiling that still blocks a
+        // "×1e9" forgery.
+        && (!('fxRateToSettlement' in request.resource.data)
+            || (request.resource.data.fxRateToSettlement is number
+                && request.resource.data.fxRateToSettlement > 0
+                && request.resource.data.fxRateToSettlement < 100000));
       allow delete: if request.auth != null
         && request.auth.uid == resource.data.createdBy;
     }
@@ -197,15 +237,62 @@ service cloud.firestore {
             || request.auth.uid == resource.data.createdBy
             || (resource.data.groupId is string
                 && request.auth.uid in get(/databases/$(database)/documents/splitGroups/$(resource.data.groupId)).data.memberUids));
+      // Both parties must belong to the ledger being written: group
+      // settlements require BOTH uids in the group's roster; friend-level
+      // settlements require the counterpart to have consented (accepted
+      // friendship) — same standard splitExpenses already enforces.
+      function settlementPartiesAuthorized(data) {
+        return ('groupId' in data && data.groupId is string)
+          ? get(/databases/$(database)/documents/splitGroups/$(data.groupId))
+              .data.memberUids.hasAll([data.fromUid, data.toUid])
+          : allConsented([data.fromUid, data.toUid], request.auth.uid);
+      }
+
+      // Auth must be a party — OR, for group payments, a member of that
+      // group recording a payment between two other members (visible to
+      // all, deletable by its creator).
+      function settlementCreatorAllowed(data) {
+        return request.auth.uid == data.fromUid
+          || request.auth.uid == data.toUid
+          || (('groupId' in data && data.groupId is string)
+              && request.auth.uid in get(/databases/$(database)/documents/splitGroups/$(data.groupId)).data.memberUids);
+      }
+
       allow create: if request.auth != null
         && request.auth.uid == request.resource.data.createdBy
-        && (request.auth.uid == request.resource.data.fromUid
-            || request.auth.uid == request.resource.data.toUid)
+        && settlementCreatorAllowed(request.resource.data)
         && request.resource.data.fromUid != request.resource.data.toUid
         && request.resource.data.amount is number
-        && request.resource.data.amount > 0;
+        && request.resource.data.amount > 0
+        // Upper bound: a forged astronomic "payment" would poison every
+        // member's ledger — no legitimate settlement is a billion units.
+        && request.resource.data.amount < 1000000000
+        && request.resource.data.currency is string
+        && request.resource.data.currency.size() >= 1
+        && request.resource.data.currency.size() <= 8
+        // The note lands in other people's feeds — bound it.
+        && (!('note' in request.resource.data)
+            || (request.resource.data.note is string
+                && request.resource.data.note.size() <= 200))
+        && settlementPartiesAuthorized(request.resource.data)
+        // FX clamp: a forged exchange multiplier silently inflates another
+        // participant's debt in the settlement currency. Optional field, but
+        // when present it must be a sane positive rate — no real pair exceeds
+        // a few thousand, so 100k is a generous ceiling that still blocks a
+        // "×1e9" forgery.
+        && (!('fxRateToSettlement' in request.resource.data)
+            || (request.resource.data.fxRateToSettlement is number
+                && request.resource.data.fxRateToSettlement > 0
+                && request.resource.data.fxRateToSettlement < 100000));
+      // RECOURSE: either PARTY to a payment may delete it, not only its
+      // creator. Without this a forged "you paid me" record was permanent —
+      // the victim's name sat on a payment they never made and only the
+      // forger could remove it. The creator keeps delete for third-party
+      // mark-paid records entered by mistake.
       allow delete: if request.auth != null
-        && request.auth.uid == resource.data.createdBy;
+        && (request.auth.uid == resource.data.createdBy
+            || request.auth.uid == resource.data.fromUid
+            || request.auth.uid == resource.data.toUid);
     }
 
     // Groups: members read; creator must be a member; creator deletes;
@@ -225,6 +312,13 @@ service cloud.firestore {
       allow update: if request.auth != null
         && request.auth.uid in resource.data.memberUids
         && request.resource.data.createdBy == resource.data.createdBy
+        && (
+          // Closing/reopening is the creator's call — presentation edits by
+          // members may not touch the lifecycle fields.
+          !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['status', 'closedAt', 'closedBy'])
+          || request.auth.uid == resource.data.createdBy
+        )
         && (
           // Roster untouched: any member may edit presentation fields.
           request.resource.data.memberUids == resource.data.memberUids

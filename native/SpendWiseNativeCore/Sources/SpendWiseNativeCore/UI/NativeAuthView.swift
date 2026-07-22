@@ -170,13 +170,17 @@ public struct NativeAuthView: View {
             entrancePhase = 3
             return
         }
-        withAnimation(.spring(response: 0.9, dampingFraction: 0.82).delay(0.15)) {
+        // A decisive drop — a tighter spring with a touch of overshoot reads
+        // as confident, not floaty; the stagger is compressed so a RETURNING
+        // user (who sees this every launch) isn't kept waiting ~2s. First-run
+        // still gets the choreography, just crisper.
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.74).delay(0.1)) {
             entrancePhase = 1
         }
-        withAnimation(SpendWiseMotionGrammar.arrive.delay(0.65)) {
+        withAnimation(SpendWiseMotionGrammar.arrive.delay(0.42)) {
             entrancePhase = 2
         }
-        withAnimation(SpendWiseMotionGrammar.arrive.delay(0.95)) {
+        withAnimation(SpendWiseMotionGrammar.arrive.delay(0.62)) {
             entrancePhase = 3
         }
     }

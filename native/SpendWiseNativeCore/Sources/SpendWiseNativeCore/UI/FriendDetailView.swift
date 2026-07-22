@@ -20,9 +20,16 @@ struct FriendDetailView: View {
     var toastManager: ToastManager? = nil
 
     @State private var settleTarget: FriendBalance?
+    /// Receipt push for history rows — owned here, outside the lazy stack.
+    @State private var feedReceiptExpense: SplitExpense?
     @State private var explanationTarget: BalanceExplanationPresentation?
     /// Set to open the split composer in edit mode for this expense.
     @State private var editingSplitExpense: SplitExpense? = nil
+    /// Rendered slice of shared history; grows on scroll so long (imported)
+    /// timelines are fully reachable instead of stopping at a hard cap.
+    @State private var visibleHistoryCount = 40
+    /// Hardened button contract for this screen's fallible mutations.
+    @State private var actions = SplitActionRunner()
 
     /// Largest-magnitude balance with this friend (a friend may owe across
     /// several currencies; the hero/settle action use this one and the
@@ -76,11 +83,32 @@ struct FriendDetailView: View {
                 .padding(.top, SpendWiseSpacing.lg)
             }
             .spendWiseScreenBackground()
+            .navigationDestination(item: $feedReceiptExpense) { expense in
+                SplitActivityRow.receiptDestination(
+                    for: expense,
+                    userId: userId,
+                    viewModel: viewModel,
+                    // Without this, the receipt's "Edit Bill" button was a
+                    // dead tap on THIS screen only — it dismissed and edited
+                    // nothing, because the composer hook was never wired.
+                    onEditExpense: { editingSplitExpense = $0 },
+                    onDeleteExpense: { expense in
+                        actions.run(
+                            key: "delete-expense-\(expense.id)",
+                            toast: toastManager,
+                            successToast: "Bill deleted",
+                            failureFallback: "Couldn't delete that bill — try again.",
+                            work: { await viewModel.deleteExpense(userId: userId, expenseId: expense.id) },
+                            viewModelError: { viewModel.errorMessage }
+                        )
+                    }
+                )
+            }
             .navigationTitle(friend.displayName)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .sheet(item: $settleTarget) { target in
                 SettleUpSheet(
@@ -146,9 +174,19 @@ struct FriendDetailView: View {
                         let currencyBalance = balances[index]
                         let owed = currencyBalance.netBalance > 0
                         let code = currencyBalance.currency.isEmpty ? currencyCode : currencyBalance.currency
-                        Text("\(owed ? "Owes you" : "You owe") \(CurrencyFormatter.format(abs(currencyBalance.netBalance), currencyCode: code))")
-                            .font(SpendWiseFont.subheadline)
-                            .foregroundStyle(owed ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
+                        // THE AMOUNT IS THE CONTROL: tap any balance line
+                        // for the story behind it.
+                        Button {
+                            HapticFeedback.light()
+                            presentExplanation(for: currencyBalance)
+                        } label: {
+                            Text("\(owed ? "Owes you" : "You owe") \(CurrencyFormatter.format(abs(currencyBalance.netBalance), currencyCode: code))")
+                                .font(SpendWiseFont.subheadline)
+                                .foregroundStyle(owed ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.spendWiseTappable)
+                        .accessibilityHint("Shows how this balance adds up")
                     }
                 }
             }
@@ -298,7 +336,9 @@ struct FriendDetailView: View {
                         }
                     }
 
-                    if !balances.isEmpty {
+                    // One currency = the hero's Settle button already covers
+                    // it; the rail exists for multi-currency friendships only.
+                    if balances.count > 1 {
                         settleCurrencyRail
                     }
                 }
@@ -307,44 +347,18 @@ struct FriendDetailView: View {
     }
 
     private var balanceBreakdownHeader: some View {
-        HStack(alignment: .top, spacing: SpendWiseSpacing.md) {
-            VStack(alignment: .leading, spacing: 5) {
-                Label("Money relationship", systemImage: "chart.pie.fill")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .textCase(.uppercase)
-                    .tracking(0.8)
+        // Composition, not repetition: the hero above owns the balance —
+        // this card only explains WHERE it comes from.
+        VStack(alignment: .leading, spacing: 5) {
+            Label("Money relationship", systemImage: "chart.pie.fill")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .textCase(.uppercase)
+                .tracking(0.8)
 
-                Text(balanceHeadline)
-                    .font(SpendWiseFont.headline)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-
-                Text(balanceSubtitle)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-
-            Spacer(minLength: 0)
-
-            if let balance {
-                // THE AMOUNT IS THE CONTROL — tap it for the story behind
-                // the number. No separate "Why?" chip competing with it.
-                Button {
-                    HapticFeedback.light()
-                    presentExplanation(for: balance)
-                } label: {
-                    Text(CurrencyFormatter.format(abs(balance.netBalance), currencyCode: displayCurrencyCode(balance.currency)))
-                        .font(SpendWiseFont.sectionAmount)
-                        .foregroundStyle(balance.netBalance > 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .contentTransition(.numericText())
-                        .minTouchTarget()
-                }
-                .buttonStyle(.spendWiseTappable)
-                .accessibilityLabel("Explain why \(balanceHeadline)")
-                .accessibilityHint("Shows how this balance adds up")
-            }
+            Text(balanceSubtitle)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
         }
     }
 
@@ -392,7 +406,11 @@ struct FriendDetailView: View {
     private func balanceSliceRow(_ slice: SplitViewModel.BalanceSlice) -> some View {
         let code = displayCurrencyCode(slice.currency)
         let positive = slice.net > 0
-        let title = slice.groupName ?? "Personal"
+        // "Personal" ONLY when the slice truly has no group. A groupId that
+        // no longer resolves (group deleted / you were removed) is still
+        // group history — labeling it "Personal" misfiled a trip bill as a
+        // one-on-one IOU.
+        let title = viewModel.ledgerDisplayName(for: slice.groupId)
         let icon = slice.groupId == nil ? "person.crop.circle.fill" : "person.3.fill"
         let tint = positive ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
 
@@ -427,11 +445,6 @@ struct FriendDetailView: View {
         .padding(.vertical, 10)
     }
 
-    private var balanceHeadline: String {
-        guard let balance else { return "All settled up" }
-        return balance.netBalance > 0 ? "\(firstName) owes you" : "You owe \(firstName)"
-    }
-
     private var balanceSubtitle: String {
         let ledgerCount = balanceSlices.count
         let currencyCount = Set(balances.map { displayCurrencyCode($0.currency) }).count
@@ -455,13 +468,18 @@ struct FriendDetailView: View {
             ? "\(friendName) owes you"
             : "You owe \(friendName)"
 
+        // ONE ENGINE: each scope explains itself in its OWN semantics —
+        // pairwise scopes list their docs, a simplified group contributes
+        // its single net-graph edge. The old all-scopes pairwise listing
+        // put pairwise math under this net headline: lines that could not
+        // sum to the number on screen.
         explanationTarget = BalanceExplanationPresentation(
             friendName: friendName,
             question: question,
             subtitle: subtitle,
             total: balance.netBalance,
             currencyCode: code,
-            lines: viewModel.balanceExplanation(
+            lines: viewModel.friendBalanceExplanation(
                 with: friend.friendUid,
                 currentUid: userId,
                 currency: code
@@ -487,25 +505,54 @@ struct FriendDetailView: View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
             SectionHeader("History together", trailing: .count(items.count))
 
-            VStack(spacing: SpendWiseSpacing.md) {
-                ForEach(SplitActivityRow.groupByDay(Array(items.prefix(40)))) { day in
-                    SplitActivityDaySeparator(label: day.label)
-                    ForEach(day.items) { item in
-                        SplitActivityRow(
-                            item: item,
-                            userId: userId,
-                            viewModel: viewModel,
-                            showGroupContext: true,
-                            onDeleteExpense: { expense in
-                                Task {
-                                    _ = await viewModel.deleteExpense(userId: userId, expenseId: expense.id)
-                                }
-                            },
-                            onEditExpense: { expense in
-                                editingSplitExpense = expense
-                            }
-                        )
-                    }
+            LazyVStack(spacing: SpendWiseSpacing.md) {
+                // One date voice: cards carry their own date leaf now.
+                ForEach(Array(items.prefix(visibleHistoryCount))) { item in
+                    SplitActivityRow(
+                        item: item,
+                        userId: userId,
+                        viewModel: viewModel,
+                        showGroupContext: true,
+                        onDeleteExpense: { expense in
+                            actions.run(
+                                key: "delete-expense-\(expense.id)",
+                                toast: toastManager,
+                                successToast: "Bill deleted",
+                                failureFallback: "Couldn't delete that bill — try again.",
+                                work: { await viewModel.deleteExpense(userId: userId, expenseId: expense.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        },
+                        onEditExpense: { expense in
+                            editingSplitExpense = expense
+                        },
+                        onOpenReceipt: { feedReceiptExpense = $0 },
+                        onDeletePayment: { payment in
+                            actions.run(
+                                key: "delete-payment-\(payment.id)",
+                                toast: toastManager,
+                                successToast: "Payment removed",
+                                failureFallback: "Couldn't remove that payment — try again.",
+                                work: { await viewModel.deleteSettlement(userId: userId, settlementId: payment.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        }
+                    )
+                }
+
+                // Long shared histories (imports especially) must be fully
+                // reachable — reveal the next page when the reader gets there.
+                if items.count > visibleHistoryCount {
+                    Color.clear
+                        .frame(height: 1)
+                        .onAppear {
+                            visibleHistoryCount = min(items.count, visibleHistoryCount + 40)
+                        }
+                    Text("Loading earlier…")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, SpendWiseSpacing.sm)
                 }
             }
         }

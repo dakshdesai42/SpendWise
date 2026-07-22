@@ -28,9 +28,19 @@ public struct SyncStatusStrip: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             } else if syncCenter.inFlightWrites > 0 || syncCenter.pendingOfflineCount > 0 {
                 HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(SpendWiseColors.textTertiary)
+                    // Spinner ONLY while writes are actively confirming.
+                    // Parked offline changes wait quietly behind a static
+                    // glyph — an always-animating spinner burns GPU for
+                    // hours and reads as "stuck" anyway.
+                    if syncCenter.inFlightWrites > 0 {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(SpendWiseColors.textTertiary)
+                    } else {
+                        Image(systemName: "icloud.and.arrow.up")
+                            .font(SpendWiseFont.scaled(size: 10, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                    }
                     Text(syncingLabel)
                         .font(SpendWiseFont.label)
                         .foregroundStyle(SpendWiseColors.textTertiary)
@@ -62,10 +72,12 @@ public struct SyncStatusStrip: View {
 
     private var syncingLabel: String {
         let pending = syncCenter.pendingOfflineCount
-        if pending > 0 {
-            return "Syncing \(pending) saved \(pending == 1 ? "change" : "changes")…"
+        if syncCenter.inFlightWrites > 0 {
+            return pending > 0
+                ? "Syncing \(pending) saved \(pending == 1 ? "change" : "changes")…"
+                : "Syncing…"
         }
-        return "Syncing…"
+        return "\(pending) saved — will sync"
     }
 }
 

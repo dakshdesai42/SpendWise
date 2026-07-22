@@ -577,7 +577,7 @@ public struct NativeBudgetView: View {
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
+            .glassEffect(.regular, in: .rect(cornerRadius: SpendWiseRadius.md))
         }
         .buttonStyle(.spendWiseTappable)
     }

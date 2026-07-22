@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { safeError } from '../utils/safeError';
 
 /**
  * Centralized Express error handler.
@@ -10,7 +11,9 @@ export function errorHandler(
   res: Response,
   _next: NextFunction
 ): void {
-  console.error('Unhandled error:', err);
+  // Scrubbed: a Plaid/Axios error reaching here still carries request
+  // config with our client_id + secret. Never log the raw object.
+  console.error('Unhandled error:', safeError(err));
 
   // Plaid errors have a response.data.error_message
   const plaidError = (err as unknown as Record<string, unknown>).response as

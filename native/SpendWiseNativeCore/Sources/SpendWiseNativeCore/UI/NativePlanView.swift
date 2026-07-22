@@ -166,9 +166,16 @@ public struct NativePlanView: View {
     }
 
     private func verdictHeadline(_ verdict: CashflowVerdict) -> String {
-        let horizon = verdict.horizonIsPayday
-            ? "until payday · \(verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day()))"
-            : "until month end"
+        let day = verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day())
+        let horizon: String
+        if let label = verdict.horizonLabel {
+            // MULTIPLE STREAMS: the verdict names WHO pays next.
+            horizon = "until \(label) · \(day)"
+        } else if verdict.horizonIsPayday {
+            horizon = "until payday · \(day)"
+        } else {
+            horizon = "until month end"
+        }
         return verdict.safeTotal > 0 ? "safe to spend \(horizon)" : "short \(horizon)"
     }
 
@@ -200,7 +207,7 @@ public struct NativePlanView: View {
             parts.append("\(CurrencyFormatter.format(verdict.goalReserve, currencyCode: currencyCode)) for goals")
         }
         if !CashflowMemoryStore.shared.profile.isConfigured {
-            parts.append("set payday for a sharper answer")
+            parts.append("add your income for a sharper answer")
         }
         return parts.joined(separator: " · ")
     }
@@ -334,7 +341,7 @@ public struct NativePlanView: View {
                             Capsule().fill(SpendWiseColors.progressTrack)
                             Capsule()
                                 .fill(tint.opacity(0.85))
-                                .frame(width: max(3, proxy.size.width * min(1, progress)))
+                                .frame(width: max(3, proxy.size.width * progress.sanitizedFraction))
                         }
                     }
                     .frame(height: 3)

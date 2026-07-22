@@ -24,7 +24,49 @@ public final class ExpensesFeatureViewModel {
     public var maximumAmountText: String = "" {
         didSet { if !isBatchingFilterUpdates { applyFilter() } }
     }
-    public private(set) var filteredExpenses: [Expense] = []
+    public private(set) var filteredExpenses: [Expense] = [] {
+        didSet { rebuildDaySections() }
+    }
+
+    /// Day-bucketed sections for the list, rebuilt ONCE when the filtered set
+    /// changes — not re-grouped on every SwiftUI body pass. On a long history
+    /// that per-render regroup was a real scroll cost.
+    public private(set) var daySections: [ExpenseDaySection] = []
+
+    public struct ExpenseDaySection: Identifiable, Equatable {
+        public let key: String
+        public let expenses: [Expense]
+        public var id: String { key }
+    }
+
+    private static let daySectionFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "EEEE, MMM d"; return f
+    }()
+    private static let daySectionYearFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "EEEE, MMM d, yyyy"; return f
+    }()
+
+    private func rebuildDaySections() {
+        let calendar = Calendar.current
+        let currentYear = calendar.component(.year, from: Date())
+        var groups: [String: [Expense]] = [:]
+        var order: [String] = []
+        for expense in filteredExpenses {
+            let key: String
+            if calendar.isDateInToday(expense.date) {
+                key = "Today"
+            } else if calendar.isDateInYesterday(expense.date) {
+                key = "Yesterday"
+            } else if calendar.component(.year, from: expense.date) == currentYear {
+                key = Self.daySectionFormatter.string(from: expense.date)
+            } else {
+                key = Self.daySectionYearFormatter.string(from: expense.date)
+            }
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(expense)
+        }
+        daySections = order.map { ExpenseDaySection(key: $0, expenses: groups[$0] ?? []) }
+    }
 
     // MARK: - Layered Filters (used by progressive UI)
 

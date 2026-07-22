@@ -126,6 +126,32 @@ public enum SplitGroupKind: String, CaseIterable, Identifiable, Codable, Sendabl
 /// A named group (roommates, trip, team) with a fixed member roster.
 /// Member display names are denormalized into the group doc so members who
 /// aren't mutual friends still render with real names.
+/// A cost the group KNOWS is coming but hasn't paid yet — the hotel
+/// balance, the boat day. Planned costs turn the group's budget bar into
+/// an operating picture: committed = paid + planned.
+public struct GroupPlannedCost: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
+    public var amount: Decimal
+    /// Optional payment deadline ("hotel balance due Jun 20").
+    public var dueDate: Date?
+    public var addedBy: String
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        amount: Decimal,
+        dueDate: Date? = nil,
+        addedBy: String
+    ) {
+        self.id = id
+        self.name = name
+        self.amount = amount
+        self.dueDate = dueDate
+        self.addedBy = addedBy
+    }
+}
+
 public struct SplitGroup: Identifiable, Equatable, Hashable, Codable, Sendable {
     public let id: String
     public var name: String
@@ -154,6 +180,18 @@ public struct SplitGroup: Identifiable, Equatable, Hashable, Codable, Sendable {
     public var statusRawValue: String?
     public var closedAt: Date?
     public var closedBy: String?
+    /// Trip/event window ("Jun 12–19"). Optional; the recap prefers these
+    /// over created/closed timestamps when set.
+    public var startDate: Date?
+    public var endDate: Date?
+    /// Known-but-unpaid costs. Members add/remove; logging one converts it
+    /// into a real shared expense.
+    public var plannedCosts: [GroupPlannedCost]?
+    /// Splitwise-style debt simplification: when true, who-owes-who shows
+    /// the FEWEST transfers that settle everyone (A→C directly instead of
+    /// A→B→C) and settle actions target those pairs. Display + action stay
+    /// consistent; the stored ledger remains raw pairwise history.
+    public var simplifyDebts: Bool?
 
     public var isClosed: Bool { statusRawValue == "closed" }
 
@@ -177,7 +215,11 @@ public struct SplitGroup: Identifiable, Equatable, Hashable, Codable, Sendable {
         kindRawValue: String? = nil,
         statusRawValue: String? = nil,
         closedAt: Date? = nil,
-        closedBy: String? = nil
+        closedBy: String? = nil,
+        startDate: Date? = nil,
+        endDate: Date? = nil,
+        plannedCosts: [GroupPlannedCost]? = nil,
+        simplifyDebts: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -193,6 +235,10 @@ public struct SplitGroup: Identifiable, Equatable, Hashable, Codable, Sendable {
         self.statusRawValue = statusRawValue
         self.closedAt = closedAt
         self.closedBy = closedBy
+        self.startDate = startDate
+        self.endDate = endDate
+        self.plannedCosts = plannedCosts
+        self.simplifyDebts = simplifyDebts
     }
 
     // Backward-compatible decode: groups written before these fields existed.
@@ -201,6 +247,7 @@ public struct SplitGroup: Identifiable, Equatable, Hashable, Codable, Sendable {
         case kindRawValue = "kind"
         case statusRawValue = "status"
         case closedAt, closedBy
+        case startDate, endDate, plannedCosts, simplifyDebts
     }
 
     public init(from decoder: Decoder) throws {
@@ -219,6 +266,10 @@ public struct SplitGroup: Identifiable, Equatable, Hashable, Codable, Sendable {
         statusRawValue = try c.decodeIfPresent(String.self, forKey: .statusRawValue)
         closedAt = try c.decodeIfPresent(Date.self, forKey: .closedAt)
         closedBy = try c.decodeIfPresent(String.self, forKey: .closedBy)
+        startDate = try c.decodeIfPresent(Date.self, forKey: .startDate)
+        endDate = try c.decodeIfPresent(Date.self, forKey: .endDate)
+        plannedCosts = try c.decodeIfPresent([GroupPlannedCost].self, forKey: .plannedCosts)
+        simplifyDebts = try c.decodeIfPresent(Bool.self, forKey: .simplifyDebts)
     }
 }
 

@@ -32,6 +32,32 @@ struct SettleUpSheet: View {
         balance.currency.isEmpty ? currencyCode : balance.currency
     }
 
+    /// The freshest net for this exact ledger slice. The `balance` prop is a
+    /// snapshot from when the sheet opened — the ledger may have moved since
+    /// (another device, another member). Writes must follow the live number.
+    private var liveNet: Decimal {
+        // PER-CURRENCY, both paths: this sheet settles ONE (friend, currency)
+        // balance. Matching by friend alone could hand back another
+        // currency's net — recording ฿ against a $ debt. If the exact
+        // currency row is gone, the answer is "settled" (0), not "some
+        // other row"; legacy rows with no stored currency keep the loose
+        // match so old data can still settle.
+        // EXACT (friend, currency) row or nothing. The old `rows.first`
+        // fallback for legacy no-currency balances could hand back a
+        // DIFFERENT currency's net — recording ฿ against a $ debt. A legacy
+        // balance only ever matches another legacy (empty-currency) row.
+        if let groupId {
+            guard let group = viewModel.groups.first(where: { $0.id == groupId }) else {
+                return balance.netBalance
+            }
+            let rows = viewModel.groupBalances(group, currentUid: userId)
+                .filter { $0.friendUid == balance.friendUid }
+            return rows.first { $0.currency == balance.currency }?.netBalance ?? 0
+        }
+        let rows = viewModel.friendBalances.filter { $0.friendUid == balance.friendUid }
+        return rows.first { $0.currency == balance.currency }?.netBalance ?? 0
+    }
+
     /// What's actually being recorded — refreshed live as the amount changes.
     /// Empty keypad = settle in full. Overpaying is allowed: real life has
     /// no exact change, and the surplus flips who owes whom.
@@ -139,7 +165,7 @@ struct SettleUpSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -153,10 +179,25 @@ struct SettleUpSheet: View {
 
     private func submit() {
         engine.collapse()
-        // Empty keypad = settle in full. Anything above what's owed is capped:
-        // a payment can reduce a debt, never reverse it.
-        let amount = enteredAmount
         guard !isSubmitting else { return }
+
+        // Settle against the LIVE ledger, not the snapshot this sheet opened
+        // with. A vanished or flipped balance stops with words — recording a
+        // stale amount is exactly the kind of thing that breaks trust.
+        let net = liveNet
+        let liveOwed = net < 0 ? -net : net
+        let penny = Decimal(string: "0.01")!
+        guard liveOwed >= penny else {
+            viewModel.presentGuardMessage("Already settled — there's nothing left to record here.")
+            return
+        }
+        guard (net < 0) == youOwe else {
+            viewModel.presentGuardMessage("This balance changed direction since you opened the sheet — take a fresh look.")
+            return
+        }
+        // Empty keypad = settle in full, meaning the live full amount.
+        let amount = engine.isEmpty ? liveOwed : enteredAmount
+        let effectiveOwed = liveOwed
         isSubmitting = true
         Task {
             let success: Bool
@@ -186,7 +227,7 @@ struct SettleUpSheet: View {
                 HapticFeedback.success()
                 // Outcome: remainder, exact clear, or an overpay that flips
                 // the direction of the debt.
-                let remaining = owedAmount - amount
+                let remaining = effectiveOwed - amount
                 let partial = remaining >= Decimal(string: "0.01")!
                 let flipped = remaining <= Decimal(string: "-0.01")!
                 let outcome: String
@@ -209,7 +250,9 @@ struct SettleUpSheet: View {
                     amount: amount,
                     currencyCode: balanceCode,
                     date: Date(),
-                    context: receiptContext,
+                    context: viewModel.settlements.first.map { viewModel.isPendingSync($0.id) } == true
+                        ? "Saved on this device — will sync"
+                        : receiptContext,
                     outcome: outcome,
                     isPartial: partial
                 )

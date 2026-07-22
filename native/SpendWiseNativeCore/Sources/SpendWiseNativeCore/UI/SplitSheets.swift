@@ -70,6 +70,40 @@ public struct SplitBridgeComposerSheet: View {
     }
 }
 
+/// Public face of the composer for hosts outside the package: a new expense
+/// scoped to a group. Trip Mode's quick add rides this.
+public struct GroupExpenseComposerSheet: View {
+    private let viewModel: SplitViewModel
+    private let userId: String
+    private let currencyCode: String
+    private let group: SplitGroup
+    private let onAdded: () -> Void
+
+    public init(
+        viewModel: SplitViewModel,
+        userId: String,
+        currencyCode: String,
+        group: SplitGroup,
+        onAdded: @escaping () -> Void = {}
+    ) {
+        self.viewModel = viewModel
+        self.userId = userId
+        self.currencyCode = currencyCode
+        self.group = group
+        self.onAdded = onAdded
+    }
+
+    public var body: some View {
+        AddSplitExpenseSheet(
+            viewModel: viewModel,
+            userId: userId,
+            currencyCode: currencyCode,
+            group: group,
+            onAdded: onAdded
+        )
+    }
+}
+
 struct AddSplitExpenseSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -122,7 +156,7 @@ struct AddSplitExpenseSheet: View {
     @FocusState private var amountFocused: Bool
 
     private var amount: Decimal? {
-        Decimal(string: amountText.replacingOccurrences(of: ",", with: ""))
+        Decimal(moneyInput: amountText)
     }
 
     // MARK: Currency
@@ -148,7 +182,7 @@ struct AddSplitExpenseSheet: View {
     }
 
     private var enteredRate: Decimal? {
-        Decimal(string: rateText.replacingOccurrences(of: ",", with: ""))
+        Decimal(moneyInput: rateText)
     }
 
     /// Full currency catalog, with the active/group/app currency guaranteed
@@ -205,14 +239,14 @@ struct AddSplitExpenseSheet: View {
     /// Parsed exact amounts for current participants (unentered → 0).
     private var exactAssignments: [String: Decimal] {
         participants.reduce(into: [:]) { result, uid in
-            result[uid] = Decimal(string: (exactTexts[uid] ?? "").replacingOccurrences(of: ",", with: "")) ?? 0
+            result[uid] = Decimal(moneyInput: (exactTexts[uid] ?? "")) ?? 0
         }
     }
 
     /// Parsed percentages for current participants (unentered → 0).
     private var percentAssignments: [String: Decimal] {
         participants.reduce(into: [:]) { result, uid in
-            result[uid] = Decimal(string: (percentTexts[uid] ?? "").replacingOccurrences(of: ",", with: "")) ?? 0
+            result[uid] = Decimal(moneyInput: (percentTexts[uid] ?? "")) ?? 0
         }
     }
 
@@ -346,7 +380,7 @@ struct AddSplitExpenseSheet: View {
                                     .foregroundStyle(consequence.tint)
                                     .frame(maxWidth: .infinity)
                                     .contentTransition(.numericText())
-                                    .transition(.opacity)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
                             }
                         } else if !pickableMembers.isEmpty {
                             Text("Tap the people this was shared with.")
@@ -383,7 +417,7 @@ struct AddSplitExpenseSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -987,6 +1021,41 @@ struct AddSplitExpenseSheet: View {
                     let myShare = displaySplits?[userId] ?? 0
                     onSplitCreated(myShare, created.id)
                 }
+                // The printed receipt: itemized share lines (payer first),
+                // and your side of the bill — built here so the ticket has
+                // real content, not just a total.
+                let resolved = displaySplits ?? [:]
+                let ordered = participants.sorted { lhs, rhs in
+                    if (lhs == paidBy) != (rhs == paidBy) { return lhs == paidBy }
+                    return (resolved[lhs] ?? 0) > (resolved[rhs] ?? 0)
+                }
+                let lines = ordered.map { uid in
+                    SplitExpenseMomentPresentation.ShareLine(
+                        id: uid,
+                        name: uid == userId ? "You" : firstName(groupMemberName(uid)),
+                        amount: resolved[uid] ?? 0,
+                        isPayer: uid == paidBy,
+                        isYou: uid == userId
+                    )
+                }
+                var sideText: String?
+                var sideTone = SplitExpenseMomentTone.neutral
+                if paidBy == userId {
+                    let othersOwe = amount - (resolved[userId] ?? 0)
+                    if othersOwe > 0 {
+                        sideText = "You get back \(CurrencyFormatter.format(othersOwe, currencyCode: effectiveCurrency))"
+                        sideTone = .positive
+                    }
+                } else if participants.contains(userId), let myShare = resolved[userId], myShare > 0 {
+                    sideText = "You owe \(firstName(groupMemberName(paidBy))) \(CurrencyFormatter.format(myShare, currencyCode: effectiveCurrency))"
+                    sideTone = .warning
+                }
+                // Offline: the receipt still prints — the bill is REAL. The
+                // context line carries the promise instead of an apology.
+                let queuedOffline = viewModel.expenses.first.map { viewModel.isPendingSync($0.id) } ?? false
+                let momentContext = queuedOffline
+                    ? "Saved on this device — will sync"
+                    : (group.map { "Added to \($0.name)" } ?? "Saved between friends")
                 let moment = SplitExpenseMomentPresentation(
                     title: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines),
                     paidByName: paidBy == userId ? "You" : firstName(groupMemberName(paidBy)),
@@ -994,12 +1063,16 @@ struct AddSplitExpenseSheet: View {
                     currencyCode: effectiveCurrency,
                     participantCount: participants.count,
                     date: Date(),
-                    context: group.map { "Added to \($0.name)" } ?? "Saved between friends"
+                    context: momentContext,
+                    detail: sideText,
+                    detailTone: sideTone,
+                    shareLines: lines
                 )
                 withAnimation(SpendWiseAnimation.spring) {
                     expenseMoment = moment
                 }
-                try? await Task.sleep(nanoseconds: 1_300_000_000)
+                // An itemized receipt earns a longer read than a bare total.
+                try? await Task.sleep(nanoseconds: 1_900_000_000)
                 onAdded()
                 dismiss()
             }
@@ -1102,7 +1175,7 @@ struct AddFriendSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1125,10 +1198,15 @@ struct AddFriendSheet: View {
                     .font(SpendWiseFont.callout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
                     .lineLimit(1)
-                Text(user.email)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .lineLimit(1)
+                // Email is no longer carried on public profiles; only render
+                // it when present (e.g. legacy edges) so the row doesn't leave
+                // an empty gap.
+                if !user.email.isEmpty {
+                    Text(user.email)
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer()

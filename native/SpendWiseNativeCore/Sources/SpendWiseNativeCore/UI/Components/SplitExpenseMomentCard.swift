@@ -20,6 +20,8 @@ struct SplitExpenseMomentPresentation: Identifiable, Equatable {
     let id = UUID()
     let title: String
     let paidByName: String
+    /// The payer's face — identity belongs ON the card, not around it.
+    var paidByPhotoURL: String? = nil
     let amount: Decimal
     let currencyCode: String
     let participantCount: Int
@@ -81,43 +83,86 @@ struct SplitExpenseMomentCard: View {
         }
     }
 
-    // MARK: - Feed bubble — the long restaurant bill
+    // MARK: - Feed bubble — payer first
     //
-    // Thermal paper, itemized lines with dotted leaders, a TOTAL rule, and
-    // a torn scalloped bottom edge. Reads like the bill the table actually
-    // passed around — because that's what it is.
+    // GROUND-UP REBUILD, from tester feedback: "it's not clear who paid
+    // who." The old card led with the bill's title and whispered the payer
+    // in the smallest type on the card; the money column said "you owe
+    // $350" but never to whom. This card answers the two questions a group
+    // feed exists to answer, in order:
+    //
+    //   1. WHO PAID — the payer's face and name ARE the headline, with the
+    //      amount beside them: "Daksh paid $1,400".
+    //   2. WHAT IT MEANS FOR ME — a footer in the money's direction and
+    //      color, WITH the other person's name: "You owe Daksh $350" /
+    //      "Dhruvil owes you $350". Absent entirely when none of your
+    //      money moved — silence is the signal that you can scroll on.
+    //
+    // Still thermal paper with the torn edge: the drawer of receipts is the
+    // group's identity. The card is self-contained — face, name, amount,
+    // impact — so the feed needs no scaffolding around it.
 
     private var feedBody: some View {
-        HStack(alignment: .center, spacing: SpendWiseSpacing.md) {
-            if hasBrandLogo {
-                MerchantLogoView(merchant: billTitle, category: "other", size: 34)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: SpendWiseSpacing.md) {
+                SplitAvatarView(
+                    name: moment.paidByName,
+                    photoURL: moment.paidByPhotoURL,
+                    size: 34
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    // WHO PAID — one sentence, headline type, amount in ink.
+                    (
+                        Text("\(moment.paidByName) paid ")
+                            .font(SpendWiseFont.callout.weight(.semibold))
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        + Text(CurrencyFormatter.format(moment.amount, currencyCode: moment.currencyCode))
+                            .font(SpendWiseFont.moneyCallout)
+                            .foregroundStyle(SpendWiseColors.accentBlue)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                    HStack(spacing: 5) {
+                        if hasBrandLogo {
+                            MerchantLogoView(merchant: billTitle, category: "other", size: 14)
+                        }
+                        Text("\(billTitle) · split \(moment.participantCount) ways")
+                            .font(SpendWiseFont.caption)
+                            .foregroundStyle(SpendWiseColors.textTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+
+                Spacer(minLength: SpendWiseSpacing.sm)
+
+                // Splitwise's date leaf: month over day, stacked like a
+                // calendar page. Each bill wears its own date, so a long
+                // scroll reads as a timeline without any counting back.
+                ReceiptDateLeaf(date: moment.date)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(billTitle)
-                    .font(SpendWiseFont.callout.weight(.semibold))
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(1)
-                Text("\(moment.paidByName) paid \(CurrencyFormatter.format(moment.amount, currencyCode: moment.currencyCode)) · \(SplitActivityRow.relativeDate(moment.date))")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+            // WHAT IT MEANS FOR ME — named, colored, or absent.
+            if let impact = personalImpactLine {
+                HStack(spacing: 5) {
+                    Image(systemName: sideSymbol)
+                        .font(SpendWiseFont.scaled(size: 11, weight: .bold))
+                    Text(impact)
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .foregroundStyle(detailColor)
+                .padding(.top, SpendWiseSpacing.sm)
+                .padding(.leading, 34 + SpendWiseSpacing.md)   // aligns under the headline
             }
-
-            Spacer(minLength: SpendWiseSpacing.md)
-
-            MoneyStatusColumn(
-                label: moment.statusLabel.isEmpty ? "split \(moment.participantCount) ways" : moment.statusLabel,
-                amount: moment.statusAmount,
-                currencyCode: moment.currencyCode,
-                tint: detailColor
-            )
         }
         .padding(.horizontal, SpendWiseSpacing.lg)
         .padding(.top, SpendWiseSpacing.md)
         .padding(.bottom, SpendWiseSpacing.md + 5)
-        .frame(maxWidth: 320, alignment: .leading)
+        .frame(maxWidth: 330, alignment: .leading)
         .background(
             LinearGradient(
                 colors: [SpendWiseColors.surfaceHover, SpendWiseColors.surface],
@@ -131,15 +176,13 @@ struct SplitExpenseMomentCard: View {
         .accessibilityHint("Opens the receipt")
     }
 
-    /// The fine dashed rule a thermal printer leaves between bill sections.
-    /// The fine dashed rule a thermal printer leaves between bill sections.
-    private var perforation: some View {
-        Line()
-            .stroke(style: StrokeStyle(lineWidth: 0.8, dash: [3, 3.5]))
-            .foregroundStyle(SpendWiseColors.separator)
-            .frame(height: 1)
-            .padding(.vertical, 1)
-            .accessibilityHidden(true)
+    /// The viewer's side of the bill, standalone-capitalized ("you owe
+    /// Daksh $350" → "You owe Daksh $350"). Neutral tones return nil: if
+    /// none of your money moved, the card doesn't manufacture a line.
+    private var personalImpactLine: String? {
+        guard moment.detailTone != .neutral,
+              let detail = moment.detail, !detail.isEmpty else { return nil }
+        return detail.prefix(1).uppercased() + detail.dropFirst()
     }
 
     /// Only show the logo chip when a real brand resolves — the generic
@@ -159,25 +202,32 @@ struct SplitExpenseMomentCard: View {
     }
 
     // MARK: - Ticket (confirmation overlay)
+    //
+    // The moment's artifact, printed properly: store-style centered header,
+    // itemized share lines with dotted leaders, a ruled TOTAL, your side of
+    // the bill, then barcode + date — on paper torn off the roll.
 
     private var ticketBody: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            billHeader
-            billDivider
-            billTotal
-            splitDetails
-            billDivider
-            billFooter
+        VStack(spacing: SpendWiseSpacing.md) {
+            receiptHeader
+            ReceiptPerforation()
+            shareItemLines
+            ReceiptPerforation()
+            totalBlock
+            ReceiptPerforation()
+            receiptFooter
         }
-        .padding(SpendWiseSpacing.lg)
-        .frame(maxWidth: 356, alignment: .leading)
-        .background(billPaperBackground)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-        .overlay(billBorder)
-        .overlay(alignment: .leading) { billEdgeDots.offset(x: -3) }
-        .overlay(alignment: .trailing) { billEdgeDots.offset(x: 3) }
-        .overlay(alignment: .topTrailing) { billStamp }
-        .overlay(alignment: .bottomLeading) { accentGlow }
+        .padding(.horizontal, SpendWiseSpacing.xl)
+        .padding(.top, SpendWiseSpacing.xl)
+        .padding(.bottom, SpendWiseSpacing.lg + 6)
+        .frame(maxWidth: 344)
+        .background(receiptPaper)
+        .clipShape(ReceiptEdgeShape(cornerRadius: SpendWiseRadius.md, toothWidth: 11, toothHeight: 5))
+        .overlay(
+            ReceiptEdgeShape(cornerRadius: SpendWiseRadius.md, toothWidth: 11, toothHeight: 5)
+                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.7)
+        )
+        .overlay(alignment: .topTrailing) { addedStamp }
         .shadow(color: SpendWiseColors.floatingShadow, radius: animated ? 24 : 11, y: animated ? 13 : 5)
         .scaleEffect(animated ? ticketScale : 1)
         .opacity(animated ? (isPresented ? 1 : 0) : 1)
@@ -188,151 +238,169 @@ struct SplitExpenseMomentCard: View {
                 isPresented = true
                 ticketScale = 1
             }
-            withAnimation(.easeInOut(duration: 1.05).repeatCount(2, autoreverses: true)) {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.6).delay(0.22)) {
                 accentSweep = true
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(headerLabel). \(moment.paidByName) paid \(CurrencyFormatter.format(moment.amount, currencyCode: moment.currencyCode)) for \(moment.title).")
+        .accessibilityLabel(accessibilitySummary)
     }
 
-    private var billHeader: some View {
-        HStack(alignment: .top, spacing: SpendWiseSpacing.md) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(headerLabel)
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .textCase(.uppercase)
-                    .tracking(1.1)
+    /// Centered like a printed header: the house mark, the bill's name,
+    /// where it was filed.
+    private var receiptHeader: some View {
+        VStack(spacing: 6) {
+            Text("SPENDWISE")
+                .font(SpendWiseFont.scaled(size: 10, weight: .black, design: .rounded))
+                .tracking(3.4)
+                .foregroundStyle(SpendWiseColors.textTertiary)
 
-                Text(billTitle)
-                    .font(SpendWiseFont.subheadline)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(2)
+            if hasBrandLogo {
+                MerchantLogoView(merchant: billTitle, category: "other", size: 40)
+                    .padding(.top, 2)
             }
 
-            Spacer(minLength: 0)
+            Text(billTitle)
+                .font(SpendWiseFont.scaled(size: 18, weight: .semibold, design: .rounded))
+                .foregroundStyle(SpendWiseColors.textPrimary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.horizontal, SpendWiseSpacing.xl)
 
-            MerchantLogoView(
-                merchant: billTitle,
-                category: "other",
-                size: 38
-            )
+            Text(moment.context ?? "Saved between friends")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
         }
-        .padding(.trailing, 54)
+        .frame(maxWidth: .infinity)
     }
 
-    private var billTotal: some View {
-        HStack(alignment: .lastTextBaseline) {
-            Text("Total")
-                .font(SpendWiseFont.caption.weight(.semibold))
-                .foregroundStyle(SpendWiseColors.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.8)
+    /// The itemization — what makes it a receipt. Payer first with a PAID
+    /// chip, everyone's share on its own dotted-leader line.
+    private var shareItemLines: some View {
+        VStack(spacing: 8) {
+            if visibleShares.isEmpty {
+                leaderLine(label: "Paid by", value: moment.paidByName)
+                leaderLine(label: "Split", value: "\(moment.participantCount) ways")
+            } else {
+                ForEach(visibleShares) { line in
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(line.name)
+                            .font(SpendWiseFont.caption.weight(line.isYou ? .semibold : .regular))
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                            .lineLimit(1)
 
-            Spacer(minLength: 0)
+                        if line.isPayer {
+                            Text("PAID")
+                                .font(SpendWiseFont.scaled(size: 8, weight: .black, design: .rounded))
+                                .tracking(0.8)
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(SpendWiseColors.accentBlue.opacity(0.12)))
+                        }
 
-            Text(CurrencyFormatter.format(moment.amount, currencyCode: moment.currencyCode))
-                .font(SpendWiseFont.sectionAmount)
-                .foregroundStyle(SpendWiseColors.accentBlue)
-                .contentTransition(.numericText())
-        }
-        .padding(.vertical, 2)
-    }
+                        DottedLeader()
 
-    private var splitDetails: some View {
-        VStack(spacing: SpendWiseSpacing.sm) {
-            billDetailRow(label: "Paid by", value: moment.paidByName, tint: SpendWiseColors.textPrimary)
-            billDetailRow(label: "Split", value: "\(moment.participantCount)-way bill", tint: SpendWiseColors.accentCyan)
-
-            if let detail = moment.detail, !detail.isEmpty {
-                billDetailRow(label: "Your side", value: detail, tint: detailColor)
+                        Text(CurrencyFormatter.format(line.amount, currencyCode: moment.currencyCode))
+                            .font(SpendWiseFont.moneyCaption)
+                            .foregroundStyle(line.isYou ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
+                    }
+                }
+                if hiddenShareCount > 0 {
+                    Text("+ \(hiddenShareCount) more")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-
-            billDetailRow(
-                label: "Ledger",
-                value: moment.context ?? "Saved to Split",
-                tint: SpendWiseColors.textSecondary
-            )
         }
-        .padding(SpendWiseSpacing.md)
-        .background(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                .fill(SpendWiseColors.surfaceActive)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous)
-                .strokeBorder(SpendWiseColors.accentBlue.opacity(0.14), lineWidth: 0.7)
-        )
     }
 
-    private func billDetailRow(label: String, value: String, tint: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: SpendWiseSpacing.md) {
+    private func leaderLine(label: String, value: String) -> some View {
+        HStack(alignment: .center, spacing: 6) {
             Text(label)
                 .font(SpendWiseFont.caption)
                 .foregroundStyle(SpendWiseColors.textTertiary)
-                .frame(width: 64, alignment: .leading)
-
-            Spacer(minLength: 0)
-
+            DottedLeader()
             Text(value)
                 .font(SpendWiseFont.caption.weight(.semibold))
-                .foregroundStyle(tint)
+                .foregroundStyle(SpendWiseColors.textPrimary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.78)
-                .multilineTextAlignment(.trailing)
         }
     }
 
-    private var billDivider: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<28, id: \.self) { index in
-                Capsule()
-                    .fill(index.isMultiple(of: 2) ? SpendWiseColors.accentBlue.opacity(0.22) : SpendWiseColors.separator)
-                    .frame(width: 4, height: 2.5)
-                    .opacity(animated && accentSweep && index.isMultiple(of: 3) ? 1 : 0.68)
+    private var visibleShares: [SplitExpenseMomentPresentation.ShareLine] {
+        Array(moment.shareLines.prefix(6))
+    }
+
+    private var hiddenShareCount: Int {
+        max(0, moment.shareLines.count - 6)
+    }
+
+    /// TOTAL, then your side of it in the money-direction tone.
+    private var totalBlock: some View {
+        VStack(spacing: 7) {
+            HStack(alignment: .lastTextBaseline) {
+                Text("TOTAL")
+                    .font(SpendWiseFont.label)
+                    .tracking(1.3)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                Spacer(minLength: 0)
+                Text(CurrencyFormatter.format(moment.amount, currencyCode: moment.currencyCode))
+                    .font(SpendWiseFont.sectionAmount)
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                    .contentTransition(.numericText())
+            }
+
+            if let detail = moment.detail, !detail.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: sideSymbol)
+                        .font(SpendWiseFont.scaled(size: 11, weight: .bold))
+                    Text(detail)
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .foregroundStyle(detailColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
     }
 
-    private var billFooter: some View {
-        HStack {
-            Label("Split details saved", systemImage: "person.2.wave.2.fill")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
-
-            Text(SplitActivityRow.relativeDate(moment.date))
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
+    private var sideSymbol: String {
+        switch moment.detailTone {
+        case .positive: return "arrow.down.left.circle.fill"
+        case .warning: return "arrow.up.right.circle.fill"
+        case .neutral: return "person.2.fill"
         }
     }
 
-    private var billPaperBackground: some ShapeStyle {
+    /// Barcode + timestamp — the little authenticity details real receipts
+    /// carry at the bottom.
+    private var receiptFooter: some View {
+        VStack(spacing: 7) {
+            ReceiptBarcode()
+            Text("\(moment.date.formatted(date: .abbreviated, time: .shortened))  ·  split \(moment.participantCount) ways")
+                .font(SpendWiseFont.scaled(size: 10, weight: .medium))
+                .tracking(0.4)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Clean thermal paper — the ink does the talking, not the background.
+    private var receiptPaper: some ShapeStyle {
         AnyShapeStyle(
             LinearGradient(
-                colors: [
-                    SpendWiseColors.surfaceHover,
-                    SpendWiseColors.surface,
-                    SpendWiseColors.accentBlue.opacity(0.10),
-                    SpendWiseColors.accentCyan.opacity(0.05)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                colors: [SpendWiseColors.surfaceHover, SpendWiseColors.surface],
+                startPoint: .top,
+                endPoint: .bottom
             )
         )
     }
 
     private var billTitle: String {
         moment.title.isEmpty ? "Shared bill" : moment.title
-    }
-
-    private var headerLabel: String {
-        animated ? "Bill added" : "Split bill"
     }
 
     private var detailColor: Color {
@@ -346,64 +414,53 @@ struct SplitExpenseMomentCard: View {
         }
     }
 
-    private var billBorder: some View {
-        RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-            .strokeBorder(
-                LinearGradient(
-                    colors: [
-                        SpendWiseColors.accentBlue.opacity(0.44),
-                        SpendWiseColors.surfaceBorder,
-                        SpendWiseColors.accentCyan.opacity(0.26)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.8
-            )
-    }
-
-    private var billStamp: some View {
-        Text("BILL")
-            .font(SpendWiseFont.scaled(size: 11, weight: .black, design: .rounded))
-            .tracking(1.35)
+    /// Rubber-stamped confirmation: double ring, slight tilt, pops in a
+    /// beat after the paper lands.
+    private var addedStamp: some View {
+        Text("ADDED")
+            .font(SpendWiseFont.scaled(size: 10, weight: .black, design: .rounded))
+            .tracking(1.6)
             .foregroundStyle(SpendWiseColors.accentBlue)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(SpendWiseColors.accentBlue.opacity(0.10))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(SpendWiseColors.accentBlue.opacity(0.55), lineWidth: 1.3)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(SpendWiseColors.accentBlue.opacity(0.42), lineWidth: 1)
+                    .strokeBorder(SpendWiseColors.accentBlue.opacity(0.2), lineWidth: 1)
+                    .padding(-3)
             )
-            .rotationEffect(.degrees(3))
-            .padding(.top, 12)
-            .padding(.trailing, 12)
-            .scaleEffect(animated && accentSweep ? 1.04 : 1)
+            .rotationEffect(.degrees(7))
+            .scaleEffect(animated ? (accentSweep ? 1 : 1.5) : 1)
+            .opacity(animated ? (accentSweep ? 1 : 0) : 1)
+            .padding(.top, 14)
+            .padding(.trailing, 16)
             .accessibilityHidden(true)
     }
+}
 
-    private var billEdgeDots: some View {
-        VStack(spacing: 11) {
-            ForEach(0..<8, id: \.self) { _ in
-                Circle()
-                    .fill(SpendWiseColors.background)
-                    .frame(width: 6, height: 6)
-                    .overlay(Circle().strokeBorder(SpendWiseColors.surfaceBorder.opacity(0.7), lineWidth: 0.4))
-            }
+/// A tiny calendar page, borrowed with thanks from Splitwise's feed: the
+/// month in small caps over the day number. Quiet enough to sit in the
+/// card's corner, strong enough that a month of history scans by leaf
+/// alone.
+struct ReceiptDateLeaf: View {
+    let date: Date
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(date.formatted(.dateTime.month(.abbreviated)).uppercased())
+                .font(SpendWiseFont.scaled(size: 9, weight: .bold, design: .rounded))
+                .tracking(0.8)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+            Text(date.formatted(.dateTime.day()))
+                .font(SpendWiseFont.scaled(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .monospacedDigit()
         }
-        .padding(.vertical, SpendWiseSpacing.md)
-        .allowsHitTesting(false)
-    }
-
-    private var accentGlow: some View {
-        Circle()
-            .fill(SpendWiseColors.accentCyan.opacity(animated && accentSweep ? 0.18 : 0.08))
-            .frame(width: 86, height: 86)
-            .blur(radius: 20)
-            .offset(x: -28, y: 30)
-            .allowsHitTesting(false)
+        .frame(minWidth: 30)
+        .accessibilityLabel(date.formatted(date: .abbreviated, time: .omitted))
     }
 }
 
@@ -461,6 +518,40 @@ struct Line: Shape {
         p.move(to: CGPoint(x: rect.minX, y: rect.midY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         return p
+    }
+}
+
+/// The fine dashed rule a thermal printer leaves between receipt sections.
+struct ReceiptPerforation: View {
+    var body: some View {
+        Line()
+            .stroke(style: StrokeStyle(lineWidth: 0.8, dash: [3, 3.5]))
+            .foregroundStyle(SpendWiseColors.separator)
+            .frame(height: 1)
+            .padding(.vertical, 2)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A quiet decorative barcode — fixed widths, so it prints identically
+/// every time like a real one would.
+struct ReceiptBarcode: View {
+    private static let widths: [CGFloat] = [
+        2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 1, 3, 2, 1,
+        2, 3, 1, 1, 2, 1, 3, 2, 1, 1, 3, 1, 2, 1
+    ]
+
+    var body: some View {
+        HStack(spacing: 1.6) {
+            ForEach(Array(Self.widths.enumerated()), id: \.offset) { _, width in
+                RoundedRectangle(cornerRadius: 0.5)
+                    .fill(SpendWiseColors.textTertiary)
+                    .frame(width: width)
+            }
+        }
+        .frame(height: 14)
+        .opacity(0.45)
+        .accessibilityHidden(true)
     }
 }
 
