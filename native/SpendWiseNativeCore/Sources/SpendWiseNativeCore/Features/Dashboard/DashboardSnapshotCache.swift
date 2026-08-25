@@ -12,12 +12,12 @@ import Foundation
 // Keyed by user AND month so another account (or a stale month) can never
 // leak onto the screen. Cleared on sign-out alongside the profile cache.
 public enum DashboardSnapshotCache {
-    private static let key = "spendwise.home.snapshot"
+    private static let cache = SnapshotCache<Snapshot>(key: "spendwise.home.snapshot")
     /// Enough for every Home surface (today, recap, categories, trends seed)
     /// without serializing a power-user's entire history.
     private static let maxExpenses = 300
 
-    public struct Snapshot: Codable {
+    public struct Snapshot: Codable, Sendable {
         public let userId: String
         public let month: String
         public let currencyCode: String
@@ -29,15 +29,9 @@ public enum DashboardSnapshotCache {
     public static func load(
         userId: String,
         month: String,
-        defaults: UserDefaults = .standard
+        store: SnapshotStore
     ) -> Snapshot? {
-        guard let data = defaults.data(forKey: key),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
-              snapshot.userId == userId,
-              snapshot.month == month else {
-            return nil
-        }
-        return snapshot
+        cache.load(from: store) { $0.userId == userId && $0.month == month }
     }
 
     public static func save(
@@ -46,7 +40,7 @@ public enum DashboardSnapshotCache {
         currencyCode: String,
         expenses: [Expense],
         monthlyBudget: Decimal?,
-        defaults: UserDefaults = .standard
+        store: SnapshotStore
     ) {
         let snapshot = Snapshot(
             userId: userId,
@@ -56,12 +50,10 @@ public enum DashboardSnapshotCache {
             monthlyBudget: monthlyBudget,
             savedAt: Date()
         )
-        if let data = try? JSONEncoder().encode(snapshot) {
-            defaults.set(data, forKey: key)
-        }
+        cache.save(snapshot, to: store)
     }
 
-    public static func clear(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: key)
+    public static func clear(store: SnapshotStore) {
+        cache.clear(store)
     }
 }

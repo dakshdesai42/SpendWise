@@ -5,6 +5,7 @@ public enum AvoidableSpendCalculator {
     public static func calculate(
         currentExpenses: [Expense],
         previousExpenses: [Expense],
+        homeCurrency: String = "USD",
         calendar: Calendar = .current
     ) -> AvoidableSpendSummary? {
         let currentOnlyExpenses = currentExpenses.filter { $0.type == .expense }
@@ -13,12 +14,14 @@ public enum AvoidableSpendCalculator {
         // Return nil if no avoidable expenses exist at all
         guard !avoidable.isEmpty else { return nil }
 
-        let totalAvoidable = avoidable.reduce(Decimal.zero) { $0 + $1.amount }
-        let totalSpending = currentOnlyExpenses.reduce(Decimal.zero) { $0 + $1.amount }
+        let totalAvoidable = safeTotal(avoidable, homeCurrency: homeCurrency)
+        let totalSpending = safeTotal(currentOnlyExpenses, homeCurrency: homeCurrency)
 
         // Previous month avoidable
         let previousAvoidable = previousExpenses.filter { $0.type == .expense && $0.isAvoidable }
-        let previousTotal: Decimal? = previousAvoidable.isEmpty ? nil : previousAvoidable.reduce(Decimal.zero) { $0 + $1.amount }
+        let previousTotal: Decimal? = previousAvoidable.isEmpty
+            ? nil
+            : safeTotal(previousAvoidable, homeCurrency: homeCurrency)
 
         let trend: AvoidableSpendSummary.Trend
         if let prev = previousTotal, prev > 0 {
@@ -38,7 +41,11 @@ public enum AvoidableSpendCalculator {
         // Top avoidable categories
         var categoryTotals: [String: Decimal] = [:]
         for expense in avoidable {
-            categoryTotals[expense.category, default: .zero] += expense.amount
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: homeCurrency
+            ) else { continue }
+            categoryTotals[expense.category, default: .zero] += amount
         }
         let topCategories = categoryTotals
             .map { (category: $0.key, amount: $0.value) }
@@ -47,7 +54,11 @@ public enum AvoidableSpendCalculator {
             .map { $0 }
 
         // Weekly breakdown
-        let weeklyBreakdown = buildWeeklyBreakdown(expenses: avoidable, calendar: calendar)
+        let weeklyBreakdown = buildWeeklyBreakdown(
+            expenses: avoidable,
+            homeCurrency: homeCurrency,
+            calendar: calendar
+        )
 
         return AvoidableSpendSummary(
             totalAvoidable: totalAvoidable,
@@ -63,6 +74,7 @@ public enum AvoidableSpendCalculator {
 
     private static func buildWeeklyBreakdown(
         expenses: [Expense],
+        homeCurrency: String,
         calendar: Calendar
     ) -> [AvoidableSpendSummary.WeeklyAvoidable] {
         guard let earliest = expenses.map(\.date).min(),
@@ -77,9 +89,13 @@ public enum AvoidableSpendCalculator {
         var weekStarts: [Int: Date] = [:]
 
         for expense in expenses {
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: homeCurrency
+            ) else { continue }
             let daysSinceStart = calendar.dateComponents([.day], from: startOfFirstWeek, to: expense.date).day ?? 0
             let weekIndex = max(0, daysSinceStart / 7)
-            weeks[weekIndex, default: .zero] += expense.amount
+            weeks[weekIndex, default: .zero] += amount
 
             if weekStarts[weekIndex] == nil {
                 weekStarts[weekIndex] = calendar.date(byAdding: .day, value: weekIndex * 7, to: startOfFirstWeek)
@@ -95,5 +111,11 @@ public enum AvoidableSpendCalculator {
                 amount: weeks[weekIndex] ?? .zero
             )
         }
+    }
+
+    private static func safeTotal(_ expenses: [Expense], homeCurrency: String) -> Decimal {
+        expenses
+            .compactMap { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: homeCurrency) }
+            .reduce(Decimal.zero, +)
     }
 }

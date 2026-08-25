@@ -58,7 +58,7 @@ private func makeVM(_ stub: OneTruthServiceStub) -> SplitViewModel {
     SplitViewModel(
         service: stub, makeId: { UUID().uuidString },
         writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-    )
+    , snapshotStore: SnapshotStore.temporary())
 }
 
 @MainActor

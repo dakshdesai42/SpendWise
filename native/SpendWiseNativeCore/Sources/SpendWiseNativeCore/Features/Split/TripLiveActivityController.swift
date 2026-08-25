@@ -1,6 +1,11 @@
 import Foundation
 import SpendWiseShared
-#if canImport(ActivityKit)
+// Matches the gate on TripActivityAttributes — see the note there. ActivityKit
+// imports on macOS but its `ActivityAttributes` protocol is unavailable, so
+// `canImport` is the wrong question to ask. Both files must use the same
+// condition or this one references a type that doesn't exist in the macOS
+// slice.
+#if os(iOS)
 import ActivityKit
 
 // MARK: - Trip Live Activity controller

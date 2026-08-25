@@ -2,6 +2,9 @@ import Foundation
 import FirebaseAuth
 import FirebaseFirestore
 import SpendWiseNativeCore
+#if canImport(FirebaseAppCheck)
+import FirebaseAppCheck
+#endif
 
 // MARK: - FirebaseFunctionsClient
 //
@@ -32,9 +35,121 @@ enum FirebaseFunctionsClient {
         return uid
     }
 
+    /// Disconnect a linked bank connection through the backend. The server
+    /// revokes the item at Plaid and deletes its access token with the Admin
+    /// SDK — the client can no longer delete `plaidTokens` directly, so this
+    /// is the only path that also revokes the live link.
+    static func disconnectPlaid(requesterUid: String, connectionId: String) async throws {
+        _ = try await post(
+            path: "plaid/disconnect",
+            body: ["userId": requesterUid, "connectionId": connectionId]
+        )
+    }
+
+    static func createPlaidLinkToken(requesterUid: String) async throws -> String {
+        let response = try await post(
+            path: "plaid/create-link-token",
+            body: ["userId": requesterUid]
+        )
+        guard let token = response["linkToken"] as? String, !token.isEmpty else {
+            throw apiError(502, "The bank connection could not be started.")
+        }
+        return token
+    }
+
+    static func createPlaidUpdateLinkToken(
+        requesterUid: String,
+        connectionId: String
+    ) async throws -> String {
+        let response = try await post(
+            path: "plaid/create-update-link-token",
+            body: ["userId": requesterUid, "connectionId": connectionId]
+        )
+        guard let token = response["linkToken"] as? String, !token.isEmpty else {
+            throw apiError(502, "The bank connection could not be reopened.")
+        }
+        return token
+    }
+
+    static func exchangePlaidPublicToken(
+        requesterUid: String,
+        publicToken: String,
+        linkSessionId: String?
+    ) async throws -> [String: Any] {
+        var body: [String: Any] = [
+            "userId": requesterUid,
+            "publicToken": publicToken,
+        ]
+        if let linkSessionId, !linkSessionId.isEmpty {
+            body["linkSessionId"] = linkSessionId
+        }
+        return try await post(path: "plaid/exchange-public-token", body: body, timeout: 90)
+    }
+
+    static func syncPlaid(
+        requesterUid: String,
+        connectionId: String? = nil
+    ) async throws -> [String: Any] {
+        var body: [String: Any] = ["userId": requesterUid]
+        if let connectionId, !connectionId.isEmpty {
+            body["connectionId"] = connectionId
+        }
+        return try await post(path: "plaid/sync-transactions", body: body, timeout: 90)
+    }
+
+    /// Server-authoritative Split expense write. The backend validates the
+    /// entire money vector and relationship permissions before the document
+    /// can exist, so listeners and notification triggers never observe an
+    /// invalid split, even briefly.
+    static func writeSplitExpense(
+        requesterUid: String,
+        expense: SplitExpense,
+        operation: String,
+        expectedRevision: Int? = nil
+    ) async throws -> Int {
+        var splitAmounts: [String: Double] = [:]
+        for (uid, amount) in expense.splitAmounts {
+            splitAmounts[uid] = FirestoreHelpers.toFirestoreAmount(amount, currencyCode: expense.currency)
+        }
+        var expenseBody: [String: Any] = [
+            "description": expense.description,
+            "amount": FirestoreHelpers.toFirestoreAmount(expense.amount, currencyCode: expense.currency),
+            "currency": expense.currency,
+            "settlementCurrency": expense.resolvedSettlementCurrency,
+            "fxRateToSettlement": FirestoreHelpers.toFirestoreRate(expense.resolvedRate),
+            "paidBy": expense.paidBy,
+            "participants": expense.participants,
+            "splitAmounts": splitAmounts,
+            "createdBy": expense.createdBy,
+        ]
+        if let groupId = expense.groupId { expenseBody["groupId"] = groupId }
+        if operation == "create" {
+            expenseBody["createdAtMillis"] = Int64(expense.createdAt.timeIntervalSince1970 * 1_000)
+        }
+
+        var body: [String: Any] = [
+            "userId": requesterUid,
+            "operation": operation,
+            "expenseId": expense.id,
+            "expense": expenseBody,
+        ]
+        if let expectedRevision { body["expectedRevision"] = expectedRevision }
+
+        let response = try await post(path: "split/expenses", body: body)
+        guard let revision = (response["revision"] as? NSNumber)?.intValue,
+              revision >= 1 else {
+            throw apiError(502, "The server saved an invalid expense revision.")
+        }
+        return revision
+    }
+
     // MARK: Transport
 
-    private static func post(path: String, body: [String: Any]) async throws -> [String: Any] {
+    private static func post(
+        path: String,
+        body: [String: Any],
+        timeout: TimeInterval = 20
+    ) async throws -> [String: Any] {
         guard let base = SpendWiseBackendAPI.baseURL else {
             throw apiError(500, "The app isn't configured to reach the server.")
         }
@@ -48,8 +163,16 @@ enum FirebaseFunctionsClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        // App Check: prove this is a genuine build of the app. The backend
+        // enforces this header, so attach it whenever App Check is linked.
+        #if canImport(FirebaseAppCheck)
+        let appCheckToken = try await AppCheck.appCheck().token(forcingRefresh: false)
+        request.setValue(appCheckToken.token, forHTTPHeaderField: "X-Firebase-AppCheck")
+        #endif
+
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeout
 
         let (data, urlResponse) = try await URLSession.shared.data(for: request)
         guard let http = urlResponse as? HTTPURLResponse else {
@@ -62,15 +185,26 @@ enum FirebaseFunctionsClient {
             // Surface the backend's own written message when present; it is
             // already user-safe (never raw provider/internal text).
             let message = (json["error"] as? String) ?? "Something went wrong. Please try again."
-            throw apiError(http.statusCode, message)
+            throw apiError(
+                http.statusCode,
+                message,
+                serverCode: json["code"] as? String,
+                currentRevision: (json["currentRevision"] as? NSNumber)?.intValue
+            )
         }
         return json
     }
 
-    private static func apiError(_ code: Int, _ message: String) -> NSError {
-        NSError(domain: "FirebaseFunctionsClient", code: code, userInfo: [
-            NSLocalizedDescriptionKey: message
-        ])
+    private static func apiError(
+        _ code: Int,
+        _ message: String,
+        serverCode: String? = nil,
+        currentRevision: Int? = nil
+    ) -> NSError {
+        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
+        if let serverCode { userInfo["serverCode"] = serverCode }
+        if let currentRevision { userInfo["currentRevision"] = currentRevision }
+        return NSError(domain: "FirebaseFunctionsClient", code: code, userInfo: userInfo)
     }
 }
 
@@ -90,6 +224,17 @@ enum FirestoreHelpers {
 
     /// Converts a Firestore value to Decimal, rounded to 2 decimal places
     /// to avoid IEEE 754 floating-point artifacts (e.g. 23 → 23.0000001).
+    /// Parses a Firestore number without imposing a currency's precision.
+    ///
+    /// Rounded to `rateScale` places only, which strips the artefacts of the
+    /// JSON double round-trip (0.1 + 0.2 noise) while preserving values that
+    /// are legitimately finer than cents. This used to round to 2 places for
+    /// EVERYTHING it parsed, including `fxRateToSettlement` — so a THB→USD
+    /// rate of 0.028 came back as 0.03, a 7% error applied to every
+    /// cross-currency balance in the ledger.
+    ///
+    /// For an amount, prefer `toAmount(_:currencyCode:)`, which rounds to the
+    /// currency's smallest payable unit.
     static func toDecimal(_ value: Any?) -> Decimal? {
         let raw: Decimal?
         if let num = value as? NSNumber {
@@ -104,18 +249,58 @@ enum FirestoreHelpers {
             raw = nil
         }
         guard let value = raw else { return nil }
-        return roundToTwo(value)
+        return round(value, places: rateScale)
     }
 
+    /// Parses a monetary amount and rounds it to the currency's smallest
+    /// payable unit — 2 places for dollars, 0 for yen, 3 for dinar.
+    static func toAmount(_ value: Any?, currencyCode: String) -> Decimal? {
+        guard let parsed = toDecimal(value) else { return nil }
+        return SupportedCurrencies.round(parsed, currencyCode: currencyCode)
+    }
+
+    /// Serialises a monetary amount at the currency's precision.
+    ///
+    /// The old `toFirestoreNumber` rounded every amount to 2 places on the way
+    /// out, which for KWD, BHD and OMR — three decimal places — silently
+    /// discarded the third digit. That is not a display quirk: it is the
+    /// stored value, so the money was gone from the ledger permanently.
+    static func toFirestoreAmount(_ decimal: Decimal, currencyCode: String) -> Double {
+        NSDecimalNumber(
+            decimal: SupportedCurrencies.round(decimal, currencyCode: currencyCode)
+        ).doubleValue
+    }
+
+    /// Serialises an exchange rate. Rates are not money and must not be
+    /// rounded to a currency's minor unit.
+    static func toFirestoreRate(_ decimal: Decimal) -> Double {
+        NSDecimalNumber(decimal: round(decimal, places: rateScale)).doubleValue
+    }
+
+    /// Serialises a value whose currency is genuinely not knowable at this
+    /// layer, at two decimal places.
+    ///
+    /// Used for `amountHome` (the home currency lives on the profile, not on
+    /// the expense) and for the mixed-currency monthly aggregates, which the
+    /// summary writer already documents as approximate — it persists a
+    /// per-currency breakdown alongside the headline for exactly that reason.
+    ///
+    /// This is the one place the old blanket two-decimal assumption survives,
+    /// and it is a KNOWN gap: for a user whose home currency is yen or dinar,
+    /// `amountHome` is still rounded to cents. Closing it means carrying the
+    /// home currency into this layer.
     static func toFirestoreNumber(_ decimal: Decimal) -> Double {
-        NSDecimalNumber(decimal: roundToTwo(decimal)).doubleValue
+        NSDecimalNumber(decimal: round(decimal, places: 2)).doubleValue
     }
 
-    /// Rounds a Decimal to 2 decimal places using standard (half-up) rounding.
-    private static func roundToTwo(_ value: Decimal) -> Decimal {
+    /// Decimal places kept for exchange rates. Eight is well beyond any
+    /// published rate's precision and far inside Double's exact range.
+    private static let rateScale = 8
+
+    private static func round(_ value: Decimal, places: Int) -> Decimal {
         var result = Decimal()
         var mutable = value
-        NSDecimalRound(&result, &mutable, 2, .plain)
+        NSDecimalRound(&result, &mutable, places, .plain)
         return result
     }
 
@@ -543,14 +728,16 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
                 NSLocalizedDescriptionKey: "That's you."
             ])
         }
-        let friendDoc = try await db.collection("users").document(friendUid).getDocument()
+        // Read the target's name/photo from publicProfiles (the users doc is
+        // owner-only). This is another user, so users/{friendUid} would 403.
+        let friendDoc = try await db.collection("publicProfiles").document(friendUid).getDocument()
         guard let friendData = friendDoc.data() else {
             throw NSError(domain: "FirebaseSplitService", code: 404, userInfo: [
                 NSLocalizedDescriptionKey: "That account no longer exists."
             ])
         }
         let friendName = friendData["displayName"] as? String ?? "Friend"
-        let friendEmail = friendData["email"] as? String ?? ""
+        let friendEmail = ""
 
         // If they already requested YOU, don't create a counter-request —
         // surface it so the UI can tell the user to accept instead.
@@ -652,10 +839,13 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
             ("displayName", lower),
         ]
 
+        // Search publicProfiles (name + photo only) — the one user collection
+        // any signed-in person may read/query. The private users doc is
+        // owner-only and isn't queryable across accounts.
         var seen = Set<String>()
         var results: [SplitFriend] = []
         for (field, value) in prefixes {
-            let snapshot = try await db.collection("users")
+            let snapshot = try await db.collection("publicProfiles")
                 .whereField(field, isGreaterThanOrEqualTo: value)
                 .whereField(field, isLessThan: value + "\u{f8ff}")
                 .limit(to: 8)
@@ -667,7 +857,7 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
                 results.append(SplitFriend(
                     friendUid: doc.documentID,
                     displayName: data["displayName"] as? String ?? "User",
-                    email: data["email"] as? String ?? "",
+                    email: "",
                     photoURL: data["photoURL"] as? String
                 ))
             }
@@ -702,47 +892,50 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         for (uid, value) in rawSplits {
             splits[uid] = FirestoreHelpers.toDecimal(value) ?? 0
         }
+        // ONE SEAT PER PERSON, ENFORCED AT THE BOUNDARY.
+        //
+        // `participants` is an array; `splitAmounts` is a map. A duplicated uid
+        // ([A, victim, victim]) therefore collapses in the map but survives in
+        // the array — and `balancesByCurrency` charges the payer's side once
+        // PER ARRAY ELEMENT while the victim's side reads their share once.
+        // The two devices then disagree: A's screen says the victim owes 100,
+        // the victim's screen says 50. Double-entry stops holding.
+        //
+        // Nothing upstream rejects such a document: Firestore rules cannot
+        // express set-cardinality (`size()` counts duplicates, `hasAll` is a
+        // subset test) and the integrity trigger only walks map→array, so it
+        // never sees the repeat. `addExpense` dedupes on the way out, which is
+        // why the app can't create one — but decode is where documents from
+        // ANY source arrive, including a tampered client or a direct API
+        // write. Normalising here fixes every downstream reader at once
+        // instead of asking each one to remember.
+        var seenParticipants = Set<String>()
+        let participants = (data["participants"] as? [String] ?? [])
+            .filter { seenParticipants.insert($0).inserted }
         return SplitExpense(
             id: id,
             description: data["description"] as? String ?? "",
             amount: amount,
             currency: data["currency"] as? String ?? "USD",
             paidBy: data["paidBy"] as? String ?? "",
-            participants: data["participants"] as? [String] ?? [],
+            participants: participants,
             splitAmounts: splits,
             groupId: data["groupId"] as? String,
             createdBy: data["createdBy"] as? String ?? "",
             createdAt: FirestoreHelpers.toDate(data["createdAt"]) ?? Date(),
             settlementCurrency: data["settlementCurrency"] as? String,
-            fxRateToSettlement: FirestoreHelpers.toDecimal(data["fxRateToSettlement"])
+            fxRateToSettlement: FirestoreHelpers.toDecimal(data["fxRateToSettlement"]),
+            revision: (data["revision"] as? NSNumber)?.intValue
+                ?? data["revision"] as? Int
         )
     }
 
     func addSplitExpense(_ expense: SplitExpense) async throws {
-        var splits: [String: Double] = [:]
-        for (uid, value) in expense.splitAmounts {
-            splits[uid] = FirestoreHelpers.toFirestoreNumber(value)
-        }
-        var payload: [String: Any] = [
-            "description": expense.description,
-            "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
-            "currency": expense.currency,
-            "paidBy": expense.paidBy,
-            "participants": expense.participants,
-            "splitAmounts": splits,
-            "createdBy": expense.createdBy,
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp(),
-            // Frozen FX snapshot — always persist a concrete settlement
-            // currency + rate so balances are identical on every member's
-            // device and can't drift when live rates move.
-            "settlementCurrency": expense.resolvedSettlementCurrency,
-            "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(expense.resolvedRate),
-        ]
-        if let groupId = expense.groupId {
-            payload["groupId"] = groupId
-        }
-        try await db.collection("splitExpenses").document(expense.id).setData(payload)
+        _ = try await FirebaseFunctionsClient.writeSplitExpense(
+            requesterUid: expense.createdBy,
+            expense: expense,
+            operation: "create"
+        )
     }
 
     /// Overwrites an existing split expense's fields. Unlike `addSplitExpense`,
@@ -750,29 +943,12 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
     /// so an edit doesn't bump the expense to the top of everyone's activity
     /// feed as if it were brand new — only `updatedAt` moves.
     func updateSplitExpense(_ expense: SplitExpense) async throws {
-        var splits: [String: Double] = [:]
-        for (uid, value) in expense.splitAmounts {
-            splits[uid] = FirestoreHelpers.toFirestoreNumber(value)
-        }
-        var payload: [String: Any] = [
-            "description": expense.description,
-            "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
-            "currency": expense.currency,
-            "paidBy": expense.paidBy,
-            "participants": expense.participants,
-            "splitAmounts": splits,
-            "createdBy": expense.createdBy,
-            "createdAt": Timestamp(date: expense.createdAt),
-            "updatedAt": FieldValue.serverTimestamp(),
-            "settlementCurrency": expense.resolvedSettlementCurrency,
-            "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(expense.resolvedRate),
-        ]
-        if let groupId = expense.groupId {
-            payload["groupId"] = groupId
-        } else {
-            payload["groupId"] = FieldValue.delete()
-        }
-        try await db.collection("splitExpenses").document(expense.id).setData(payload)
+        _ = try await FirebaseFunctionsClient.writeSplitExpense(
+            requesterUid: expense.createdBy,
+            expense: expense,
+            operation: "update",
+            expectedRevision: max(0, expense.resolvedRevision - 1)
+        )
     }
 
     func deleteSplitExpense(id: String) async throws {
@@ -888,6 +1064,12 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
     }
 
     private static func mapSettlement(id: String, data: [String: Any]) -> SplitSettlement? {
+        // The server ledger guard flags settlements it judges duplicates
+        // (the same handover recorded twice). Drop them here so a flagged
+        // doc can never enter balance math — it doesn't exist to the app,
+        // exactly as flagged expenses don't. Deleting stays the user's call;
+        // flagging just stops a duplicate from corrupting balances meanwhile.
+        if data["integrityFlagged"] as? Bool == true { return nil }
         guard let amount = FirestoreHelpers.toDecimal(data["amount"]) else { return nil }
         return SplitSettlement(
             id: id,
@@ -908,12 +1090,12 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         var payload: [String: Any] = [
             "fromUid": settlement.fromUid,
             "toUid": settlement.toUid,
-            "amount": FirestoreHelpers.toFirestoreNumber(settlement.amount),
+            "amount": FirestoreHelpers.toFirestoreAmount(settlement.amount, currencyCode: settlement.currency),
             "currency": settlement.currency,
             "createdBy": settlement.createdBy,
             "createdAt": FieldValue.serverTimestamp(),
             "settlementCurrency": settlement.resolvedSettlementCurrency,
-            "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(settlement.resolvedRate),
+            "fxRateToSettlement": FirestoreHelpers.toFirestoreRate(settlement.resolvedRate),
         ]
         if let note = settlement.note {
             payload["note"] = note
@@ -1009,15 +1191,15 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         for expense in expenses {
             var payload: [String: Any] = [
                 "description": expense.description,
-                "amount": FirestoreHelpers.toFirestoreNumber(expense.amount),
+                "amount": FirestoreHelpers.toFirestoreAmount(expense.amount, currencyCode: expense.currency),
                 "currency": expense.currency,
                 "paidBy": expense.paidBy,
                 "participants": expense.participants,
-                "splitAmounts": expense.splitAmounts.mapValues { FirestoreHelpers.toFirestoreNumber($0) },
+                "splitAmounts": expense.splitAmounts.mapValues { FirestoreHelpers.toFirestoreAmount($0, currencyCode: expense.currency) },
                 "createdBy": expense.createdBy,
                 "createdAt": Timestamp(date: expense.createdAt),
                 "settlementCurrency": expense.resolvedSettlementCurrency,
-                "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(expense.resolvedRate),
+                "fxRateToSettlement": FirestoreHelpers.toFirestoreRate(expense.resolvedRate),
             ]
             if let groupId = expense.groupId { payload["groupId"] = groupId }
             writes.append(("splitExpenses", expense.id, payload))
@@ -1026,12 +1208,12 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
             var payload: [String: Any] = [
                 "fromUid": settlement.fromUid,
                 "toUid": settlement.toUid,
-                "amount": FirestoreHelpers.toFirestoreNumber(settlement.amount),
+                "amount": FirestoreHelpers.toFirestoreAmount(settlement.amount, currencyCode: settlement.currency),
                 "currency": settlement.currency,
                 "createdBy": settlement.createdBy,
                 "createdAt": Timestamp(date: settlement.createdAt),
                 "settlementCurrency": settlement.resolvedSettlementCurrency,
-                "fxRateToSettlement": FirestoreHelpers.toFirestoreNumber(settlement.resolvedRate),
+                "fxRateToSettlement": FirestoreHelpers.toFirestoreRate(settlement.resolvedRate),
             ]
             if let note = settlement.note { payload["note"] = note }
             if let groupId = settlement.groupId { payload["groupId"] = groupId }
@@ -1194,9 +1376,12 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
         let uniqueUids = Array(Set(uids.filter { !$0.isEmpty }))
         guard !uniqueUids.isEmpty else { return [:] }
 
+        // Other users' name/photo come from publicProfiles — the ONLY user
+        // data another signed-in person may read. The private users doc (with
+        // currency, streaks, etc.) is owner-only and would 403 here.
         var snapshots: [String: SplitUserSnapshot] = [:]
         for chunk in stride(from: 0, to: uniqueUids.count, by: 10).map({ Array(uniqueUids[$0..<min($0 + 10, uniqueUids.count)]) }) {
-            let snapshot = try await db.collection("users")
+            let snapshot = try await db.collection("publicProfiles")
                 .whereField(FieldPath.documentID(), in: chunk)
                 .getDocuments()
             for doc in snapshot.documents {
@@ -1204,7 +1389,7 @@ final class FirebaseSplitService: SplitService, @unchecked Sendable {
                 snapshots[doc.documentID] = SplitUserSnapshot(
                     uid: doc.documentID,
                     displayName: data["displayName"] as? String ?? "Friend",
-                    email: data["email"] as? String ?? "",
+                    email: "",
                     photoURL: data["photoURL"] as? String
                 )
             }

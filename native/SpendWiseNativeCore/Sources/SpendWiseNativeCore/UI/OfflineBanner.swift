@@ -6,7 +6,7 @@ import SwiftUI
 // THE sync affordance. Lives once, at the app root above the tabs; no
 // screen draws its own offline banner or syncing text. Three states:
 //
-//   offline  → warning banner, with how many changes are safe on-device
+//   offline  → warning banner, distinguishing durable from temporary changes
 //   syncing  → a quiet one-line pill while writes confirm
 //   idle     → nothing at all. Silence is the success state.
 public struct SyncStatusStrip: View {
@@ -19,7 +19,9 @@ public struct SyncStatusStrip: View {
         Group {
             if !networkMonitor.isConnected {
                 ScreenStatusBanner(
-                    Strings.Sync.offlineBanner,
+                    syncCenter.pendingMemoryOnlyCount > 0
+                        ? "Offline — temporary changes"
+                        : Strings.Sync.offlineBanner,
                     detail: offlineDetail,
                     style: .warning
                 )
@@ -60,10 +62,18 @@ public struct SyncStatusStrip: View {
         .animation(SpendWiseAnimation.standard, value: networkMonitor.isConnected)
         .animation(SpendWiseAnimation.standard, value: syncCenter.inFlightWrites > 0)
         .animation(SpendWiseAnimation.standard, value: syncCenter.pendingOfflineCount)
+        .animation(SpendWiseAnimation.standard, value: syncCenter.pendingMemoryOnlyCount)
     }
 
     private var offlineDetail: String {
         let pending = syncCenter.pendingOfflineCount
+        let temporary = syncCenter.pendingMemoryOnlyCount
+        if temporary > 0 {
+            let subject = pending == temporary
+                ? "\(temporary) pending \(temporary == 1 ? "change" : "changes")"
+                : "\(temporary) of \(pending) pending changes"
+            return "\(subject) \(temporary == 1 ? "is" : "are") only temporary and will be lost if SpendWise closes. Keep the app open until you're online."
+        }
         if pending > 0 {
             return "\(pending) \(pending == 1 ? "change is" : "changes are") saved on this device — they'll sync when the connection returns."
         }
@@ -72,6 +82,10 @@ public struct SyncStatusStrip: View {
 
     private var syncingLabel: String {
         let pending = syncCenter.pendingOfflineCount
+        let temporary = syncCenter.pendingMemoryOnlyCount
+        if temporary > 0 {
+            return "\(temporary) temporary \(temporary == 1 ? "change" : "changes") — keep SpendWise open to sync"
+        }
         if syncCenter.inFlightWrites > 0 {
             return pending > 0
                 ? "Syncing \(pending) saved \(pending == 1 ? "change" : "changes")…"

@@ -8,6 +8,8 @@
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>SpendWise</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>SpendWise uses Face ID to unlock the app so only you can see your finances.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

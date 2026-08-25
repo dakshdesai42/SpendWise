@@ -60,7 +60,7 @@ struct FriendDetailView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
                     hero
-                    actions
+                    actionButtons
                     storyStrip
                     balanceBreakdownCard
 
@@ -288,7 +288,7 @@ struct FriendDetailView: View {
     // MARK: - Actions
 
     @ViewBuilder
-    private var actions: some View {
+    private var actionButtons: some View {
         if balance != nil {
             HStack(spacing: SpendWiseLayout.buttonGap) {
                 // Remind only makes sense when THEY owe — a gentle nudge,

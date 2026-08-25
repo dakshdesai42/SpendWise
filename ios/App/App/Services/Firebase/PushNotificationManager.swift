@@ -60,7 +60,19 @@ actor PushNotificationManager {
     }
 
     func didReceiveFCMToken(_ token: String?) async {
-        currentFCMToken = token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        currentFCMToken = normalized?.isEmpty == false ? normalized : nil
+        await syncRegistration()
+    }
+
+    func didFailToRegisterForRemoteNotifications(message: String) async {
+        currentFCMToken = nil
+        await syncRegistration()
+        lastSyncError = "Remote notification registration failed: \(message)"
+    }
+
+    func setInactivityNudgesEnabled(_ enabled: Bool) async {
+        userDefaults.set(enabled, forKey: nudgesEnabledDefaultsKey)
         await syncRegistration()
     }
 

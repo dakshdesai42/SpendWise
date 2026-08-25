@@ -120,11 +120,36 @@ public enum MerchantLogoCatalog {
             .joined(separator: " ")
     }
 
-    /// Favicon URL for a merchant (64pt, scales fine to row sizes), or nil
-    /// when the merchant isn't in the catalog.
+    /// Where brand icons are fetched from.
+    ///
+    /// Set once at launch to the app's own backend so icon requests carry the
+    /// SERVER's IP rather than each user's. Left nil, no logo is shown at all
+    /// — deliberately: falling back to fetching Google directly would quietly
+    /// reintroduce the leak this indirection exists to close.
+    ///
+    /// The device used to call `google.com/s2/favicons` itself. The merchant
+    /// text never left the phone (only curated brand domains are ever asked
+    /// for), but the request still told Google, tied to that user's IP, which
+    /// brands this person transacts with and when they opened the app.
+    nonisolated(unsafe) public private(set) static var iconProxyBaseURL: URL?
+
+    public static func configureIconProxy(baseURL: URL?) {
+        iconProxyBaseURL = baseURL
+    }
+
+    /// Icon URL for a merchant, or nil when the merchant isn't in the catalog
+    /// or no proxy has been configured.
     public static func logoURL(for merchant: String, size: Int = 128) -> URL? {
-        guard let domain = domain(for: merchant) else { return nil }
-        return URL(string: "https://www.google.com/s2/favicons?domain=\(domain)&sz=\(size)")
+        guard let domain = domain(for: merchant),
+              let base = iconProxyBaseURL,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.path = components.path.hasSuffix("/") ? components.path + "icons" : components.path + "/icons"
+        components.queryItems = [
+            URLQueryItem(name: "domain", value: domain),
+            URLQueryItem(name: "sz", value: String(size)),
+        ]
+        return components.url
     }
 
     // MARK: - Prebuilt index (computed once, on first touch)

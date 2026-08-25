@@ -213,7 +213,6 @@ public struct IconButton: View {
                         .foregroundStyle(.white)
                         .frame(width: size.diameter, height: size.diameter)
                         .background(Circle().fill(SpendWiseColors.buttonBlue))
-                        .shadow(color: SpendWiseColors.fabGlow, radius: 14, y: 6)
                 case .neutral:
                     Image(systemName: icon)
                         .font(SpendWiseFont.scaled(size: size.iconSize, weight: .semibold))

@@ -104,6 +104,7 @@ struct SplitExpenseReceiptSheet: View {
                             .font(SpendWiseFont.moneyCallout.monospacedDigit())
                             .foregroundStyle(line.isYou ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
             }

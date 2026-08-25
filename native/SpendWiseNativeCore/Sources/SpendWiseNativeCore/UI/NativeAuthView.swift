@@ -19,7 +19,7 @@ public struct NativeAuthView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // The front door's entrance: the coin drops, the name settles, the
+    // The front door's entrance: Pip arrives, the name settles, the
     // form fades up — one slow, confident arrival. 0 = nothing, 1 = logo,
     // 2 = wordmark + tagline, 3 = everything.
     @State private var entrancePhase = 0
@@ -34,8 +34,9 @@ public struct NativeAuthView: View {
             VStack(spacing: SpendWiseSpacing.xxl) {
                 Spacer(minLength: 40)
 
-                // Branding — the coin mark inside the theme's glow, dropping
-                // in slowly. Launch -> auth reads as one surface waking up.
+                // Branding — Pip arrives inside the theme's glow. The same
+                // character welcomes people into onboarding after sign-up,
+                // so launch -> auth -> first run reads as one brand story.
                 VStack(spacing: SpendWiseSpacing.sm) {
                     ZStack {
                         Circle()
@@ -50,13 +51,21 @@ public struct NativeAuthView: View {
                             .frame(width: 220, height: 220)
                             .opacity(entrancePhase >= 1 ? 1 : 0)
 
-                        Image(systemName: "dollarsign.circle")
-                            .font(SpendWiseFont.scaled(size: 64, weight: .semibold))
-                            .foregroundStyle(SpendWiseColors.textPrimary)
-                            .offset(y: entrancePhase >= 1 ? 0 : -36)
+                        Image("SpendWisePip")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 150, height: 150)
+                            .shadow(
+                                color: SpendWiseColors.accentBlue.opacity(0.18),
+                                radius: 18,
+                                y: 10
+                            )
+                            .scaleEffect(entrancePhase >= 1 ? 1 : 0.82)
+                            .offset(y: entrancePhase >= 1 ? 0 : -28)
                             .opacity(entrancePhase >= 1 ? 1 : 0)
+                            .accessibilityHidden(true)
                     }
-                    .frame(height: 130)
+                    .frame(height: 154)
 
                     Text("SpendWise")
                         .font(SpendWiseFont.scaled(size: 32, weight: .bold, design: .rounded))

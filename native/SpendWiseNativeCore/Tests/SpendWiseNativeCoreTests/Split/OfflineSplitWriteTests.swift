@@ -95,7 +95,7 @@ struct OfflineSplitWriteTests {
         let stub = OfflineSplitServiceStub()
         stub.isOffline = true
         let queue = SplitWriteQueue(testStorageKey: UUID().uuidString)
-        let vm = SplitViewModel(service: stub, makeId: { "e1" }, writeQueue: queue)
+        let vm = SplitViewModel(service: stub, makeId: { "e1" }, writeQueue: queue, snapshotStore: SnapshotStore.temporary())
 
         let ok = await addOfflineExpense(vm)
         #expect(ok)                                           // logged, not lost
@@ -111,7 +111,7 @@ struct OfflineSplitWriteTests {
         let stub = OfflineSplitServiceStub()
         stub.isOffline = true
         let queue = SplitWriteQueue(testStorageKey: UUID().uuidString)
-        let vm = SplitViewModel(service: stub, makeId: { "e1" }, writeQueue: queue)
+        let vm = SplitViewModel(service: stub, makeId: { "e1" }, writeQueue: queue, snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [], settlements: []))
@@ -129,7 +129,7 @@ struct OfflineSplitWriteTests {
         let stub = OfflineSplitServiceStub()
         stub.isOffline = true
         let queue = SplitWriteQueue(testStorageKey: UUID().uuidString)
-        let vm = SplitViewModel(service: stub, makeId: { "e1" }, writeQueue: queue)
+        let vm = SplitViewModel(service: stub, makeId: { "e1" }, writeQueue: queue, snapshotStore: SnapshotStore.temporary())
 
         _ = await addOfflineExpense(vm)
         // Signal returns.
@@ -147,7 +147,7 @@ struct OfflineSplitWriteTests {
         let stub = OfflineSplitServiceStub()
         stub.isOffline = true
         let queue = SplitWriteQueue(testStorageKey: UUID().uuidString)
-        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: queue)
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: queue, snapshotStore: SnapshotStore.temporary())
 
         let ok = await vm.recordSettlement(
             userId: "me", fromUid: "me", toUid: "friend",
@@ -171,7 +171,7 @@ struct OfflineSplitWriteTests {
         let firstRun = SplitViewModel(
             service: stub, makeId: { "e1" },
             writeQueue: SplitWriteQueue(testStorageKey: key)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         _ = await addOfflineExpense(firstRun)
 
         // "Relaunch": a brand-new VM over the same on-disk queue. The temp
@@ -180,7 +180,7 @@ struct OfflineSplitWriteTests {
         let secondRun = SplitViewModel(
             service: stub, makeId: { "other" },
             writeQueue: firstRun.writeQueue
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await secondRun.load(userId: "me")
         #expect(secondRun.expenses.contains { $0.id == "e1" })
         #expect(secondRun.isPendingSync("e1"))

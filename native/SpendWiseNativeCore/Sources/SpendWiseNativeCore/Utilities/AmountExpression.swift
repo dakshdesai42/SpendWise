@@ -32,7 +32,14 @@ public enum AmountExpression {
         var operand = ""
 
         func flush() {
-            guard !operand.isEmpty, let value = Decimal(string: operand) else { return }
+            defer { operand = "" }
+            // A BARE SEPARATOR OR SIGN IS NOT A NUMBER.
+            //
+            // `Decimal(string:)` is lenient: ".", "-" and "+" all parse as 0.
+            // So an amount field that accepted "." produced a zero-value entry
+            // instead of refusing the input. Require at least one digit.
+            guard operand.contains(where: \.isNumber),
+                  let value = Decimal(string: operand) else { return }
             switch (result, pendingOp) {
             case (nil, _):
                 result = pendingOp == "-" ? -value : value
@@ -43,7 +50,6 @@ public enum AmountExpression {
             default:
                 break
             }
-            operand = ""
         }
 
         for (index, char) in cleaned.enumerated() {

@@ -8,10 +8,11 @@ public enum MerchantIntelligenceCalculator {
     public static func calculate(
         currentExpenses: [Expense],
         previousExpenses: [Expense],
+        homeCurrency: String = "USD",
         limit: Int = 5
     ) -> [MerchantInsight] {
         let currentByMerchant = groupByMerchantIdentity(currentExpenses)
-        let previousTotals = previousTotalsByMerchant(previousExpenses)
+        let previousTotals = previousTotalsByMerchant(previousExpenses, homeCurrency: homeCurrency)
 
         var insights: [MerchantInsight] = []
         insights.reserveCapacity(currentByMerchant.count)
@@ -24,7 +25,11 @@ public enum MerchantIntelligenceCalculator {
             var topCategory = "other"
             var topCategoryCount = 0
             for expense in expenses {
-                totalSpent += expense.amount
+                guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                    expense,
+                    homeCurrency: homeCurrency
+                ) else { continue }
+                totalSpent += amount
                 let next = categoryCounts[expense.category, default: 0] + 1
                 categoryCounts[expense.category] = next
                 if next > topCategoryCount {
@@ -32,7 +37,8 @@ public enum MerchantIntelligenceCalculator {
                     topCategory = expense.category
                 }
             }
-            let count = expenses.count
+            let count = categoryCounts.values.reduce(0, +)
+            guard count > 0 else { continue }
             let average = count > 0 ? totalSpent / Decimal(count) : .zero
 
             let previousTotal = previousTotals[merchantId]
@@ -91,10 +97,17 @@ public enum MerchantIntelligenceCalculator {
 
     /// Previous-month total-by-merchant, avoiding the intermediate `[String: [Expense]]` map
     /// plus a second `.reduce` pass. Materially faster when previous month is large.
-    private static func previousTotalsByMerchant(_ expenses: [Expense]) -> [String: Decimal] {
+    private static func previousTotalsByMerchant(
+        _ expenses: [Expense],
+        homeCurrency: String
+    ) -> [String: Decimal] {
         var totals: [String: Decimal] = [:]
         for expense in expenses where expense.type == .expense {
-            totals[MerchantIdentityResolver.identity(for: expense).id, default: .zero] += expense.amount
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: homeCurrency
+            ) else { continue }
+            totals[MerchantIdentityResolver.identity(for: expense).id, default: .zero] += amount
         }
         return totals
     }

@@ -81,4 +81,75 @@ public enum SupportedCurrencies {
     public static func item(for code: String) -> CurrencyItem? {
         all.first { $0.code.caseInsensitiveCompare(code) == .orderedSame }
     }
+
+    // MARK: - Minor units
+    //
+    // NOT EVERY CURRENCY HAS CENTS. The list above offers 55, and nine of them
+    // are not two-decimal:
+    //
+    //   • JPY, KRW, VND, IDR, CLP, ISK have NO minor unit. There is no such
+    //     thing as ¥100.50. Splitting ¥1000 three ways has to leave whole yen,
+    //     and a "dust" threshold of 0.01 is a hundred times too small.
+    //   • KWD, BHD, OMR have THREE decimals. 1.234 KWD is a real amount, and
+    //     rounding it to 1.23 on the way to Firestore is not a display quirk —
+    //     it is money quietly disappearing from the user's ledger.
+    //
+    // Everything downstream — the write path's rounding, split allocation,
+    // the balance dust filter, the sum tolerance, the formatter — used a
+    // hardcoded 2. This is the single place that knows better.
+    //
+    // Values are ISO 4217 minor unit exponents.
+
+    /// Currencies whose smallest unit is the whole unit (no subdivision).
+    private static let zeroDecimalCodes: Set<String> = [
+        "JPY", "KRW", "VND", "IDR", "CLP", "ISK",
+        // Not in `all`, but a user's stored profile may carry one from an
+        // older build or a manual edit, and getting these wrong is worse than
+        // carrying six extra strings.
+        "BIF", "DJF", "GNF", "KMF", "MGA", "PYG", "RWF", "UGX", "VUV", "XAF", "XOF", "XPF"
+    ]
+
+    /// Currencies subdivided into thousandths.
+    private static let threeDecimalCodes: Set<String> = [
+        "KWD", "BHD", "OMR",
+        "IQD", "JOD", "LYD", "TND"
+    ]
+
+    /// How many decimal places this currency's smallest unit has.
+    ///
+    /// Unknown codes get 2, which is right for the overwhelming majority and
+    /// is what the app assumed everywhere before this existed.
+    public static func minorUnitDigits(for code: String) -> Int {
+        let upper = code.uppercased()
+        if zeroDecimalCodes.contains(upper) { return 0 }
+        if threeDecimalCodes.contains(upper) { return 3 }
+        return 2
+    }
+
+    /// The smallest amount that can actually be paid in this currency:
+    /// 1 for yen, 0.01 for dollars, 0.001 for dinar.
+    ///
+    /// Used as the rounding step, the "is this balance real or just dust"
+    /// floor, and the tolerance for user-entered sums. A single shared
+    /// definition keeps those three from drifting apart per currency the way
+    /// the hardcoded `0.01`s already had.
+    public static func smallestUnit(for code: String) -> Decimal {
+        switch minorUnitDigits(for: code) {
+        case 0: return 1
+        case 3: return Decimal(sign: .plus, exponent: -3, significand: 1)
+        default: return Decimal(sign: .plus, exponent: -2, significand: 1)
+        }
+    }
+
+    /// Rounds to the currency's smallest payable unit.
+    public static func round(
+        _ amount: Decimal,
+        currencyCode: String,
+        mode: NSDecimalNumber.RoundingMode = .plain
+    ) -> Decimal {
+        var result = Decimal()
+        var input = amount
+        NSDecimalRound(&result, &input, minorUnitDigits(for: currencyCode), mode)
+        return result
+    }
 }

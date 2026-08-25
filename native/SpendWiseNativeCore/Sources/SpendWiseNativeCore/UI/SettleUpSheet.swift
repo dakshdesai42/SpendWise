@@ -20,6 +20,11 @@ struct SettleUpSheet: View {
     @State private var showKeypad = false
     @State private var isSubmitting = false
     @State private var settlementReceipt: SettlementReceiptPresentation?
+    /// A payment larger than the outstanding balance, waiting for the user to
+    /// confirm. Overpaying is real ("no change, take 500") — but a mistyped
+    /// 999 against a 20 debt used to record 999 silently and leave the other
+    /// person owing 979, so it now has to be said out loud.
+    @State private var pendingOverpayment: (amount: Decimal, owed: Decimal)?
 
     private var youOwe: Bool { balance.netBalance < 0 }
     private var owedAmount: Decimal {
@@ -174,7 +179,39 @@ struct SettleUpSheet: View {
                         .disabled(settlementReceipt != nil)
                 }
             }
+            .confirmationDialog(
+                overpaymentTitle,
+                isPresented: Binding(
+                    get: { pendingOverpayment != nil },
+                    set: { if !$0 { pendingOverpayment = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Record the full amount") {
+                    if let pending = pendingOverpayment {
+                        pendingOverpayment = nil
+                        submit(amount: pending.amount, allowingOverpayment: true)
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingOverpayment = nil }
+            } message: {
+                Text(overpaymentMessage)
+            }
         }
+    }
+
+    private var overpaymentTitle: String {
+        pendingOverpayment == nil ? "" : "That's more than is owed"
+    }
+
+    private var overpaymentMessage: String {
+        guard let pending = pendingOverpayment else { return "" }
+        let owedText = CurrencyFormatter.format(pending.owed, currencyCode: balanceCode)
+        let amountText = CurrencyFormatter.format(pending.amount, currencyCode: balanceCode)
+        let surplusText = CurrencyFormatter.format(pending.amount - pending.owed, currencyCode: balanceCode)
+        return youOwe
+            ? "You owe \(owedText). Recording \(amountText) will leave \(balance.displayName) owing you \(surplusText)."
+            : "\(balance.displayName) owes \(owedText). Recording \(amountText) will leave you owing them \(surplusText)."
     }
 
     private func submit() {
@@ -197,7 +234,23 @@ struct SettleUpSheet: View {
         }
         // Empty keypad = settle in full, meaning the live full amount.
         let amount = engine.isEmpty ? liveOwed : enteredAmount
-        let effectiveOwed = liveOwed
+
+        // ASK BEFORE FLIPPING THE DEBT. The view model clamps to what is
+        // owed unless overpayment is explicitly allowed, so without this the
+        // surplus would simply be dropped. Confirming here keeps "no change,
+        // take 500" possible while making a mistyped amount impossible to
+        // record by accident.
+        if amount > liveOwed + penny {
+            pendingOverpayment = (amount: amount, owed: liveOwed)
+            return
+        }
+
+        submit(amount: amount, allowingOverpayment: false)
+    }
+
+    private func submit(amount: Decimal, allowingOverpayment: Bool) {
+        let net = liveNet
+        let effectiveOwed = net < 0 ? -net : net
         isSubmitting = true
         Task {
             let success: Bool
@@ -219,7 +272,8 @@ struct SettleUpSheet: View {
                     userId: userId,
                     friendUid: balance.friendUid,
                     amount: amount,
-                    currency: balanceCode
+                    currency: balanceCode,
+                    allowingOverpayment: allowingOverpayment
                 )
             }
             isSubmitting = false

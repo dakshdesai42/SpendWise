@@ -101,7 +101,13 @@ struct ExpensesServiceStub: ExpensesService {
         if let monthlySummaryHandler {
             return try await monthlySummaryHandler(userId, month)
         }
-        return ExpenseSummaryCalculator.summarize(try await expenses(userId: userId, month: month))
+        // Mirrors the production services: no session, so summarise in the
+        // month's own currency and let the caller reconcile.
+        let monthExpenses = try await expenses(userId: userId, month: month)
+        guard let currency = ExpenseSummaryCalculator.dominantCurrency(of: monthExpenses) else {
+            return .empty
+        }
+        return ExpenseSummaryCalculator.summarize(monthExpenses, homeCurrency: currency)
     }
 
     func addExpense(_ expense: Expense) async throws {

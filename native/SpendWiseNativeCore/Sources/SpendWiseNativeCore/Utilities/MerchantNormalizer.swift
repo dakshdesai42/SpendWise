@@ -22,6 +22,16 @@ public enum MerchantNormalizer {
         (["paycheck", "salary"], "Paycheck")
     ]
 
+    /// Same matchers, pre-tokenized once. We compare whole words instead of
+    /// raw substrings so "zuberbhai" no longer contains the "uber" brand and
+    /// "parenting" no longer contains "rent". Tokenizing here also revives the
+    /// punctuated matchers ("help.uber.com", "uber *trip") — normalizeForMatching
+    /// strips their punctuation, so a raw `contains` could never have matched them.
+    private static let canonicalMerchantTokens: [(matchers: [[String]], name: String)] =
+        canonicalMerchants.map { entry in
+            (entry.matchers.map(tokenize).filter { !$0.isEmpty }, entry.name)
+        }
+
     private static let noisyPrefixes = [
         "debit card purchase ",
         "pos debit ",
@@ -35,10 +45,20 @@ public enum MerchantNormalizer {
         "checkcard "
     ]
 
+    /// Tokens a bank adds that are not part of the merchant's name.
+    ///
+    /// "store" is deliberately NOT here. Everything else on this list is
+    /// statement furniture ("txn", "auth", "ref") or a corporate suffix
+    /// ("inc", "llc") — words no one puts on a shopfront. "store" is an
+    /// ordinary word in ordinary business names, and stripping it renamed
+    /// "Sharma General Store" to "Sharma General" and merged the two into one
+    /// merchant identity. Mangling a name the user typed is worse than
+    /// keeping a redundant word: the digits that usually follow a bank's
+    /// "STORE 1234" are already removed by the numeric pass.
     private static let removableTokens: Set<String> = [
         "pending", "visa", "debit", "card", "purchase", "payment",
         "authorized", "auth", "online", "txn", "ref", "reference",
-        "store", "help", "com", "inc", "llc"
+        "help", "com", "inc", "llc"
     ]
 
     /// Memoized: normalization runs ~7 regex passes and is called for every
@@ -75,8 +95,9 @@ public enum MerchantNormalizer {
         }
 
         let folded = normalizeForMatching(trimmed)
-        for entry in canonicalMerchants {
-            if entry.matchers.contains(where: { folded.contains($0) }) {
+        let foldedTokens = tokenize(trimmed)
+        for entry in canonicalMerchantTokens {
+            if entry.matchers.contains(where: { containsPhrase(foldedTokens, $0) }) {
                 return entry.name
             }
         }
@@ -232,6 +253,22 @@ public enum MerchantNormalizer {
             .split(separator: " ")
             .map(String.init)
             .filter { !$0.isEmpty }
+    }
+
+    /// True when `phrase` appears as a contiguous run of whole words inside
+    /// `haystack`. Word-level (not character-level) so "uber" matches "uber
+    /// trip 42" but not "zuberbhai".
+    private static func containsPhrase(_ haystack: [String], _ phrase: [String]) -> Bool {
+        guard !phrase.isEmpty, phrase.count <= haystack.count else { return false }
+        for start in 0...(haystack.count - phrase.count) {
+            var matched = true
+            for offset in 0..<phrase.count where haystack[start + offset] != phrase[offset] {
+                matched = false
+                break
+            }
+            if matched { return true }
+        }
+        return false
     }
 
     static func titleCase(_ value: String) -> String {

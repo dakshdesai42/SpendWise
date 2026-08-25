@@ -3,6 +3,34 @@ import Foundation
 import WidgetKit
 #endif
 
+// MARK: - WidgetPrivacyPreference
+//
+// The Lock Screen accessories render spend, budget and safe-to-spend, and
+// they render it on a LOCKED phone. The app ships a Face ID lock whose usage
+// string promises "only you can see your finances" and covers the app
+// switcher with a blur — the widget quietly went around both.
+//
+// `.privacySensitive()` in the widget is what fixes that, but the widget runs
+// in its own process and cannot read `UserDefaults.standard`, where the
+// app-lock flag lives. So the app resolves the preference here and ships the
+// answer inside the snapshot.
+
+public enum WidgetPrivacyPreference {
+    /// Same key the app writes in `SpendWiseNativeSecuritySettings`. Declared
+    /// here rather than imported because that type lives in the app target,
+    /// which this package cannot see.
+    public static let appLockEnabledDefaultsKey = "spendwise.biometric.enabled"
+
+    /// Whether the user turned the app lock on. Someone who did has said they
+    /// want their finances behind Face ID; the Lock Screen widget should not
+    /// be the exception. Someone who did not keeps their glanceable numbers.
+    public static func isAppLockEnabled(
+        _ defaults: UserDefaults = .standard
+    ) -> Bool {
+        defaults.bool(forKey: appLockEnabledDefaultsKey)
+    }
+}
+
 public enum WidgetDataWriter {
     public static func writeSnapshot(
         expenses: [Expense],
@@ -11,10 +39,11 @@ public enum WidgetDataWriter {
         safeToSpendToday: Decimal? = nil,
         upcomingBills: [UpcomingBill] = [],
         weekBars: [Decimal]? = nil,
-        momPercentChange: Double? = nil
+        momPercentChange: Double? = nil,
+        redactOnLockScreen: Bool = WidgetPrivacyPreference.isAppLockEnabled()
     ) {
         let summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: currencyCode)
-        let budgetSummary = BudgetSpendingCalculator.summarize(expenses)
+        let budgetSummary = BudgetSpendingCalculator.summarize(expenses, homeCurrency: currencyCode)
 
         let topCategories = summary.categoryTotals
             .sorted { $0.value > $1.value }
@@ -49,7 +78,8 @@ public enum WidgetDataWriter {
         let calendar = Calendar.current
         let spentToday = expenses
             .filter { $0.type == .expense && calendar.isDateInToday($0.date) }
-            .reduce(Decimal.zero) { $0 + $1.amount }
+            .compactMap { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: currencyCode) }
+            .reduce(Decimal.zero, +)
 
         // One-tap repeat purchases: (merchant, amount) pairs the user logs
         // again and again — 2+ occurrences this month, top 2 by frequency.
@@ -86,7 +116,8 @@ public enum WidgetDataWriter {
             momPercentChange: momPercentChange,
             weekBars: weekBars,
             quickAdds: Array(quickAdds),
-            pendingQueuedCount: 0  // app just synced; nothing pending
+            pendingQueuedCount: 0,  // app just synced; nothing pending
+            redactOnLockScreen: redactOnLockScreen
         )
 
         guard let defaults = UserDefaults(suiteName: WidgetSnapshotData.appGroupID),
@@ -104,9 +135,17 @@ public enum WidgetDataWriter {
     public static func clear() {
         if let defaults = UserDefaults(suiteName: WidgetSnapshotData.appGroupID) {
             defaults.removeObject(forKey: WidgetSnapshotData.userDefaultsKey)
+            // Legacy keys: the queues moved to files in the App Group
+            // container. Still cleared so an upgrade that signs out doesn't
+            // leave the old blobs behind for the migration to pick up.
             defaults.removeObject(forKey: SharedActionQueues.quickEntryKey)
             defaults.removeObject(forKey: SharedActionQueues.billActionKey)
         }
+        // The queues themselves now live on disk — clearing the defaults keys
+        // alone would leave a previous account's pending actions to be applied
+        // to whoever signs in next.
+        SharedActionQueues.quickEntries().clear()
+        SharedActionQueues.billActions().clear()
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif

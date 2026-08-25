@@ -252,6 +252,7 @@ public struct NativeExpensesView: View {
             }
             .font(SpendWiseFont.caption)
             .lineLimit(1)
+            .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, SpendWiseSpacing.md)

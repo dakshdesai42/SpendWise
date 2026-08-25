@@ -34,6 +34,8 @@ public final class DashboardViewModel {
     public private(set) var totalSpent: Decimal = 0
     public private(set) var budgetSpent: Decimal = 0
     public private(set) var totalIncome: Decimal = 0
+    public private(set) var unconvertedSpendByCurrency: [String: Decimal] = [:]
+    public private(set) var unconvertedIncomeByCurrency: [String: Decimal] = [:]
     public private(set) var transactionCount: Int = 0
     public private(set) var upcomingBills: [UpcomingBill] = []
 
@@ -41,6 +43,7 @@ public final class DashboardViewModel {
     /// safely spend ₹X until payday." Computed from state this VM already
     /// carries + the on-device cashflow profile. nil until a budget exists.
     public var cashflowVerdict: CashflowVerdict? {
+        guard unconvertedSpendByCurrency.isEmpty else { return nil }
         guard let budget = monthlyBudget, budget > 0 else { return nil }
         let reserve = activeGoals
             .filter { !$0.isCompleted && $0.deadline != nil }
@@ -61,6 +64,8 @@ public final class DashboardViewModel {
     public private(set) var recentExpenses: [Expense] = []
     /// Everything logged today (expenses only) — Home's "Today" diary.
     public private(set) var todayExpenses: [Expense] = []
+    /// Today's convertible spending, denominated in `lastCurrencyCode`.
+    public private(set) var todaySpent: Decimal = 0
     /// Spending per day for the trailing 7 days (oldest first). Spans the
     /// month boundary using the previous month's expenses when needed.
     public private(set) var lastSevenDays: [DailySpend] = []
@@ -74,7 +79,15 @@ public final class DashboardViewModel {
     public private(set) var errorMessage: String?
     public private(set) var lastUpdatedAt: Date?
 
-    @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
+    /// Set when the live feed drops. Home falls back to pull-to-refresh
+    /// rather than showing an error over real content.
+    public private(set) var liveErrorMessage: String?
+    /// True while the displayed month is backed by a live listener.
+    public var isLive: Bool { liveSubscription != nil }
+
+    @ObservationIgnored private var liveSubscription: LiveSubscription?
+    /// userId + month currently observed.
+    @ObservationIgnored private var liveKey: String?
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
     @ObservationIgnored private var previousMonthExpenses: [Expense] = []
 
@@ -86,7 +99,8 @@ public final class DashboardViewModel {
             guard shouldComputeMerchantInsights, !oldValue, !currentMonthExpenses.isEmpty else { return }
             merchantInsights = MerchantIntelligenceCalculator.calculate(
                 currentExpenses: currentMonthExpenses,
-                previousExpenses: previousMonthExpenses
+                previousExpenses: previousMonthExpenses,
+                homeCurrency: lastCurrencyCode
             )
         }
     }
@@ -95,7 +109,8 @@ public final class DashboardViewModel {
             guard shouldComputeAvoidableSpend, !oldValue, !currentMonthExpenses.isEmpty else { return }
             avoidableSpendSummary = AvoidableSpendCalculator.calculate(
                 currentExpenses: currentMonthExpenses,
-                previousExpenses: previousMonthExpenses
+                previousExpenses: previousMonthExpenses,
+                homeCurrency: lastCurrencyCode
             )
         }
     }
@@ -154,6 +169,9 @@ public final class DashboardViewModel {
     private let goalsService: (any GoalsDataService)?
     private let upcomingBillsCalculator: UpcomingBillsCalculator
     private let referenceDateProvider: () -> Date
+    private let snapshotStore: SnapshotStore
+    /// Held for the lifetime of the view model — releasing it unsubscribes.
+    @ObservationIgnored private var appEventSubscription: AppEventSubscription?
 
     public init(
         expensesService: ExpensesService,
@@ -161,7 +179,13 @@ public final class DashboardViewModel {
         budgetService: BudgetService? = nil,
         goalsService: (any GoalsDataService)? = nil,
         upcomingBillsCalculator: UpcomingBillsCalculator = UpcomingBillsCalculator(),
-        referenceDateProvider: @escaping () -> Date = Date.init
+        referenceDateProvider: @escaping () -> Date = Date.init,
+        eventBus: AppEventBus,
+        // Injectable for the same reason `eventBus` is: the default is a
+        // PROCESS-GLOBAL store, so a view model in one test paints from the
+        // snapshot another test just wrote. That produced failures which
+        // moved with scheduling rather than with the code.
+        snapshotStore: SnapshotStore
     ) {
         self.expensesService = expensesService
         self.recurringService = recurringService
@@ -169,21 +193,14 @@ public final class DashboardViewModel {
         self.goalsService = goalsService
         self.upcomingBillsCalculator = upcomingBillsCalculator
         self.referenceDateProvider = referenceDateProvider
-        expenseMutationObserver = NotificationCenter.default.addObserver(
-            forName: ExpenseMutationCenter.notificationName,
-            object: nil,
-            queue: nil
-        ) { [weak self] notification in
-            guard let event = ExpenseMutationCenter.event(from: notification) else { return }
-            Task { @MainActor [weak self] in
-                self?.handleExpenseMutation(event)
-            }
-        }
-    }
-
-    deinit {
-        if let expenseMutationObserver {
-            NotificationCenter.default.removeObserver(expenseMutationObserver)
+        self.snapshotStore = snapshotStore
+        // TYPED BUS. This was a NotificationCenter observer that cast an `Any`
+        // payload and returned silently when the cast failed — so a new kind
+        // of event reached Home as nothing at all, with no error anywhere.
+        // `handleAppEvent` switches exhaustively, so adding a case to
+        // `AppEvent` now breaks THIS FILE at compile time.
+        appEventSubscription = eventBus.subscribe { [weak self] event in
+            self?.handleAppEvent(event)
         }
     }
 
@@ -221,7 +238,7 @@ public final class DashboardViewModel {
         // frame. The network load below then refreshes it in place (and the
         // sync strip is already honest about that).
         if currentMonthExpenses.isEmpty,
-           let cached = DashboardSnapshotCache.load(userId: userId, month: month) {
+           let cached = DashboardSnapshotCache.load(userId: userId, month: month, store: snapshotStore) {
             monthlyBudget = cached.monthlyBudget
             currentMonthExpenses = cached.expenses
             refreshCurrentMonthDerivedState(referenceDate: referenceDate, currencyCode: cached.currencyCode)
@@ -298,7 +315,8 @@ public final class DashboardViewModel {
                     previousMonthExpenses = previousExpenses
                     monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
                         currentExpenses: capturedExpenses,
-                        previousExpenses: previousExpenses
+                        previousExpenses: previousExpenses,
+                        homeCurrency: currencyCode
                     )
                 } else {
                     previousMonthExpenses = []
@@ -325,14 +343,7 @@ public final class DashboardViewModel {
             // so its window is correct across the month boundary.
             recomputeLastSevenDays(referenceDate: referenceDate)
             lastSuccessfulMonth = month
-            DashboardSnapshotCache.save(
-                userId: userId,
-                month: month,
-                currencyCode: currencyCode,
-                expenses: currentMonthExpenses,
-                monthlyBudget: monthlyBudget
-            )
-            lastUpdatedAt = Date()
+            publishCurrentMonthState(userId: userId, month: month, currencyCode: currencyCode)
 
             if !hasTrackedFirstLoadTime {
                 hasTrackedFirstLoadTime = true
@@ -340,16 +351,10 @@ public final class DashboardViewModel {
                 AnalyticsTracker.shared.track(.homeLoadTime(ms: ms))
             }
 
-            // Write snapshot for home screen widget
-            WidgetDataWriter.writeSnapshot(
-                expenses: currentMonthExpenses,
-                monthlyBudget: monthlyBudget,
-                currencyCode: currencyCode,
-                safeToSpendToday: budgetInsights?.safeToSpendToday,
-                upcomingBills: upcomingBills,
-                weekBars: lastSevenDays.map(\.total),
-                momPercentChange: monthOverMonthTotalPercent
-            )
+            // Keep the month current without pull-to-refresh, when the
+            // service supports it. Started only after a successful load so
+            // the listener never races the first paint.
+            startLiveUpdates(userId: userId, month: month)
         } catch {
             guard requestID == loadRequestID else { return }
             if didChangeMonth {
@@ -382,7 +387,11 @@ public final class DashboardViewModel {
                 group.addTask {
                     do {
                         let summary = try await service.monthlySummary(userId: userId, month: m)
-                        return (m, .success(summary))
+                        // The aggregate is written by a data service with no
+                        // session, so its headline is denominated in the
+                        // MONTH's currency, not necessarily this viewer's.
+                        // Re-express it here, where the home currency is known.
+                        return (m, .success(summary.reconciled(to: homeCurrency)))
                     } catch {
                         return (m, .failure(error))
                     }
@@ -509,12 +518,23 @@ public final class DashboardViewModel {
             $0.type == .expense && calendar.isDate($0.date, inSameDayAs: referenceDate)
         }
 
-        let total = todayExpenses.reduce(Decimal.zero) { $0 + $1.amount }
+        let home = currencyCode ?? lastCurrencyCode
+        let total = todayExpenses
+            .compactMap { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: home) }
+            .reduce(Decimal.zero, +)
         let categoryTotals = todayExpenses.reduce(into: [String: Decimal]()) { totals, expense in
-            totals[expense.category, default: Decimal.zero] += expense.amount
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: home
+            ) else { return }
+            totals[expense.category, default: Decimal.zero] += amount
         }
         let merchantTotals = todayExpenses.reduce(into: [String: Decimal]()) { totals, expense in
-            totals[expense.cleanedMerchantName, default: Decimal.zero] += expense.amount
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: home
+            ) else { return }
+            totals[expense.cleanedMerchantName, default: Decimal.zero] += amount
         }
 
         let topCategoryName = categoryTotals
@@ -578,6 +598,29 @@ public final class DashboardViewModel {
         return socialSignals.contains { combined.contains($0) }
     }
 
+    /// The single entry point from `AppEventBus`.
+    ///
+    /// EXHAUSTIVE ON PURPOSE — no `default:` clause. Adding a case to
+    /// `AppEvent` must fail to compile here, so whoever adds it is forced to
+    /// decide what Home does about it. A `default` would restore exactly the
+    /// silent-drop behaviour the typed bus exists to remove.
+    private func handleAppEvent(_ event: AppEvent) {
+        switch event {
+        case .expenseAdded(let expense):
+            handleExpenseMutation(.added(expense))
+        case .expenseUpdated(let previous, let current):
+            handleExpenseMutation(.updated(previous: previous, current: current))
+        case .expenseDeleted(let expense):
+            handleExpenseMutation(.deleted(expense))
+        case .splitRecordChanged:
+            // Home reads `budgetAmount`, which the expenses feature updates on
+            // the linked personal expense — that edit arrives as its own
+            // `.expenseUpdated`. Nothing to do here, stated explicitly so the
+            // next reader knows it was considered rather than forgotten.
+            break
+        }
+    }
+
     private func handleExpenseMutation(_ event: ExpenseMutationEvent) {
         guard !lastUserId.isEmpty else { return }
 
@@ -610,12 +653,101 @@ public final class DashboardViewModel {
         MonthKeyNavigator.previousMonth(from: lastMonth, calendar: Calendar.current)
     }
 
+    // MARK: - Live updates
+
+    /// Starts (or moves) the live feed for the displayed month. Repeated
+    /// calls for the month already observed are a no-op; switching months
+    /// tears the old listener down first.
+    public func startLiveUpdates(userId: String, month observedMonth: String) {
+        guard !userId.isEmpty, !observedMonth.isEmpty else { return }
+        let key = "\(userId)|\(observedMonth)"
+        guard key != liveKey else { return }
+        stopLiveUpdates()
+
+        let subscription = expensesService.observeExpenses(
+            userId: userId,
+            month: observedMonth,
+            onUpdate: { [weak self] serverExpenses in
+                Task { @MainActor [weak self] in
+                    self?.applyLiveExpenses(serverExpenses, userId: userId, month: observedMonth)
+                }
+            },
+            onError: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    // Losing the listener drops Home back to pull-to-refresh,
+                    // which is where it used to live. Not an error screen.
+                    self?.liveErrorMessage = message
+                }
+            }
+        )
+
+        guard let subscription else { return }
+        liveSubscription = subscription
+        liveKey = key
+    }
+
+    public func stopLiveUpdates() {
+        liveSubscription?.cancel()
+        liveSubscription = nil
+        liveKey = nil
+        liveErrorMessage = nil
+    }
+
+    /// Server truth for the displayed month, applied wholesale.
+    ///
+    /// Unlike `handleExpenseMutation` — which patches a single local edit
+    /// into place — this replaces the month, because the snapshot IS the
+    /// month: a Plaid import, another device, or a deletion elsewhere all
+    /// arrive this way.
+    private func applyLiveExpenses(_ serverExpenses: [Expense], userId: String, month liveMonth: String) {
+        guard liveKey == "\(userId)|\(liveMonth)", lastMonth == liveMonth else { return }
+        guard serverExpenses != currentMonthExpenses else { return }
+
+        // Reference date is read now, not captured when the listener was
+        // created — a session left open past midnight must not keep
+        // computing "today" against yesterday. Same reasoning as
+        // `handleExpenseMutation`.
+        let referenceDate = referenceDateProvider()
+        currentMonthExpenses = serverExpenses
+        refreshCurrentMonthDerivedState(referenceDate: referenceDate, currencyCode: lastCurrencyCode)
+        recomputeLastSevenDays(referenceDate: referenceDate)
+        publishCurrentMonthState(userId: userId, month: liveMonth, currencyCode: lastCurrencyCode)
+        liveErrorMessage = nil
+    }
+
+    /// Everything that has to happen after `currentMonthExpenses` changes:
+    /// persist the launch snapshot, stamp freshness, and refresh the home
+    /// screen widget. Shared by the one-shot load and the live feed so the
+    /// widget cannot silently fall behind the app.
+    private func publishCurrentMonthState(userId: String, month: String, currencyCode: String) {
+        DashboardSnapshotCache.save(
+            userId: userId,
+            month: month,
+            currencyCode: currencyCode,
+            expenses: currentMonthExpenses,
+            monthlyBudget: monthlyBudget,
+            store: snapshotStore
+        )
+        lastUpdatedAt = Date()
+        WidgetDataWriter.writeSnapshot(
+            expenses: currentMonthExpenses,
+            monthlyBudget: monthlyBudget,
+            currencyCode: currencyCode,
+            safeToSpendToday: budgetInsights?.safeToSpendToday,
+            upcomingBills: upcomingBills,
+            weekBars: lastSevenDays.map(\.total),
+            momPercentChange: monthOverMonthTotalPercent
+        )
+    }
+
     private func refreshCurrentMonthDerivedState(referenceDate: Date, currencyCode: String) {
         let summary = ExpenseSummaryCalculator.summarize(currentMonthExpenses, homeCurrency: currencyCode)
-        let budgetSummary = BudgetSpendingCalculator.summarize(currentMonthExpenses)
+        let budgetSummary = BudgetSpendingCalculator.summarize(currentMonthExpenses, homeCurrency: currencyCode)
         totalSpent = summary.totalSpent
         budgetSpent = budgetSummary.totalSpent
         totalIncome = summary.totalIncome
+        unconvertedSpendByCurrency = summary.unconvertedTotalsByCurrency
+        unconvertedIncomeByCurrency = summary.unconvertedIncomeTotalsByCurrency
         transactionCount = summary.transactionCount
         budgetInsights = BudgetInsightsCalculator.calculate(
             month: lastMonth,
@@ -644,12 +776,16 @@ public final class DashboardViewModel {
         todayExpenses = currentMonthExpenses
             .filter { $0.type == .expense && calendar.isDateInToday($0.date) }
             .sorted { $0.date > $1.date }
+        todaySpent = todayExpenses
+            .compactMap { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: currencyCode) }
+            .reduce(Decimal.zero, +)
         recomputeLastSevenDays(referenceDate: referenceDate)
 
         if previousMonthKey != nil {
             monthOverMonthInsights = MonthOverMonthInsightCalculator.calculate(
                 currentExpenses: currentMonthExpenses,
-                previousExpenses: previousMonthExpenses
+                previousExpenses: previousMonthExpenses,
+                homeCurrency: currencyCode
             )
         } else {
             monthOverMonthInsights = []
@@ -658,7 +794,8 @@ public final class DashboardViewModel {
         if shouldComputeMerchantInsights {
             merchantInsights = MerchantIntelligenceCalculator.calculate(
                 currentExpenses: currentMonthExpenses,
-                previousExpenses: previousMonthExpenses
+                previousExpenses: previousMonthExpenses,
+                homeCurrency: currencyCode
             )
         } else {
             merchantInsights = []
@@ -667,7 +804,8 @@ public final class DashboardViewModel {
         if shouldComputeAvoidableSpend {
             avoidableSpendSummary = AvoidableSpendCalculator.calculate(
                 currentExpenses: currentMonthExpenses,
-                previousExpenses: previousMonthExpenses
+                previousExpenses: previousMonthExpenses,
+                homeCurrency: currencyCode
             )
         } else {
             avoidableSpendSummary = nil
@@ -685,13 +823,22 @@ public final class DashboardViewModel {
     }
 
     /// Total spend this month vs last, as a signed percent (-12 = 12% less).
-    private var monthOverMonthTotalPercent: Double? {
-        guard monthlyTrends.count >= 2,
-              let last = monthlyTrends.last else { return nil }
-        let previous = monthlyTrends[monthlyTrends.count - 2]
-        guard previous.spending > 0 else { return nil }
-        let ratio = NSDecimalNumber(decimal: last.spending).doubleValue
-            / NSDecimalNumber(decimal: previous.spending).doubleValue
+    /// Uses the full expense rows because older server aggregates do not carry
+    /// enough conversion provenance to prove their currency is safe.
+    public var monthOverMonthTotalPercent: Double? {
+        let current = ExpenseSummaryCalculator.summarize(
+            currentMonthExpenses,
+            homeCurrency: lastCurrencyCode
+        )
+        let previous = ExpenseSummaryCalculator.summarize(
+            previousMonthExpenses,
+            homeCurrency: lastCurrencyCode
+        )
+        guard current.unconvertedTotalsByCurrency.isEmpty,
+              previous.unconvertedTotalsByCurrency.isEmpty,
+              previous.totalSpent > 0 else { return nil }
+        let ratio = NSDecimalNumber(decimal: current.totalSpent).doubleValue
+            / NSDecimalNumber(decimal: previous.totalSpent).doubleValue
         return (ratio - 1) * 100
     }
 
@@ -704,8 +851,12 @@ public final class DashboardViewModel {
 
         var totals: [Date: Decimal] = [:]
         for expense in currentMonthExpenses + previousMonthExpenses where expense.type == .expense {
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: lastCurrencyCode
+            ) else { continue }
             let day = calendar.startOfDay(for: expense.date)
-            totals[day, default: .zero] += expense.amount
+            totals[day, default: .zero] += amount
         }
 
         lastSevenDays = (0..<7).reversed().compactMap { offset in
@@ -718,12 +869,16 @@ public final class DashboardViewModel {
         totalSpent = 0
         budgetSpent = 0
         totalIncome = 0
+        unconvertedSpendByCurrency = [:]
+        unconvertedIncomeByCurrency = [:]
         transactionCount = 0
         monthlyBudget = nil
         budgetInsights = nil
         monthlyRecap = nil
         categoryBreakdown = []
         recentExpenses = []
+        todayExpenses = []
+        todaySpent = 0
         lastSevenDays = []
         monthlyTrends = []
         monthOverMonthInsights = []
@@ -739,7 +894,21 @@ public final class DashboardViewModel {
             return
         }
 
-        let signedAmount = isRemoval ? -expense.amount : expense.amount
+        let contribution: Decimal?
+        switch expense.type {
+        case .expense:
+            contribution = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: lastCurrencyCode
+            )
+        case .income:
+            contribution = ExpenseSummaryCalculator.incomeContribution(
+                expense,
+                homeCurrency: lastCurrencyCode
+            )
+        }
+        guard let contribution else { return }
+        let signedAmount = isRemoval ? -contribution : contribution
         let existing = monthlyTrends[index]
         let updated = MonthlyTrendPoint(
             month: existing.month,

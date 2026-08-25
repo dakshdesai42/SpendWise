@@ -686,14 +686,7 @@ public struct NativeSplitView: View {
 
             Text(CurrencyFormatter.format(abs(net), currencyCode: code))
                 .font(SpendWiseFont.heroAmountCompact)
-                .foregroundStyle(tint)
-                // Midnight Blue signature: on the navy night, money is light
-                // (token is clear in light mode).
-                .spendWiseAccentGlow(
-                    owed ? SpendWiseColors.moneyGlowPositive : SpendWiseColors.moneyGlowNegative,
-                    radius: 18,
-                    opacity: 1
-                )
+                .foregroundStyle(tint.opacity(0.85))
                 .contentTransition(.numericText())
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
@@ -829,7 +822,11 @@ public struct NativeSplitView: View {
 
             Spacer(minLength: 0)
 
-            SecondaryButton("Review", size: .compact) {
+            SecondaryButton(
+                actions.isRunning("dedupe-\(cluster.id)") ? "Removing…" : "Review",
+                size: .compact
+            ) {
+                guard !actions.isRunning("dedupe-\(cluster.id)") else { return }
                 HapticFeedback.light()
                 confirmingDuplicateCluster = cluster
             }
@@ -1244,7 +1241,7 @@ public struct NativeSplitView: View {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(CurrencyFormatter.format(abs(net), currencyCode: primary.currency.isEmpty ? currencyCode : primary.currency))
                                 .font(SpendWiseFont.amount)
-                                .foregroundStyle(tint)
+                                .foregroundStyle(tint.opacity(0.85))
                             Text(theyOwe ? "owes you" : "you owe")
                                 .font(SpendWiseFont.label)
                                 .foregroundStyle(tint.opacity(0.85))

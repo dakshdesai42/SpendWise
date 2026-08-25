@@ -220,15 +220,11 @@ public struct EntryComposerSheet: View {
                     if showsMagicBar {
                         magicBar
                     }
-                    heroAmount
                     smartFillUndoPill
                     if let tripSuggestion, editingExpense == nil {
                         tripHint(tripSuggestion)
                     }
                     entryCard
-                    if showAllCategories {
-                        allCategoriesGrid
-                    }
                     if let error = errorMessage {
                         errorView(error)
                     }
@@ -383,9 +379,109 @@ public struct EntryComposerSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
             .accessibilityLabel("Magic bar. Type the whole entry in one line — amount, place, and when.")
 
-            coachingRow
+            // Recognition surfaces right under the cursor, autocorrect-style:
+            // a faint, color-coded read-back of what the phrase parsed to.
+            // Tapping it accepts and reveals the filled card below.
+            if parsedQuickEntry != nil {
+                ghostInterpretationLine
+            } else {
+                coachingRow
+            }
+        }
+        .animation(SpendWiseAnimation.quick, value: parsedQuickEntry)
+    }
+
+    // MARK: - Ghost interpretation line
+
+    /// A single faint sentence beneath the magic bar — "→ ₹199 · Netflix ·
+    /// Monthly" — with each recognized piece tinted by its role, so the user
+    /// sees the app reading them as they type. Tap to accept (drops the
+    /// keyboard so the filled card is visible).
+    @ViewBuilder
+    private var ghostInterpretationLine: some View {
+        if let parsed = parsedQuickEntry, let line = interpretationText(parsed) {
+            Button {
+                HapticFeedback.light()
+                focusedField = nil
+            } label: {
+                Text(line)
+                    .font(SpendWiseFont.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.spendWiseTappable)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+            .accessibilityLabel("Understood as \(plainInterpretation(parsed)). Tap to accept.")
         }
     }
+
+    /// Builds the color-coded read-back. Amount rides the accent, the merchant
+    /// stays primary text, and the date/cadence takes the cyan "when" tint —
+    /// the same role colors used across the sheet.
+    private func interpretationText(_ parsed: ParsedQuickEntry) -> AttributedString? {
+        var segments: [(text: String, color: Color)] = []
+        if let amount = parsed.amount {
+            segments.append((CurrencyFormatter.format(amount, currencyCode: currencyCode), accentColor))
+        }
+        let merchant = parsed.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !merchant.isEmpty {
+            segments.append((merchant.capitalized, SpendWiseColors.textPrimary))
+        }
+        if let whenText = interpretationWhenText(parsed) {
+            segments.append((whenText, SpendWiseColors.accentCyan))
+        }
+        guard !segments.isEmpty else { return nil }
+
+        var arrow = AttributedString("→  ")
+        arrow.foregroundColor = SpendWiseColors.textTertiary
+        var result = arrow
+        for (index, segment) in segments.enumerated() {
+            if index > 0 {
+                var separator = AttributedString("  ·  ")
+                separator.foregroundColor = SpendWiseColors.textTertiary
+                result.append(separator)
+            }
+            var piece = AttributedString(segment.text)
+            piece.foregroundColor = segment.color
+            result.append(piece)
+        }
+        return result
+    }
+
+    /// Plain, uncolored version for VoiceOver.
+    private func plainInterpretation(_ parsed: ParsedQuickEntry) -> String {
+        var parts: [String] = []
+        if let amount = parsed.amount {
+            parts.append(CurrencyFormatter.format(amount, currencyCode: currencyCode))
+        }
+        let merchant = parsed.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !merchant.isEmpty { parts.append(merchant.capitalized) }
+        if let whenText = interpretationWhenText(parsed) { parts.append(whenText) }
+        return parts.joined(separator: ", ")
+    }
+
+    /// "Today/Yesterday/Tomorrow" when close, the cadence word when recurring,
+    /// otherwise a short date. Nil when the phrase carried nothing time-related.
+    private func interpretationWhenText(_ parsed: ParsedQuickEntry) -> String? {
+        if let recurrence = parsed.recurrence,
+           let frequency = RecurringFrequency(rawValue: recurrence) {
+            return frequency.rawValue.capitalized
+        }
+        guard let date = parsed.date else { return nil }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "Today" }
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        if calendar.isDateInTomorrow(date) { return "Tomorrow" }
+        return Self.interpretationDateFormatter.string(from: date)
+    }
+
+    private static let interpretationDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        return formatter
+    }()
 
     /// First few sessions: tappable ghost examples that demonstrate the
     /// magic bar by doing, not explaining.
@@ -442,7 +538,7 @@ public struct EntryComposerSheet: View {
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .multilineTextAlignment(.center)
                 .lineLimit(1)
-                .minimumScaleFactor(0.5)
+                .minimumScaleFactor(0.7)
                 #if os(iOS)
                 .keyboardType(.decimalPad)
                 #endif
@@ -571,10 +667,15 @@ public struct EntryComposerSheet: View {
     private var entryCard: some View {
         GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg, elevation: .raised) {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
+                heroAmount
+                Divider().overlay(SpendWiseColors.surfaceBorder)
                 merchantRow
                 merchantStatusLine
                 Divider().overlay(SpendWiseColors.surfaceBorder)
                 categoryChipRow
+                if showAllCategories {
+                    allCategoriesGrid
+                }
                 dateChipRow
                 if showDatePicker {
                     inlineDatePicker
@@ -697,7 +798,7 @@ public struct EntryComposerSheet: View {
         } label: {
             HStack(spacing: 5) {
                 Text("All")
-                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                 Image(systemName: showAllCategories ? "chevron.up" : "chevron.down")
                     .font(.caption2.weight(.semibold))
             }
@@ -756,7 +857,7 @@ public struct EntryComposerSheet: View {
                         Image(systemName: "calendar")
                             .font(.caption.weight(.semibold))
                         Text(customDateLabel)
-                            .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                            .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                     }
                     .foregroundStyle(isCustomDateSelected ? .white : SpendWiseColors.textSecondary)
                     .padding(.horizontal, 14)
@@ -797,7 +898,7 @@ public struct EntryComposerSheet: View {
             }
         } label: {
             Text(label)
-                .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                 .foregroundStyle(isSelected ? .white : SpendWiseColors.textSecondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -922,7 +1023,7 @@ public struct EntryComposerSheet: View {
                 Image(systemName: icon)
                     .font(.caption.weight(.semibold))
                 Text(label)
-                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .medium))
             }
             .foregroundStyle(isOn ? tint : SpendWiseColors.textSecondary)
             .padding(.horizontal, 14)
@@ -969,7 +1070,7 @@ public struct EntryComposerSheet: View {
             recurringFrequency = frequency
         } label: {
             Text(frequency.entryComposerLabel)
-                .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
                 .foregroundStyle(isSelected ? .white : SpendWiseColors.textSecondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
@@ -1402,7 +1503,7 @@ public struct EntryComposerSheet: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(info.color)
                     Text(info.label)
-                        .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                        .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                 }
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .padding(.horizontal, 14)
@@ -1444,10 +1545,10 @@ public struct EntryComposerSheet: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: info.symbol)
-                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
                     .foregroundStyle(info.color)
                 Text(info.label)
-                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
             }
             .padding(.horizontal, 14)
@@ -1480,10 +1581,10 @@ public struct EntryComposerSheet: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: info.symbol)
-                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
                     .foregroundStyle(info.color)
                 Text(info.label)
-                    .font(SpendWiseFont.scaled(size: 13, weight: .medium))
+                    .font(SpendWiseFont.scaled(size: 15, weight: .medium))
                     .foregroundStyle(isSelected ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
             }
             .padding(.horizontal, 14)

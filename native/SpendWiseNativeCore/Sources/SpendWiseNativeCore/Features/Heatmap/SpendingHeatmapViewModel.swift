@@ -26,7 +26,7 @@ public final class SpendingHeatmapViewModel {
         self.calendar = calendar
     }
 
-    public func load(userId: String) async {
+    public func load(userId: String, homeCurrency: String = "USD") async {
         activeLoadTask?.cancel()
         activeLoadTask = nil
         loadRequestID += 1
@@ -49,6 +49,7 @@ public final class SpendingHeatmapViewModel {
                 self.heatmapData = SpendingHeatmapCalculator.calculate(
                     expenses: expenses,
                     month: self.month,
+                    homeCurrency: homeCurrency,
                     calendar: self.calendar
                 )
             } catch {
@@ -66,11 +67,11 @@ public final class SpendingHeatmapViewModel {
 
     private static func userFacingMessage(from error: Error) -> String {
         let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = fallback.lowercased()
-        if normalized.contains("offline")
-            || normalized.contains("network")
-            || normalized.contains("internet")
-            || normalized.contains("connection") {
+        // Classified on status codes, not on English words in
+        // `localizedDescription` — which is localized, so the old substring
+        // check silently stopped recognising connectivity failures the moment
+        // the device was set to any other language.
+        if BackendFailureClassifier.isTransient(error) {
             return "Heatmap is showing saved data. Pull to refresh when you're back online."
         }
         return fallback.isEmpty

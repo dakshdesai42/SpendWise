@@ -69,8 +69,10 @@ struct ExpensesFeatureViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
 
@@ -95,8 +97,10 @@ struct ExpensesFeatureViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
         #expect(viewModel.filteredExpenses.isEmpty)
@@ -142,6 +146,84 @@ struct ExpensesFeatureViewModelTests {
     }
 
     @Test
+    func movingExpenseToAnotherMonthReportsBothSidesOfTheMove() async {
+        let original = Expense(
+            id: "e1",
+            userId: "u1",
+            note: "Hotel",
+            category: "travel",
+            amount: 120,
+            currency: "GBP",
+            date: makeDate(2026, 3, 31),
+            month: "2026-03",
+            type: .expense
+        )
+        let expensesService = PreviousMonthTrackingExpensesService(
+            monthData: ["2026-03": [original]]
+        )
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: expensesService,
+            recurringService: InMemoryRecurringService(rules: [], skippedKeys: []),
+            upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
+
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
+        let updated = await viewModel.updateExpense(
+            userId: "u1",
+            expenseId: "e1",
+            patch: ExpensePatch(date: makeDate(2026, 4, 1))
+        )
+
+        #expect(updated)
+        let call = await expensesService.lastUpdate
+        #expect(call?.currentMonth == "2026-04")
+        #expect(call?.previousMonth == "2026-03")
+    }
+
+    @Test
+    func conflictingEditIsRejectedAndRestoresTheServerVersion() async {
+        let original = Expense(
+            id: "e1",
+            userId: "u1",
+            note: "Original",
+            category: "food",
+            amount: 20,
+            currency: "GBP",
+            date: makeDate(2026, 3, 10),
+            month: "2026-03",
+            type: .expense,
+            revision: 3
+        )
+        let service = ConflictingExpensesService(expense: original, currentRevision: 4)
+        let viewModel = ExpensesFeatureViewModel(
+            month: "2026-03",
+            expensesService: service,
+            recurringService: InMemoryRecurringService(rules: [], skippedKeys: []),
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
+
+        await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
+        let updated = await viewModel.updateExpense(
+            userId: "u1",
+            expenseId: "e1",
+            patch: ExpensePatch(note: "My stale edit")
+        )
+
+        #expect(!updated)
+        #expect(viewModel.expenses.first?.note == "Original")
+        #expect(viewModel.expenses.first?.revision == 3)
+        #expect(viewModel.errorMessage?.contains("another device") == true)
+        let attemptedRevision = await service.attemptedRevision
+        #expect(attemptedRevision == 4)
+    }
+
+    @Test
     func addAndUpdateCleanKnownMerchantNames() async {
         let expensesService = InMemoryExpensesService(monthData: ["2026-03": []])
         let recurringService = InMemoryRecurringService(rules: [], skippedKeys: [])
@@ -151,8 +233,10 @@ struct ExpensesFeatureViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
 
@@ -205,8 +289,10 @@ struct ExpensesFeatureViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
 
@@ -291,8 +377,10 @@ struct ExpensesFeatureViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
         #expect(viewModel.filteredExpenses.count == 1)
@@ -350,8 +438,10 @@ struct ExpensesFeatureViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         await viewModel.load(userId: "u1", referenceDate: makeDate(2026, 3, 1))
 
@@ -377,8 +467,10 @@ struct ExpensesFeatureViewModelTests {
             month: "2026-01",
             expensesService: expensesService,
             recurringService: recurringService,
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
 
         viewModel.moveToPreviousMonth()
         #expect(viewModel.month == "2025-12")
@@ -402,8 +494,7 @@ struct ExpensesFeatureViewModelTests {
             expensesService: service,
             recurringService: recurringService,
             calendar: calendar,
-            offlineQueue: offlineQueue
-        )
+            offlineQueue: offlineQueue)
 
         let addedOffline = await viewModel.addExpense(
             userId: "u1",
@@ -428,6 +519,33 @@ struct ExpensesFeatureViewModelTests {
         #expect(viewModel.filteredExpenses.count == 1)
         #expect(viewModel.summary.totalSpent == Decimal(string: "19.50")!)
     }
+}
+
+private actor ConflictingExpensesService: ExpensesService {
+    private let expense: Expense
+    private let currentRevision: Int
+    private(set) var attemptedRevision: Int?
+
+    init(expense: Expense, currentRevision: Int) {
+        self.expense = expense
+        self.currentRevision = currentRevision
+    }
+
+    func expenses(userId: String, month: String) async throws -> [Expense] {
+        expense.month == month ? [expense] : []
+    }
+
+    func addExpense(_ expense: Expense) async throws {}
+
+    func updateExpense(_ expense: Expense) async throws {
+        attemptedRevision = expense.revision
+        throw ExpenseEditConflictError(
+            expectedRevision: max(0, expense.resolvedRevision - 1),
+            currentRevision: currentRevision
+        )
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) async throws {}
 }
 
 private actor ExpensesStore {
@@ -492,6 +610,41 @@ private final class InMemoryExpensesService: ExpensesService {
 
     func deleteExpense(userId: String, expenseId: String, month: String) async throws {
         _ = userId
+        await store.delete(id: expenseId, month: month)
+    }
+}
+
+private actor PreviousMonthTrackingExpensesService: ExpensesService {
+    struct UpdateCall: Sendable {
+        let currentMonth: String?
+        let previousMonth: String?
+    }
+
+    private let store: ExpensesStore
+    private(set) var lastUpdate: UpdateCall?
+
+    init(monthData: [String: [Expense]]) {
+        self.store = ExpensesStore(monthData: monthData)
+    }
+
+    func expenses(userId: String, month: String) async throws -> [Expense] {
+        await store.load(month: month).filter { $0.userId == userId }
+    }
+
+    func addExpense(_ expense: Expense) async throws {
+        await store.add(expense)
+    }
+
+    func updateExpense(_ expense: Expense) async throws {
+        try await updateExpense(expense, previousMonth: nil)
+    }
+
+    func updateExpense(_ expense: Expense, previousMonth: String?) async throws {
+        lastUpdate = UpdateCall(currentMonth: expense.month, previousMonth: previousMonth)
+        await store.update(expense)
+    }
+
+    func deleteExpense(userId: String, expenseId: String, month: String) async throws {
         await store.delete(id: expenseId, month: month)
     }
 }

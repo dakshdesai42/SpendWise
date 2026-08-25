@@ -9,11 +9,16 @@ import {
   runNotificationFanOut,
   sendNotificationToUser,
 } from './utils/pushNotifications';
+import { storedSplitExpensePassesMoneyValidation } from './utils/splitExpenseWrite';
 
 type Data = Record<string, unknown>;
 
 const splitDestination = 'split';
 const splitDeepLink = 'spendwise://split';
+const splitTypesWithoutAccessibleGroup = new Set([
+  'split_group_deleted',
+  'split_group_member_removed',
+]);
 
 export const notifySplitFriendRequestCreated = onDocumentCreated(
   {
@@ -83,6 +88,14 @@ export const notifySplitExpenseCreated = onDocumentCreated(
     if (!data || !expenseId) {
       return;
     }
+    // Never notify from a malformed money vector. The normal write route
+    // validates before commit; this guard also covers a future/internal Admin
+    // writer, which bypasses rules and could otherwise reintroduce the old
+    // trigger race.
+    if (!storedSplitExpensePassesMoneyValidation(data)) {
+      console.warn(`[split] notification suppressed for invalid expense=${expenseId}`);
+      return;
+    }
 
     const participants = stringArray(data.participants);
     const createdBy = stringValue(data.createdBy);
@@ -93,9 +106,11 @@ export const notifySplitExpenseCreated = onDocumentCreated(
     const splitAmounts = numberMap(data.splitAmounts);
     const groupId = stringValue(data.groupId);
     const recipients = unique(participants).filter((uid) => uid && uid !== createdBy);
+    // Counts only — never log the amount or the participant uids. Financial
+    // values and the social graph don't belong in Cloud Logging.
     console.log(
-      `[split] notifySplitExpenseCreated fired expense=${expenseId} createdBy=${createdBy} ` +
-        `participants=${participants.length} recipients=${JSON.stringify(recipients)} amount=${amount}`
+      `[split] notifySplitExpenseCreated fired expense=${expenseId} ` +
+        `participants=${participants.length} recipients=${recipients.length}`
     );
     if (!createdBy || !paidBy || participants.length === 0 || amount <= 0) {
       console.log(`[split] notifySplitExpenseCreated bailed expense=${expenseId} (missing fields / invalid amount)`);
@@ -422,10 +437,17 @@ async function sendSplitNotification(
   userId: string,
   payload: Omit<PushNotificationPayload, 'destination' | 'deepLink'>
 ): Promise<void> {
+  const groupId = typeof payload.data?.groupId === 'string'
+    ? payload.data.groupId.trim()
+    : '';
+  const opensGroup = groupId.length > 0 && !splitTypesWithoutAccessibleGroup.has(payload.type);
+
   await sendNotificationToUser(userId, {
     ...payload,
-    destination: splitDestination,
-    deepLink: splitDeepLink,
+    destination: opensGroup ? `group:${groupId}` : splitDestination,
+    deepLink: opensGroup
+      ? `spendwise://group/${encodeURIComponent(groupId)}`
+      : splitDeepLink,
   });
 }
 

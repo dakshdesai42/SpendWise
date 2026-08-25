@@ -12,23 +12,24 @@ public enum MonthlyRecapCalculator {
         let incomeEntries = expenses.filter { $0.type == .income }
         guard !expenseEntries.isEmpty || !incomeEntries.isEmpty else { return nil }
 
-        let totalSpent = expenseEntries.reduce(Decimal.zero) { partial, expense in
-            partial + expense.amount
-        }
-        let totalIncome = incomeEntries.reduce(Decimal.zero) { partial, income in
-            partial + income.amount
-        }
-        let recurringTotal = expenseEntries.filter(\.isRecurring).reduce(Decimal.zero) { partial, expense in
-            partial + expense.amount
-        }
+        let summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: homeCurrency)
+        let totalSpent = summary.totalSpent
+        let totalIncome = summary.totalIncome
+        let recurringTotal = expenseEntries
+            .filter(\.isRecurring)
+            .compactMap { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: homeCurrency) }
+            .reduce(Decimal.zero, +)
 
         let biggestOneOffExpense = expenseEntries
             .filter { !$0.isRecurring }
+            .filter { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: homeCurrency) != nil }
             .max { lhs, rhs in
-                if lhs.amount == rhs.amount {
+                let lhsAmount = ExpenseSummaryCalculator.spendingContribution(lhs, homeCurrency: homeCurrency) ?? .zero
+                let rhsAmount = ExpenseSummaryCalculator.spendingContribution(rhs, homeCurrency: homeCurrency) ?? .zero
+                if lhsAmount == rhsAmount {
                     return lhs.date < rhs.date
                 }
-                return lhs.amount < rhs.amount
+                return lhsAmount < rhsAmount
             }
 
         let topCategories = topCategoryTotals(expenses: expenseEntries, homeCurrency: homeCurrency)
@@ -76,8 +77,12 @@ public enum MonthlyRecapCalculator {
     private static func topCategoryTotals(expenses: [Expense], homeCurrency: String) -> [MonthlyRecapCategory] {
         var totals: [String: Decimal] = [:]
         for expense in expenses {
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: homeCurrency
+            ) else { continue }
             let key = CategoryResolver.key(for: expense)
-            totals[key, default: .zero] += expense.amount
+            totals[key, default: .zero] += amount
         }
         return totals
             .map { MonthlyRecapCategory(category: $0.key, amount: $0.value) }

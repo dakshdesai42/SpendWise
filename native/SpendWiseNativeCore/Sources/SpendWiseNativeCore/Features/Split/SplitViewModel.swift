@@ -13,21 +13,31 @@ public final class SplitViewModel {
     /// Every friend edge, including pending requests. Use `acceptedFriends`
     /// for anything that grants access (groups, expense participants).
     public private(set) var friends: [SplitFriend] = []
-    public private(set) var expenses: [SplitExpense] = [] {
-        didSet { ledgerRevision &+= 1 }
-    }
-    public private(set) var settlements: [SplitSettlement] = [] {
-        didSet { ledgerRevision &+= 1 }
-    }
+    /// The bills, payments and amendment slips, plus the ordering and merge
+    /// rules that govern them. Extracted to `SplitLedger` — see that file
+    /// for why. Internal so the view model can mutate it; the three
+    /// collections below stay the public, read-only face the views already
+    /// use, so no call site outside this type changed.
+    ///
+    /// Named `ledgerStore`, not `ledger`, deliberately: several methods bind
+    /// a LOCAL `ledger` for one group's pairwise debt map, which is a
+    /// different thing entirely.
+    var ledgerStore = SplitLedger()
+
+    public var expenses: [SplitExpense] { ledgerStore.expenses }
+    public var settlements: [SplitSettlement] { ledgerStore.settlements }
     /// Server-authored amendment slips (edits, deletions, closures).
-    public private(set) var changeEvents: [SplitChangeEvent] = [] {
-        didSet { ledgerRevision &+= 1 }
-    }
+    public var changeEvents: [SplitChangeEvent] { ledgerStore.changeEvents }
     /// Groups this user muted push notifications for.
     public private(set) var mutedGroupIds: Set<String> = []
     public private(set) var groups: [SplitGroup] = [] {
-        didSet { ledgerRevision &+= 1 }
+        didSet { groupsRevision &+= 1 }
     }
+    /// Groups are not part of the ledger value, but the activity feed is
+    /// invalidated by them too, so they carry their own counter and
+    /// `ledgerRevision` combines the two. Observed, not ignored: views that
+    /// read `ledgerRevision` must still redraw when a group changes.
+    private var groupsRevision: Int = 0
 
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
@@ -90,12 +100,19 @@ public final class SplitViewModel {
     public init(
         service: SplitService,
         makeId: @escaping () -> String = { UUID().uuidString },
-        writeQueue: SplitWriteQueue = .shared
+        writeQueue: SplitWriteQueue,
+        snapshotStore: SnapshotStore
     ) {
         self.service = service
         self.makeId = makeId
         self.writeQueue = writeQueue
+        self.snapshotStore = snapshotStore
     }
+
+    /// Where the Split tab's cold-launch snapshot lives. Injected rather than
+    /// defaulted to `.shared` so a test cannot paint from — or overwrite —
+    /// another test's cache. See `AppContainer` for the production wiring.
+    @ObservationIgnored private let snapshotStore: SnapshotStore
 
     // MARK: - Offline trip mode
 
@@ -103,6 +120,7 @@ public final class SplitViewModel {
     /// on a plane, a beach, a basement. They wear a "will sync" badge and
     /// survive refreshes and snapshot merges until the flush lands them.
     public private(set) var pendingSyncIds: Set<String> = []
+    @ObservationIgnored private var memoryOnlySyncIds: Set<String> = []
 
     let writeQueue: SplitWriteQueue   // internal for @testable relaunch tests
     private var lastFlushAttempt = Date.distantPast
@@ -111,38 +129,39 @@ public final class SplitViewModel {
         pendingSyncIds.contains(id)
     }
 
+    /// Whether a failed write should be parked and replayed rather than
+    /// rolled back. Delegates to `BackendFailureClassifier`, which decides on
+    /// status codes alone — this used to match English words in
+    /// `localizedDescription`, so on a non-English device an ordinary offline
+    /// failure read as a permanent rejection and the write was discarded.
     private func isLikelyOfflineError(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain {
-            let offlineCodes: Set<Int> = [
-                NSURLErrorNotConnectedToInternet,
-                NSURLErrorNetworkConnectionLost,
-                NSURLErrorCannotFindHost,
-                NSURLErrorCannotConnectToHost,
-                NSURLErrorDNSLookupFailed,
-                NSURLErrorTimedOut
-            ]
-            if offlineCodes.contains(nsError.code) { return true }
-        }
-        // Firestore: 14 = unavailable, 4 = deadline exceeded.
-        if nsError.domain == "FIRFirestoreErrorDomain", [4, 14].contains(nsError.code) {
-            return true
-        }
-        let message = nsError.localizedDescription.lowercased()
-        return message.contains("offline")
-            || message.contains("network")
-            || message.contains("internet")
-            || message.contains("unavailable")
-            || message.contains("connection")
+        BackendFailureClassifier.isTransient(error)
     }
 
-    /// Parks a write on disk and keeps the local doc alive with a badge.
-    private func parkOffline(userId: String, write: SplitPendingWrite) async {
-        await writeQueue.enqueue(write)
-        pendingSyncIds.insert(write.id)
+    /// Parks a write for retry and keeps an accepted local doc alive with a
+    /// badge. The result distinguishes durable storage from process memory.
+    private func parkOffline(
+        userId: String,
+        write: SplitPendingWrite
+    ) async -> OfflineQueueEnqueueResult {
+        let result = await writeQueue.enqueue(write)
+        switch result {
+        case .persisted, .alreadyDurable:
+            pendingSyncIds.insert(write.id)
+            memoryOnlySyncIds.remove(write.id)
+        case .memoryOnly:
+            pendingSyncIds.insert(write.id)
+            memoryOnlySyncIds.insert(write.id)
+        case .rejected:
+            pendingSyncIds.remove(write.id)
+            memoryOnlySyncIds.remove(write.id)
+        }
         SyncStatusCenter.shared.reportPendingOffline(
-            await writeQueue.pendingCount(userId: userId), domain: "split"
+            await writeQueue.pendingCount(userId: userId),
+            memoryOnlyCount: memoryOnlySyncIds.count,
+            domain: "split"
         )
+        return result
     }
 
     /// Pushes queued writes to the server, oldest first. Stops at the first
@@ -154,9 +173,13 @@ public final class SplitViewModel {
         let pending = await writeQueue.pending(userId: userId)
         guard !pending.isEmpty else {
             if !pendingSyncIds.isEmpty { pendingSyncIds = [] }
-            SyncStatusCenter.shared.reportPendingOffline(0, domain: "split")
+            memoryOnlySyncIds = []
+            SyncStatusCenter.shared.reportPendingOffline(
+                0, memoryOnlyCount: 0, domain: "split"
+            )
             return
         }
+        memoryOnlySyncIds.formIntersection(pending.map(\.id))
 
         for write in pending {
             do {
@@ -169,6 +192,7 @@ public final class SplitViewModel {
                 }
                 await writeQueue.remove(ids: [write.id])
                 pendingSyncIds.remove(write.id)
+                memoryOnlySyncIds.remove(write.id)
             } catch {
                 if isLikelyOfflineError(error) {
                     break   // still offline; keep the rest parked
@@ -176,14 +200,17 @@ public final class SplitViewModel {
                 // Permanent rejection (rules, deleted group): honest rollback.
                 await writeQueue.remove(ids: [write.id])
                 pendingSyncIds.remove(write.id)
-                expenses.removeAll { $0.id == write.id }
-                settlements.removeAll { $0.id == write.id }
+                memoryOnlySyncIds.remove(write.id)
+                ledgerStore.expenses.removeAll { $0.id == write.id }
+                ledgerStore.settlements.removeAll { $0.id == write.id }
                 recomputeBalances(currentUid: userId)
                 errorMessage = Self.userFacingMessage(from: error)
             }
         }
         SyncStatusCenter.shared.reportPendingOffline(
-            await writeQueue.pendingCount(userId: userId), domain: "split"
+            await writeQueue.pendingCount(userId: userId),
+            memoryOnlyCount: memoryOnlySyncIds.count,
+            domain: "split"
         )
     }
 
@@ -192,20 +219,80 @@ public final class SplitViewModel {
     private func rehydratePendingWrites(userId: String) async {
         let pending = await writeQueue.pending(userId: userId)
         pendingSyncIds = Set(pending.map(\.id))
+        memoryOnlySyncIds.formIntersection(pendingSyncIds)
         for write in pending {
             if let expense = write.expense, !expenses.contains(where: { $0.id == expense.id }) {
-                expenses.insert(expense, at: 0)
+                ledgerStore.expenses.insert(expense, at: 0)
             }
             if let settlement = write.settlement, !settlements.contains(where: { $0.id == settlement.id }) {
-                settlements.insert(settlement, at: 0)
+                ledgerStore.settlements.insert(settlement, at: 0)
             }
         }
-        SyncStatusCenter.shared.reportPendingOffline(pending.count, domain: "split")
+        SyncStatusCenter.shared.reportPendingOffline(
+            pending.count,
+            memoryOnlyCount: memoryOnlySyncIds.count,
+            domain: "split"
+        )
     }
 
     deinit {
         groupRealtimeSubscription?.cancel()
         userRealtimeSubscription?.cancel()
+    }
+
+    /// Ends the signed-in user's Split session without deleting their
+    /// durable offline writes. Call this on sign-out before another account
+    /// can reuse the long-lived view model.
+    public func resetSession() {
+        // Invalidate callback guards before cancelling. A backend that races
+        // one final delivery during cancellation cannot repopulate old data.
+        userRealtimeUserId = nil
+        liveGroupId = nil
+
+        groupRealtimeSubscription?.cancel()
+        groupRealtimeSubscription = nil
+        userRealtimeSubscription?.cancel()
+        userRealtimeSubscription = nil
+
+        liveExpenseIds = []
+        liveSettlementIds = []
+        groupLiveError = nil
+        liveReconnectAttempts = 0
+
+        friends = []
+        groups = []
+        ledgerStore.replaceAll(expenses: [], settlements: [], changeEvents: [])
+        mutedGroupIds = []
+        memberProfiles = [:]
+        searchResults = []
+        isSearching = false
+
+        friendBalances = []
+        totalOwedToYou = 0
+        totalYouOwe = 0
+        owedByCurrency = [:]
+        oweByCurrency = [:]
+
+        // This is only the on-screen badge. The SplitWriteQueue itself is
+        // deliberately untouched so its owner can recover those writes.
+        pendingSyncIds = []
+        memoryOnlySyncIds = []
+        SyncStatusCenter.shared.reportPendingOffline(
+            0, memoryOnlyCount: 0, domain: "split"
+        )
+
+        isLoading = false
+        errorMessage = nil
+        cachedPaintSavedAt = nil
+        lastLoadAt = .distantPast
+        lastLoadedUserId = nil
+        lastFlushAttempt = .distantPast
+        reportedSymmetryBreaks = []
+        cachedActivityFeed = []
+        cachedActivityFeedRevision = -1
+        recentlyDeletedIds = [:]
+        netSettlementHealAttempts = []
+        inFlightExpenseSubmissions = []
     }
 
     // MARK: - Loading
@@ -237,11 +324,11 @@ public final class SplitViewModel {
         // last session from disk so groups, balances and activity draw
         // immediately while the network refresh runs behind the sync strip.
         if friends.isEmpty, groups.isEmpty, expenses.isEmpty, settlements.isEmpty,
-           let cached = SplitSnapshotCache.load(userId: userId) {
+           let cached = SplitSnapshotCache.load(userId: userId, store: snapshotStore) {
             friends = cached.friends
             groups = cached.groups
-            expenses = cached.expenses
-            settlements = cached.settlements
+            ledgerStore.expenses = cached.expenses
+            ledgerStore.settlements = cached.settlements
             mutedGroupIds = Set(cached.mutedGroupIds)
             recomputeBalances(currentUid: userId)
             // Stamp the paint with the snapshot's REAL age — cleared only
@@ -266,12 +353,30 @@ public final class SplitViewModel {
 
         var anyFailure = false
         if let value = try? await loadedFriends { friends = value } else { anyFailure = true }
-        if let value = try? await loadedExpenses { expenses = value } else { anyFailure = true }
-        if let value = try? await loadedSettlements { settlements = value } else { anyFailure = true }
         if let value = try? await loadedGroups { groups = value } else { anyFailure = true }
-        if let value = try? await loadedEvents { changeEvents = value }
+        // `changeEvents` is now a read-only view onto `ledgerStore` (see the
+        // property at the top of this type) — writes go to the store itself.
+        if let value = try? await loadedEvents { ledgerStore.changeEvents = value }
         if let muted = try? await service.mutedGroupIds(userId: userId) {
             mutedGroupIds = Set(muted)
+        }
+
+        // THE LEDGER MOVES AS ONE, OR NOT AT ALL.
+        //
+        // Bills and payments are two halves of the same arithmetic. Applying
+        // one without the other computes balances from fresh payments against
+        // a stale bill list — a WRONG number about money owed, shown with
+        // nothing but a "pull to refresh" note under it. That is worse than
+        // showing the previous answer for a few more seconds.
+        //
+        // So: both or neither. A partial ledger keeps the last coherent one
+        // and reports the failure.
+        let freshExpenses = try? await loadedExpenses
+        let freshSettlements = try? await loadedSettlements
+        if let freshExpenses, let freshSettlements {
+            ledgerStore.replaceAll(expenses: freshExpenses, settlements: freshSettlements)
+        } else {
+            anyFailure = true
         }
 
         // Group ledger pulls fail quietly per group (the tab still paints),
@@ -298,7 +403,8 @@ public final class SplitViewModel {
                 groups: groups,
                 expenses: expenses,
                 settlements: settlements,
-                mutedGroupIds: Array(mutedGroupIds)
+                mutedGroupIds: Array(mutedGroupIds),
+                store: snapshotStore
             )
             cachedPaintSavedAt = nil
         }
@@ -372,8 +478,8 @@ public final class SplitViewModel {
             mergedExpenses.append(contentsOf: result.expenses)
             mergedSettlements.append(contentsOf: result.settlements)
         }
-        expenses = Self.dedupedById(mergedExpenses).sorted { $0.createdAt > $1.createdAt }
-        settlements = Self.dedupedById(mergedSettlements).sorted { $0.createdAt > $1.createdAt }
+        ledgerStore.expenses = Self.dedupedById(mergedExpenses).sorted { $0.createdAt > $1.createdAt }
+        ledgerStore.settlements = Self.dedupedById(mergedSettlements).sorted { $0.createdAt > $1.createdAt }
         return fetched.contains { $0.failed }
     }
 
@@ -421,7 +527,7 @@ public final class SplitViewModel {
             for (uid, net) in map {
                 // Cross-group dust: edges from different groups can cancel
                 // to ~zero — a zero row is not a balance.
-                guard Self.magnitude(net) >= 0.01 else { continue }
+                guard Self.magnitude(net) >= Self.dust(currency) else { continue }
                 balances.append(FriendBalance(
                     friendUid: uid,
                     displayName: displayName(for: uid),
@@ -443,19 +549,22 @@ public final class SplitViewModel {
         totalOwedToYou = owed.values.reduce(0, +)
         totalYouOwe = owe.values.reduce(0, +)
 
-        #if DEBUG
         auditDoubleEntrySymmetry(currentUid: currentUid)
-        #endif
     }
 
-    #if DEBUG
-    /// DOUBLE-ENTRY TRIPWIRE, debug builds only: what I say you owe me must
-    /// be EXACTLY what you say I owe you — for every counterpart, every
-    /// currency, over the same docs. Every ledger-corruption bug this app
-    /// has ever shipped (double-counted payments, one-sided FX, currency
-    /// mixing) breaks this symmetry first. In production those bugs corrode
-    /// silently for weeks; here they stop the developer at the very
-    /// recompute that introduced them.
+    /// DOUBLE-ENTRY TRIPWIRE: what I say you owe me must be EXACTLY what you
+    /// say I owe you — for every counterpart, every currency, over the same
+    /// docs. Every ledger-corruption bug this app has ever shipped
+    /// (double-counted payments, one-sided FX, currency mixing) breaks this
+    /// symmetry first.
+    ///
+    /// In DEBUG it asserts, stopping the developer at the recompute that
+    /// introduced the break. In RELEASE it emits telemetry (once per
+    /// distinct break, throttled) instead of crashing — so the thing that
+    /// quietly flipped a balance now shows up in analytics the same day
+    /// rather than in a user's screenshot weeks later.
+    @ObservationIgnored private var reportedSymmetryBreaks: Set<String> = []
+
     private func auditDoubleEntrySymmetry(currentUid: String) {
         let mine = SplitBalanceCalculator.balancesByCurrency(
             currentUid: currentUid, expenses: expenses, settlements: settlements
@@ -466,14 +575,23 @@ public final class SplitViewModel {
                     currentUid: counterpartUid, expenses: expenses, settlements: settlements
                 )[currency]?[currentUid] ?? 0
                 let drift = abs(((net + theirs) as NSDecimalNumber).doubleValue)
-                assert(
-                    drift < 0.02,
+                guard drift >= 0.02 else { continue }
+                #if DEBUG
+                assertionFailure(
                     "Ledger symmetry broken with \(counterpartUid) in \(currency): mine \(net), theirs \(theirs)"
                 )
+                #else
+                // De-dup so one persistent break doesn't flood analytics.
+                let key = "\(counterpartUid)|\(currency)"
+                if reportedSymmetryBreaks.insert(key).inserted {
+                    AnalyticsTracker.shared.track(.splitLedgerAnomaly(
+                        kind: "double_entry_asymmetry", currency: currency
+                    ))
+                }
+                #endif
             }
         }
     }
-    #endif
 
     /// All currency balances with this friend (one per non-zero currency),
     /// largest first — for friend rows that may span multiple currencies.
@@ -522,7 +640,7 @@ public final class SplitViewModel {
             byCurrency[edge.currency, default: 0] += edge.netBalance
         }
         return byCurrency
-            .filter { Self.magnitude($0.value) >= 0.01 }
+            .filter { Self.magnitude($0.value) >= Self.dust($0.key) }
             .map { (currency: $0.key, net: $0.value) }
             .sorted { Self.magnitude($0.net) > Self.magnitude($1.net) }
     }
@@ -589,10 +707,15 @@ public final class SplitViewModel {
         }
     }
 
-    /// Bumped on EVERY ledger mutation (didSet on the arrays above).
-    /// Screens key cached derived snapshots off this instead of recomputing
-    /// balances/statements during body evaluation.
-    public private(set) var ledgerRevision: Int = 0
+    /// Bumped on EVERY ledger mutation — bills, payments and amendment slips
+    /// via `SplitLedger.revision`, plus group changes. Screens key cached
+    /// derived snapshots off this instead of recomputing balances and
+    /// statements during body evaluation.
+    ///
+    /// Combining the two counters by addition is safe for the only question
+    /// ever asked of it ("is this the same value as last time?"): both sides
+    /// are monotonic, so any mutation on either side changes the sum.
+    public var ledgerRevision: Int { ledgerStore.revision &+ groupsRevision }
 
     /// Every derived truth the group screen renders, computed ONCE per
     /// ledger mutation instead of once per section per body pass.
@@ -741,8 +864,8 @@ public final class SplitViewModel {
         if let full = try? await service.groupSettlements(groupId: group.id) {
             mergedSettlements.append(contentsOf: full.filter { !isRecentlyDeleted($0.id) })
         }
-        expenses = Self.dedupedById(mergedExpenses).sorted { $0.createdAt > $1.createdAt }
-        settlements = Self.dedupedById(mergedSettlements).sorted { $0.createdAt > $1.createdAt }
+        ledgerStore.expenses = Self.dedupedById(mergedExpenses).sorted { $0.createdAt > $1.createdAt }
+        ledgerStore.settlements = Self.dedupedById(mergedSettlements).sorted { $0.createdAt > $1.createdAt }
         recomputeBalances(currentUid: userId)
     }
 
@@ -779,29 +902,47 @@ public final class SplitViewModel {
         case .groups(let fresh):
             groups = fresh
         case .changeEvents(let fresh):
-            changeEvents = fresh
+            ledgerStore.changeEvents = fresh
         case .expenses(let fresh):
-            // Fresh wins for every doc it covers; docs the live query used
-            // to deliver but no longer does were deleted (or the user was
-            // taken off them) and must vanish; docs from other sources
-            // (group-room pulls, parked offline writes) are kept.
-            let freshIds = Set(fresh.map(\.id))
-            var merged = fresh
-            merged.append(contentsOf: expenses.filter {
-                !freshIds.contains($0.id) && !liveExpenseIds.contains($0.id)
-            })
-            expenses = Self.dedupedById(merged).sorted { $0.createdAt > $1.createdAt }
-            liveExpenseIds = freshIds
+            let result = Self.mergeLiveDelivery(
+                fresh: fresh, existing: expenses, previouslyLiveIds: liveExpenseIds
+            )
+            ledgerStore.expenses = result.merged
+            liveExpenseIds = result.liveIds
         case .settlements(let fresh):
-            let freshIds = Set(fresh.map(\.id))
-            var merged = fresh
-            merged.append(contentsOf: settlements.filter {
-                !freshIds.contains($0.id) && !liveSettlementIds.contains($0.id)
-            })
-            settlements = Self.dedupedById(merged).sorted { $0.createdAt > $1.createdAt }
-            liveSettlementIds = freshIds
+            let result = Self.mergeLiveDelivery(
+                fresh: fresh, existing: settlements, previouslyLiveIds: liveSettlementIds
+            )
+            ledgerStore.settlements = result.merged
+            liveSettlementIds = result.liveIds
         }
         recomputeBalances(currentUid: userId)
+    }
+
+    /// THE LIVE-MERGE CONTRACT, pure and testable. A live query re-delivers
+    /// the COMPLETE current answer for its slice, but the app's arrays also
+    /// hold docs from other sources (whole-room group pulls, offline-parked
+    /// writes, optimistic inserts still confirming). Merging them safely is
+    /// exactly the code most likely to break silently, so it lives here as a
+    /// pure function the tests pin:
+    ///   • fresh WINS for every id it carries (edits land),
+    ///   • an id the query USED to deliver but no longer does was deleted or
+    ///     de-scoped → it must vanish,
+    ///   • an id from another source (never in the live set) SURVIVES,
+    ///   • result is de-duped and newest-first.
+    ///
+    /// The rule itself now lives on `SplitLedger`, where it can be tested
+    /// without a view model. This stays as the entry point the existing
+    /// tests and call sites use.
+    static func mergeLiveDelivery<T: Identifiable & SplitTimestamped>(
+        fresh: [T],
+        existing: [T],
+        previouslyLiveIds: Set<T.ID>
+    ) -> (merged: [T], liveIds: Set<T.ID>) {
+        let result = SplitLedger.mergeLiveDelivery(
+            fresh: fresh, existing: existing, previouslyLiveIds: previouslyLiveIds
+        )
+        return (result.merged, result.liveIds)
     }
 
     public func startObservingGroup(userId: String, group: SplitGroup) {
@@ -932,26 +1073,28 @@ public final class SplitViewModel {
             $0.groupId == groupId && !snapshotExpenseIds.contains($0.id)
                 && ($0.createdAt > graceCutoff || pendingSyncIds.contains($0.id))
         }
-        expenses.removeAll { $0.groupId == groupId }
-        expenses.append(contentsOf: snapshot.expenses.filter { !isRecentlyDeleted($0.id) })
-        expenses.append(contentsOf: retainedExpenses)
-        expenses.sort { $0.createdAt > $1.createdAt }
-
         let snapshotSettlementIds = Set(snapshot.settlements.map(\.id))
         let retainedSettlements = settlements.filter {
             $0.groupId == groupId && !snapshotSettlementIds.contains($0.id)
                 && ($0.createdAt > graceCutoff || pendingSyncIds.contains($0.id))
         }
-        settlements.removeAll { $0.groupId == groupId }
-        settlements.append(contentsOf: snapshot.settlements.filter { !isRecentlyDeleted($0.id) })
-        settlements.append(contentsOf: retainedSettlements)
+
+        // One scoped swap for both collections: the snapshot is truth for
+        // this group, retained records ride along, every other group and
+        // ad-hoc record is untouched, and the result is deduped newest-first.
+        ledgerStore.replaceGroup(
+            groupId,
+            expenses: snapshot.expenses.filter { !isRecentlyDeleted($0.id) },
+            settlements: snapshot.settlements.filter { !isRecentlyDeleted($0.id) },
+            retainedExpenses: retainedExpenses,
+            retainedSettlements: retainedSettlements
+        )
 
         // A live snapshot arriving means we're connected — good moment to
         // land anything parked offline (throttled inside).
         if !pendingSyncIds.isEmpty {
             Task { await flushPendingWrites(userId: userId) }
         }
-        settlements.sort { $0.createdAt > $1.createdAt }
 
         groupLiveError = nil
         recomputeBalances(currentUid: userId)
@@ -1096,8 +1239,7 @@ public final class SplitViewModel {
             // net-zero-but-pairwise-open docs would otherwise be re-read as
             // pairwise debts, resurrecting balances the group itself called
             // settled (the Thailand ring, again).
-            expenses.removeAll { $0.groupId == groupId }
-            settlements.removeAll { $0.groupId == groupId }
+            ledgerStore.removeGroup(groupId)
             recomputeBalances(currentUid: userId)
             stopObservingGroup(groupId: groupId)
             return true
@@ -1298,7 +1440,7 @@ public final class SplitViewModel {
     /// accused.
     private func ledgerParticipants(of group: SplitGroup, in ledger: [PairKey: Decimal]) -> [String] {
         var uids = Set(group.memberUids)
-        for (key, net) in ledger where Self.magnitude(net) >= 0.01 {
+        for (key, net) in ledger where Self.magnitude(net) >= Self.dust(key.currency) {
             uids.insert(key.a)
             uids.insert(key.b)
         }
@@ -1315,7 +1457,7 @@ public final class SplitViewModel {
             var pairwise: [OpenGroupDebt] = []
             for (key, net) in ledger {
                 guard members.contains(key.a) || members.contains(key.b) else { continue }
-                guard abs((net as NSDecimalNumber).doubleValue) >= 0.01 else { continue }
+                guard Self.magnitude(net) >= Self.dust(key.currency) else { continue }
                 pairwise.append(OpenGroupDebt(
                     fromUid: net > 0 ? key.b : key.a,
                     toUid: net > 0 ? key.a : key.b,
@@ -1340,6 +1482,37 @@ public final class SplitViewModel {
         abs(NSDecimalNumber(decimal: value).doubleValue)
     }
 
+    /// THE DUST FLOOR, and it belongs to the CURRENCY — one smallest payable
+    /// unit, never a hardcoded 0.01.
+    ///
+    /// This engine and `SettlementSuggestionCalculator` have to agree about
+    /// what counts as an open position, because `isGroupSettled` reads the
+    /// engine's answer while `openDebts` routes simplified groups through the
+    /// matcher. They did not agree: everything here compared against 0.01
+    /// while the matcher had already moved to `SupportedCurrencies
+    /// .smallestUnit(for:)`. In yen that split the two apart — a trip paid
+    /// off to the last payable yen left ¥0.15 of FX dust, which the matcher
+    /// (floor ¥1) dropped and this engine (floor 0.01) kept. The debt list
+    /// went empty, `isGroupSettled` stayed false, and Close Trip, delete-group
+    /// and remove-member all refused forever over a debt no payment could
+    /// clear. Three-decimal currencies broke the other way: 0.01 is TEN fils,
+    /// so real KWD debts were erased from the ledger.
+    ///
+    /// Every dust test in this file goes through here. If you are comparing
+    /// money against a literal, you are reintroducing that bug.
+    private static func dust(_ currency: String) -> Double {
+        (SupportedCurrencies.smallestUnit(for: currency) as NSDecimalNumber).doubleValue
+    }
+
+    /// One member's net in ONE currency. Was a `"uid|currency"` string that
+    /// every caller had to split apart again — and callers that only wanted
+    /// the number silently lost the currency, which is how they ended up
+    /// comparing against a hardcoded floor.
+    private struct MemberCurrencyKey: Hashable {
+        let uid: String
+        let currency: String
+    }
+
     /// Deterministic order: biggest amount first, uid breaks ties — the
     /// same ledger always renders the same rows.
     /// Collapses each member's NET position into the fewest transfers that
@@ -1352,11 +1525,8 @@ public final class SplitViewModel {
     ) -> [OpenGroupDebt] {
         // Currencies never net against each other — no invented FX.
         var byCurrency: [String: [NetPosition]] = [:]
-        for (composite, net) in memberNets(from: ledger, members: members) {
-            let parts = composite.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2 else { continue }
-            let position = NetPosition(uid: String(parts[0]), net: net)
-            byCurrency[String(parts[1]), default: []].append(position)
+        for (key, net) in memberNets(from: ledger, members: members) {
+            byCurrency[key.currency, default: []].append(NetPosition(uid: key.uid, net: net))
         }
 
         // ONE MATCHER for the whole app: the consolidation-first algorithm
@@ -1369,13 +1539,13 @@ public final class SplitViewModel {
         var debts: [OpenGroupDebt] = []
         for (currency, entries) in byCurrency {
             var nets: [String: Decimal] = [:]
-            for entry in entries where Self.magnitude(entry.net) >= 0.01 {
+            for entry in entries where Self.magnitude(entry.net) >= Self.dust(currency) {
                 nets[entry.uid] = entry.net
             }
             guard !nets.isEmpty else { continue }
             for transfer in SettlementSuggestionCalculator.suggestTransfers(
                 netPositions: nets, currency: currency
-            ) where Self.magnitude(transfer.amount) >= 0.01 {
+            ) where Self.magnitude(transfer.amount) >= Self.dust(currency) {
                 debts.append(OpenGroupDebt(
                     fromUid: transfer.fromUid,
                     toUid: transfer.toUid,
@@ -1402,12 +1572,12 @@ public final class SplitViewModel {
             // PLUS anyone the ledger references, so the header and the debt
             // list can never disagree about a person who left.
             return memberNets(from: ledger, members: ledgerParticipants(of: group, in: ledger))
-                .allSatisfy { abs(($0.value as NSDecimalNumber).doubleValue) < 0.01 }
+                .allSatisfy { !Self.isOpen($0) }
         }
         let members = Set(group.memberUids)
         return ledger.allSatisfy { key, net in
             !(members.contains(key.a) || members.contains(key.b))
-                || abs((net as NSDecimalNumber).doubleValue) < 0.01
+                || Self.magnitude(net) < Self.dust(key.currency)
         }
     }
 
@@ -1426,23 +1596,36 @@ public final class SplitViewModel {
         let ledger = pairwiseLedger(for: group)
         if group.simplifyDebts == true {
             let nets = memberNets(from: ledger, members: [memberUid])
-            return nets.contains { abs(($0.value as NSDecimalNumber).doubleValue) >= 0.01 }
+            return nets.contains { Self.isOpen($0) }
         }
         return ledger.contains { key, net in
             (key.a == memberUid || key.b == memberUid)
-                && abs((net as NSDecimalNumber).doubleValue) >= 0.01
+                && Self.magnitude(net) >= Self.dust(key.currency)
         }
     }
 
     /// Per-(member, currency) NET positions from the pairwise map.
-    private func memberNets(from ledger: [PairKey: Decimal], members: [String]) -> [String: Decimal] {
+    private func memberNets(
+        from ledger: [PairKey: Decimal],
+        members: [String]
+    ) -> [MemberCurrencyKey: Decimal] {
         let wanted = Set(members)
-        var nets: [String: Decimal] = [:]   // "uid|currency" → net
+        var nets: [MemberCurrencyKey: Decimal] = [:]
         for (key, net) in ledger {
-            if wanted.contains(key.a) { nets["\(key.a)|\(key.currency)", default: 0] += net }
-            if wanted.contains(key.b) { nets["\(key.b)|\(key.currency)", default: 0] -= net }
+            if wanted.contains(key.a) {
+                nets[MemberCurrencyKey(uid: key.a, currency: key.currency), default: 0] += net
+            }
+            if wanted.contains(key.b) {
+                nets[MemberCurrencyKey(uid: key.b, currency: key.currency), default: 0] -= net
+            }
         }
         return nets
+    }
+
+    /// True when a per-(member, currency) net is real money — at least one
+    /// payable unit of ITS OWN currency.
+    private static func isOpen(_ entry: (key: MemberCurrencyKey, value: Decimal)) -> Bool {
+        magnitude(entry.value) >= dust(entry.key.currency)
     }
 
     public func isGroupMuted(_ groupId: String) -> Bool {
@@ -1508,12 +1691,12 @@ public final class SplitViewModel {
         let members = Set(group.memberUids)
         let pairwiseOpen = ledger.contains { key, net in
             (members.contains(key.a) || members.contains(key.b))
-                && Self.magnitude(net) >= 0.01
+                && Self.magnitude(net) >= Self.dust(key.currency)
         }
         guard pairwiseOpen else { return false }
 
         let netsSquare = memberNets(from: ledger, members: group.memberUids)
-            .allSatisfy { Self.magnitude($0.value) < 0.01 }
+            .allSatisfy { !Self.isOpen($0) }
         guard netsSquare else { return false }
 
         // Only on REAL evidence: at least one recorded payment. A ring of
@@ -1586,11 +1769,11 @@ public final class SplitViewModel {
             }
             groups.insert(group, at: 0)
             let existingExpenseIds = Set(expenses.map(\.id))
-            expenses.append(contentsOf: plan.expenses.filter { !existingExpenseIds.contains($0.id) })
-            expenses.sort { $0.createdAt > $1.createdAt }
+            ledgerStore.expenses.append(contentsOf: plan.expenses.filter { !existingExpenseIds.contains($0.id) })
+            ledgerStore.expenses.sort { $0.createdAt > $1.createdAt }
             let existingSettlementIds = Set(settlements.map(\.id))
-            settlements.append(contentsOf: plan.settlements.filter { !existingSettlementIds.contains($0.id) })
-            settlements.sort { $0.createdAt > $1.createdAt }
+            ledgerStore.settlements.append(contentsOf: plan.settlements.filter { !existingSettlementIds.contains($0.id) })
+            ledgerStore.settlements.sort { $0.createdAt > $1.createdAt }
             recomputeBalances(currentUid: userId)
             errorMessage = nil
             AnalyticsTracker.shared.track(.splitwiseImported(
@@ -1830,7 +2013,10 @@ public final class SplitViewModel {
         defer { inFlightExpenseSubmissions.remove(submissionKey) }
 
         let resolvedSplits = splits.isEmpty
-            ? SplitExpense.equalSplit(amount: amount, participants: participants, payer: paidBy)
+            ? SplitExpense.equalSplit(
+                amount: amount, participants: participants, payer: paidBy,
+                currencyCode: currency
+              )
             : splits
 
         // No negative shares: a below-zero share can pass the sum check by
@@ -1843,7 +2029,11 @@ public final class SplitViewModel {
 
         // Custom splits must add up.
         let total = resolvedSplits.values.reduce(Decimal(0), +)
-        guard abs(((total - amount) as NSDecimalNumber).doubleValue) < 0.01 else {
+        // Tolerance is ONE payable unit of the expense's own currency: a
+        // difference smaller than that is unrepresentable rounding, anything
+        // at or above it is a real discrepancy. A flat 0.01 let a KWD bill
+        // lose nine fils and rejected whole-yen JPY rounding.
+        guard Self.magnitude(total - amount) < Self.dust(currency) else {
             errorMessage = "Shares don't add up to the total."
             return false
         }
@@ -1873,7 +2063,8 @@ public final class SplitViewModel {
             groupId: groupId,
             createdBy: userId,
             settlementCurrency: settlementCurrency,
-            fxRateToSettlement: frozenRate
+            fxRateToSettlement: frozenRate,
+            revision: 1
         )
 
         do {
@@ -1881,7 +2072,7 @@ public final class SplitViewModel {
             // Insert-if-absent: the group's live listener may have already
             // delivered this doc — a second copy would double every share.
             if !expenses.contains(where: { $0.id == expense.id }) {
-                expenses.insert(expense, at: 0)
+                ledgerStore.expenses.insert(expense, at: 0)
             }
             recomputeBalances(currentUid: userId)
             errorMessage = nil
@@ -1892,16 +2083,31 @@ public final class SplitViewModel {
             ))
             return true
         } catch {
-            // OFFLINE TRIP MODE: no signal doesn't lose the bill. It stays
-            // in the ledger with a "will sync" badge and parks on disk.
+            // OFFLINE TRIP MODE: no signal doesn't lose the bill. Keep it
+            // locally when the queue accepts it, while being honest if disk
+            // persistence is unavailable.
             if isLikelyOfflineError(error) {
                 if !expenses.contains(where: { $0.id == expense.id }) {
-                    expenses.insert(expense, at: 0)
+                    ledgerStore.expenses.insert(expense, at: 0)
                 }
-                await parkOffline(userId: userId, write: SplitPendingWrite(userId: userId, expense: expense))
+                let queueResult = await parkOffline(
+                    userId: userId,
+                    write: SplitPendingWrite(userId: userId, expense: expense)
+                )
                 recomputeBalances(currentUid: userId)
-                errorMessage = nil
-                return true
+                switch queueResult {
+                case .persisted, .alreadyDurable:
+                    errorMessage = nil
+                    return true
+                case .memoryOnly:
+                    errorMessage = "This is only kept in memory and will be lost if the app closes. Keep SpendWise open until you're online."
+                    return true
+                case .rejected:
+                    ledgerStore.expenses.removeAll { $0.id == expense.id }
+                    recomputeBalances(currentUid: userId)
+                    errorMessage = "This couldn't be queued for sync. Try again when you're online."
+                    return false
+                }
             }
             errorMessage = Self.userFacingMessage(from: error)
             return false
@@ -1958,13 +2164,23 @@ public final class SplitViewModel {
             errorMessage = "Enter a valid amount."
             return false
         }
+        // Same one-seat-per-person rule `addExpense` applies. This path had no
+        // dedupe: its only caller happens to pass set-derived input, so it was
+        // never reachable — but the two write paths disagreeing on a money
+        // invariant is exactly the kind of asymmetry that becomes a live bug
+        // the first time someone wires up a new caller.
+        var seenUids = Set<String>()
+        let participants = participants.filter { seenUids.insert($0).inserted }
         guard participants.count >= 2 else {
             errorMessage = "Pick at least one friend to split with."
             return false
         }
 
         let resolvedSplits = splits.isEmpty
-            ? SplitExpense.equalSplit(amount: amount, participants: participants, payer: paidBy)
+            ? SplitExpense.equalSplit(
+                amount: amount, participants: participants, payer: paidBy,
+                currencyCode: currency
+              )
             : splits
 
         // Same negative-share door as addExpense — edits are writes too.
@@ -1974,7 +2190,11 @@ public final class SplitViewModel {
         }
 
         let total = resolvedSplits.values.reduce(Decimal(0), +)
-        guard abs(((total - amount) as NSDecimalNumber).doubleValue) < 0.01 else {
+        // Tolerance is ONE payable unit of the expense's own currency: a
+        // difference smaller than that is unrepresentable rounding, anything
+        // at or above it is a real discrepancy. A flat 0.01 let a KWD bill
+        // lose nine fils and rejected whole-yen JPY rounding.
+        guard Self.magnitude(total - amount) < Self.dust(currency) else {
             errorMessage = "Shares don't add up to the total."
             return false
         }
@@ -2006,14 +2226,16 @@ public final class SplitViewModel {
             createdBy: original.createdBy,
             createdAt: original.createdAt,
             settlementCurrency: settlementCurrency,
-            fxRateToSettlement: frozenRate
+            fxRateToSettlement: frozenRate,
+            revision: original.resolvedRevision + 1
         )
 
         do {
             try await service.updateSplitExpense(updated)
-            if let index = expenses.firstIndex(where: { $0.id == expenseId }) {
-                expenses[index] = updated
-            }
+            // `upsert` rather than index assignment: `expenses` is a read-only
+            // view onto `ledgerStore`, and upsert also re-applies the canonical
+            // dedupe-and-order rules instead of trusting a stale index.
+            ledgerStore.upsert(expense: updated)
             recomputeBalances(currentUid: userId)
             errorMessage = nil
             // Bridge reconciliation: if a personal expense is linked to this
@@ -2046,7 +2268,7 @@ public final class SplitViewModel {
         do {
             try await service.deleteSplitExpense(id: expenseId)
             markDeleted(expenseId)
-            expenses.removeAll { $0.id == expenseId }
+            ledgerStore.expenses.removeAll { $0.id == expenseId }
             recomputeBalances(currentUid: userId)
             // Bridge reconciliation: the split record is gone — any personal
             // expense linked to it must unlink so budgets count the full
@@ -2113,7 +2335,7 @@ public final class SplitViewModel {
             errorMessage = "This payment involves someone who has since left the group, so it can't be deleted."
             return false
         }
-        settlements.remove(at: index)
+        ledgerStore.settlements.remove(at: index)
         markDeleted(settlementId)
         recomputeBalances(currentUid: userId)
         errorMessage = nil
@@ -2125,7 +2347,7 @@ public final class SplitViewModel {
         } catch {
             recentlyDeletedIds[settlementId] = nil
             if !settlements.contains(where: { $0.id == settlementId }) {
-                settlements.insert(settlement, at: min(index, settlements.count))
+                ledgerStore.settlements.insert(settlement, at: min(index, settlements.count))
             }
             recomputeBalances(currentUid: userId)
             errorMessage = Self.userFacingMessage(from: error)
@@ -2164,7 +2386,7 @@ public final class SplitViewModel {
                     nets[debt.currency, default: 0] -= debt.amount
                 }
             }
-            return nets.filter { Self.magnitude($0.value) >= 0.01 }
+            return nets.filter { Self.magnitude($0.value) >= Self.dust($0.key) }
         }
         let byCurrency = SplitBalanceCalculator.balancesByCurrency(
             currentUid: currentUid,
@@ -2173,7 +2395,7 @@ public final class SplitViewModel {
         )
         var nets: [String: Decimal] = [:]
         for (currency, map) in byCurrency {
-            if let net = map[friendUid], Self.magnitude(net) >= 0.01 {
+            if let net = map[friendUid], Self.magnitude(net) >= Self.dust(currency) {
                 nets[currency] = net
             }
         }
@@ -2370,7 +2592,7 @@ public final class SplitViewModel {
         }
 
         return (expenseLines + settlementLines)
-            .filter { abs(($0.amount as NSDecimalNumber).doubleValue) >= 0.01 }
+            .filter { Self.magnitude($0.amount) >= Self.dust($0.currency) }
             .sorted { $0.date > $1.date }
     }
 
@@ -2397,7 +2619,7 @@ public final class SplitViewModel {
             let edge = scopedNetsByCurrency(
                 with: friendUid, currentUid: currentUid, scope: group.id
             )[currency] ?? 0
-            guard Self.magnitude(edge) >= 0.01 else { continue }
+            guard Self.magnitude(edge) >= Self.dust(currency) else { continue }
             lines.append(BalanceExplanationLine(
                 id: "net-edge-\(group.id)-\(friendUid)-\(currency)",
                 kind: .netEdge,
@@ -2497,7 +2719,7 @@ public final class SplitViewModel {
         }
 
         return (expenseLines + settlementLines)
-            .filter { abs(($0.amount as NSDecimalNumber).doubleValue) >= 0.01 }
+            .filter { Self.magnitude($0.amount) >= Self.dust($0.currency) }
             .sorted { $0.date > $1.date }
     }
 
@@ -2506,11 +2728,40 @@ public final class SplitViewModel {
     /// it's distributed across the group / non-group ledgers that carry the
     /// debt, largest first — so every screen agrees the moment it's recorded.
     @discardableResult
+    /// What is actually outstanding with this friend in `currency`, as a
+    /// positive magnitude. Nil when nothing is owed either way.
+    ///
+    /// Callers use this to detect an overpayment BEFORE recording it, so the
+    /// user can be asked rather than surprised — see `settleWithFriend`.
+    public func outstandingBalance(
+        userId: String,
+        friendUid: String,
+        currency: String
+    ) -> Decimal? {
+        let net = scopes(with: friendUid)
+            .map { scopedNet(with: friendUid, currentUid: userId, scope: $0, currency: currency) }
+            .reduce(Decimal(0), +)
+        return net == 0 ? nil : abs(net)
+    }
+
+    /// Records a payment against this friend's balance.
+    ///
+    /// CAPPED BY DEFAULT. The amount is clamped to what is actually
+    /// outstanding unless `allowingOverpayment` is true. Overpaying is real
+    /// ("no change, take 500") and stays possible — but it has to be asked
+    /// for, because the failure mode of the uncapped version was a typo:
+    /// entering 999 instead of 9.99 against a 20 debt silently recorded 999,
+    /// cleared the 20, and left the friend owing 979 in the other direction
+    /// with nothing on screen to say a reversal had happened.
+    ///
+    /// The UI calls `outstandingBalance` first and confirms when the entered
+    /// amount exceeds it, then re-calls with `allowingOverpayment: true`.
     public func settleWithFriend(
         userId: String,
         friendUid: String,
         amount requestedAmount: Decimal,
-        currency: String
+        currency: String,
+        allowingOverpayment: Bool = false
     ) async -> Bool {
         // A payment settles ONE currency at a time (the balance being cleared).
         // Within that currency it's spread across the scopes that carry the
@@ -2526,13 +2777,16 @@ public final class SplitViewModel {
         }
 
         let theyPayYou = overall > 0
-        // No cap: paying above the balance is normal life ("no change,
-        // take 500"). The debt clears scope by scope; any surplus lands as
-        // one friend-level settlement, flipping who owes whom.
         var remaining = max(requestedAmount, 0)
         guard remaining > 0 else {
             errorMessage = "Enter a valid amount."
             return false
+        }
+        // Clamp unless the caller has explicitly confirmed an overpayment.
+        // Uncapped, a mistyped amount flipped the balance silently; the
+        // surplus is still allowed, it just has to be deliberate.
+        if !allowingOverpayment {
+            remaining = min(remaining, abs(overall))
         }
 
         let targets = positions
@@ -2611,19 +2865,20 @@ public final class SplitViewModel {
         groups[index].closedAt = Date()
         groups[index].closedBy = userId
 
-        Task { [service] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await service.setGroupStatus(id: groupId, closed: true, actorUid: userId)
-                }
-            } catch {
-                if let currentIndex = groups.firstIndex(where: { $0.id == groupId }) {
-                    groups[currentIndex] = previous
-                }
-                errorMessage = "Couldn't close the group. Try again in a moment."
+        // AWAITED, NOT DETACHED — see SavingsGoalViewModel. Callers
+        // treat this Bool as confirmation that the group changed.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await service.setGroupStatus(id: groupId, closed: true, actorUid: userId)
             }
+            return true
+        } catch {
+            if let currentIndex = groups.firstIndex(where: { $0.id == groupId }) {
+                groups[currentIndex] = previous
+            }
+            errorMessage = "Couldn't close the group. Try again in a moment."
+            return false
         }
-        return true
     }
 
     @discardableResult
@@ -2639,19 +2894,20 @@ public final class SplitViewModel {
         groups[index].closedAt = nil
         groups[index].closedBy = nil
 
-        Task { [service] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await service.setGroupStatus(id: groupId, closed: false, actorUid: userId)
-                }
-            } catch {
-                if let currentIndex = groups.firstIndex(where: { $0.id == groupId }) {
-                    groups[currentIndex] = previous
-                }
-                errorMessage = "Couldn't reopen the group. Try again in a moment."
+        // AWAITED, NOT DETACHED — see SavingsGoalViewModel. Callers
+        // treat this Bool as confirmation that the group changed.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await service.setGroupStatus(id: groupId, closed: false, actorUid: userId)
             }
+            return true
+        } catch {
+            if let currentIndex = groups.firstIndex(where: { $0.id == groupId }) {
+                groups[currentIndex] = previous
+            }
+            errorMessage = "Couldn't reopen the group. Try again in a moment."
+            return false
         }
-        return true
     }
 
     /// A settlement's id derived from its content + a 10-second time bucket.
@@ -2799,7 +3055,7 @@ public final class SplitViewModel {
         guard !docs.isEmpty else { return true }
         var insertedIds: Set<String> = []
         for doc in docs where !settlements.contains(where: { $0.id == doc.id }) {
-            settlements.insert(doc, at: 0)
+            ledgerStore.settlements.insert(doc, at: 0)
             insertedIds.insert(doc.id)
         }
         recomputeBalances(currentUid: userId)
@@ -2825,20 +3081,65 @@ public final class SplitViewModel {
             }
             return true
         } catch {
-            // OFFLINE TRIP MODE: a payment recorded without signal stays
-            // recorded — parked on disk, badged, synced on reconnect.
+            // OFFLINE TRIP MODE: an accepted payment stays recorded and is
+            // badged for reconnect. Memory-only acceptance gets an explicit
+            // warning; rejected writes are rolled back.
             if isLikelyOfflineError(error) {
+                var memoryOnly = false
+                var rejectedIds = Set<String>()
                 for doc in toWrite {
-                    await parkOffline(userId: userId, write: SplitPendingWrite(userId: userId, settlement: doc))
+                    let queueResult = await parkOffline(
+                        userId: userId,
+                        write: SplitPendingWrite(userId: userId, settlement: doc)
+                    )
+                    switch queueResult {
+                    case .persisted, .alreadyDurable:
+                        break
+                    case .memoryOnly:
+                        memoryOnly = true
+                    case .rejected:
+                        rejectedIds.insert(doc.id)
+                    }
                 }
-                errorMessage = nil
+                if !rejectedIds.isEmpty {
+                    ledgerStore.settlements.removeAll { rejectedIds.contains($0.id) }
+                    recomputeBalances(currentUid: userId)
+                    errorMessage = "This couldn't be queued for sync. Try again when you're online."
+                    return false
+                }
+                errorMessage = memoryOnly
+                    ? "This is only kept in memory and will be lost if the app closes. Keep SpendWise open until you're online."
+                    : nil
                 return true
             }
-            settlements.removeAll { insertedIds.contains($0.id) }
+            ledgerStore.settlements.removeAll { insertedIds.contains($0.id) }
             recomputeBalances(currentUid: userId)
             errorMessage = Self.userFacingMessage(from: error)
+            // VISIBILITY: settle failure rate was invisible until someone
+            // complained. Tag by scope + a coarse reason so the dashboard
+            // can tell a permission wall from a transient network error.
+            AnalyticsTracker.shared.track(.splitSettleFailed(
+                scope: toWrite.contains { $0.groupId != nil } ? "group" : "friend",
+                reason: Self.failureReasonTag(from: error)
+            ))
             return false
         }
+    }
+
+    /// Coarse, PII-free bucket for a failed write — enough to triage on a
+    /// dashboard without logging anyone's data.
+    private static func failureReasonTag(from error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == "FIRFirestoreErrorDomain" {
+            switch ns.code {
+            case 7: return "permission_denied"
+            case 5: return "not_found"
+            case 8: return "resource_exhausted"
+            case 4, 14: return "unavailable"
+            default: return "firestore_\(ns.code)"
+            }
+        }
+        return "other"
     }
 
     /// Suggested transfers that would zero out the current user's balances.

@@ -25,7 +25,13 @@ public final class SyncStatusCenter {
     /// instead of clobbering each other.
     public private(set) var pendingOfflineCount = 0
 
+    /// Pending mutations that exist only in process memory because the
+    /// queue could not reach disk. These must never be described as safely
+    /// saved: terminating the app before sync would lose them.
+    public private(set) var pendingMemoryOnlyCount = 0
+
     private var pendingByDomain: [String: Int] = [:]
+    private var memoryOnlyByDomain: [String: Int] = [:]
 
     public init() {}
 
@@ -44,8 +50,15 @@ public final class SyncStatusCenter {
         return try await operation()
     }
 
-    public func reportPendingOffline(_ count: Int, domain: String = "expenses") {
-        pendingByDomain[domain] = max(0, count)
+    public func reportPendingOffline(
+        _ count: Int,
+        memoryOnlyCount: Int = 0,
+        domain: String = "expenses"
+    ) {
+        let pending = max(0, count)
+        pendingByDomain[domain] = pending
+        memoryOnlyByDomain[domain] = min(max(0, memoryOnlyCount), pending)
         pendingOfflineCount = pendingByDomain.values.reduce(0, +)
+        pendingMemoryOnlyCount = memoryOnlyByDomain.values.reduce(0, +)
     }
 }

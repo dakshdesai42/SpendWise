@@ -28,7 +28,11 @@ struct BudgetSmartSetupTests {
             budgetService: budgetStub,
             expensesService: expensesStub,
             referenceDateProvider: { Date(timeIntervalSince1970: 0) }
-        )
+        ,
+            // Isolated: the default is the process-global bus, so a
+            // view model here would receive expense mutations broadcast by
+            // every other suite running concurrently.
+            eventBus: AppEventBus())
     }
 
     // MARK: - friendlyCeil

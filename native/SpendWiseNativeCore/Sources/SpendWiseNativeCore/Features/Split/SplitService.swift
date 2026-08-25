@@ -10,9 +10,12 @@ import Foundation
 
 /// Cancellable live backend subscription. Core owns only this tiny abstraction;
 /// Firebase's concrete ListenerRegistration stays in the host app target.
-public protocol SplitRealtimeSubscription: Sendable {
-    func cancel()
-}
+///
+/// Refines the app-wide `LiveSubscription` (see `Services/LiveQuery.swift`)
+/// and adds nothing to it — the two were the same idea under different names
+/// once personal expenses gained a live feed of their own. Existing
+/// conformers satisfy it unchanged.
+public protocol SplitRealtimeSubscription: LiveSubscription {}
 
 public struct SplitGroupRealtimeSnapshot: Equatable, Sendable {
     /// nil means the group document disappeared or is no longer readable.

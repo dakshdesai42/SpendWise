@@ -75,6 +75,19 @@ public struct WidgetSnapshotData: Codable, Sendable, Equatable {
     public var weekBars: [Decimal]?
     public var quickAdds: [WidgetQuickAdd]?
     public var pendingQueuedCount: Int?
+    /// Whether the Lock Screen accessories should hide their amounts while
+    /// the device is locked. Mirrors the app's Face ID app-lock preference,
+    /// which lives in `UserDefaults.standard` and so is invisible to the
+    /// widget process — it has to travel in the snapshot.
+    ///
+    /// Optional, and read through `shouldRedactOnLockScreen`, so a snapshot
+    /// written by an older build still decodes.
+    public var redactOnLockScreen: Bool?
+
+    /// Defaults to redacting. An absent value means a snapshot from a build
+    /// that predates this flag, and for money on a Lock Screen the safe
+    /// reading of "unknown" is to cover it up.
+    public var shouldRedactOnLockScreen: Bool { redactOnLockScreen ?? true }
 
     public init(
         totalSpent: Decimal,
@@ -91,7 +104,8 @@ public struct WidgetSnapshotData: Codable, Sendable, Equatable {
         momPercentChange: Double? = nil,
         weekBars: [Decimal]? = nil,
         quickAdds: [WidgetQuickAdd]? = nil,
-        pendingQueuedCount: Int? = nil
+        pendingQueuedCount: Int? = nil,
+        redactOnLockScreen: Bool? = nil
     ) {
         self.totalSpent = totalSpent
         self.totalIncome = totalIncome
@@ -108,6 +122,7 @@ public struct WidgetSnapshotData: Codable, Sendable, Equatable {
         self.weekBars = weekBars
         self.quickAdds = quickAdds
         self.pendingQueuedCount = pendingQueuedCount
+        self.redactOnLockScreen = redactOnLockScreen
     }
 
     public static let appGroupID = "group.com.spendwise42.app"

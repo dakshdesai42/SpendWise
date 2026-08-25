@@ -14,30 +14,46 @@ import Foundation
 // recompute from the cached ledger, so what paints is real, not a screenshot.
 // Cleared on sign-out alongside the other caches.
 public enum SplitSnapshotCache {
-    private static let key = "spendwise.split.snapshot"
+    private static let cache = SnapshotCache<Snapshot>(key: "spendwise.split.snapshot")
     // Enough for every Split surface (groups, who-owes-who, recent activity
     // preview) without serializing a power user's entire multi-year history.
     private static let maxExpenses = 400
     private static let maxSettlements = 400
 
-    public struct Snapshot: Codable {
+    public struct Snapshot: Codable, Sendable {
         public let userId: String
         public let friends: [SplitFriend]
         public let groups: [SplitGroup]
         public let expenses: [SplitExpense]
         public let settlements: [SplitSettlement]
+        /// Counts before the on-disk bounds were applied. Balance hydration is
+        /// safe only when every source row made it into the cached arrays.
+        public let sourceExpenseCount: Int
+        public let sourceSettlementCount: Int
         public let mutedGroupIds: [String]
         public let savedAt: Date
+
+        fileprivate var containsCompleteLedger: Bool {
+            sourceExpenseCount == expenses.count
+                && sourceSettlementCount == settlements.count
+        }
     }
 
     public static func load(
         userId: String,
-        defaults: UserDefaults = .standard
+        store: SnapshotStore
     ) -> Snapshot? {
-        guard !userId.isEmpty,
-              let data = defaults.data(forKey: key),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
-              snapshot.userId == userId else {
+        guard !userId.isEmpty else { return nil }
+        guard let snapshot = cache.load(from: store, matching: { $0.userId == userId }) else {
+            return nil
+        }
+
+        // A recent slice is useful for activity previews, but it is not a
+        // ledger: hydrating balances from it can silently show the wrong debt.
+        // Purge only after the ownership predicate matched, so asking for a
+        // different account never destroys the rightful owner's snapshot.
+        guard snapshot.containsCompleteLedger else {
+            cache.clear(store)
             return nil
         }
         return snapshot
@@ -50,7 +66,7 @@ public enum SplitSnapshotCache {
         expenses: [SplitExpense],
         settlements: [SplitSettlement],
         mutedGroupIds: [String],
-        defaults: UserDefaults = .standard
+        store: SnapshotStore
     ) {
         guard !userId.isEmpty else { return }
         let snapshot = Snapshot(
@@ -60,15 +76,18 @@ public enum SplitSnapshotCache {
             // Newest first, bounded — the recent slice is all any surface needs.
             expenses: Array(expenses.sorted { $0.createdAt > $1.createdAt }.prefix(maxExpenses)),
             settlements: Array(settlements.sorted { $0.createdAt > $1.createdAt }.prefix(maxSettlements)),
+            // Always write the pre-cap counts. If this load grew beyond either
+            // bound, the incomplete marker must replace an older complete cache
+            // rather than leave stale balances eligible for the next launch.
+            sourceExpenseCount: expenses.count,
+            sourceSettlementCount: settlements.count,
             mutedGroupIds: mutedGroupIds,
             savedAt: Date()
         )
-        if let data = try? JSONEncoder().encode(snapshot) {
-            defaults.set(data, forKey: key)
-        }
+        cache.save(snapshot, to: store)
     }
 
-    public static func clear(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: key)
+    public static func clear(store: SnapshotStore) {
+        cache.clear(store)
     }
 }

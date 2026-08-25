@@ -486,7 +486,7 @@ struct SplitGroupDetailView: View {
                                         )
                                     }
                                 }
-                                #if canImport(ActivityKit)
+                                #if os(iOS)
                                 if liveGroup.kind == .trip, !liveGroup.isClosed, TripLiveActivityController.isSupported {
                                     Button {
                                         toggleTripLiveActivity()
@@ -671,7 +671,7 @@ struct SplitGroupDetailView: View {
                 }
                 .onChange(of: groupActivityIDs) { _, ids in
                     handleActivityIDsChanged(ids)
-                    #if canImport(ActivityKit)
+                    #if os(iOS)
                     TripLiveActivityController.syncIfActive(
                         groupId: liveGroup.id,
                         snapshot: tripActivitySnapshot()
@@ -852,13 +852,6 @@ struct SplitGroupDetailView: View {
                     Text(CurrencyFormatter.format(abs(entry.net), currencyCode: code))
                         .font(SpendWiseFont.heroAmountCompact)
                         .foregroundStyle(tint)
-                        // Midnight Blue signature: money glows on the navy
-                        // night (clear in light mode).
-                        .spendWiseAccentGlow(
-                            owed ? SpendWiseColors.moneyGlowPositive : SpendWiseColors.moneyGlowNegative,
-                            radius: 18,
-                            opacity: 1
-                        )
                         .contentTransition(.numericText())
                         .minimumScaleFactor(0.6)
                         .lineLimit(1)
@@ -912,6 +905,7 @@ struct SplitGroupDetailView: View {
                 .font(SpendWiseFont.moneyCallout.monospacedDigit().weight(.bold))
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .contentTransition(.numericText())
 
             if let caption = stat.caption {
@@ -1844,13 +1838,13 @@ struct SplitGroupDetailView: View {
         HapticFeedback.medium()
         if TripModeStore.shared.isActive(liveGroup.id) {
             TripModeStore.shared.setActive(nil)
-            #if canImport(ActivityKit)
+            #if os(iOS)
             TripLiveActivityController.end(groupId: liveGroup.id)
             #endif
             toastManager?.show("Trip Mode ended", style: .info)
         } else {
             TripModeStore.shared.setActive(liveGroup.id)
-            #if canImport(ActivityKit)
+            #if os(iOS)
             if TripLiveActivityController.isSupported {
                 TripLiveActivityController.start(
                     groupId: liveGroup.id,
@@ -1867,7 +1861,7 @@ struct SplitGroupDetailView: View {
 
     // MARK: - Trip Live Activity
 
-    #if canImport(ActivityKit)
+    #if os(iOS)
     private func tripActivitySnapshot() -> TripLiveActivityController.Snapshot {
         let summary = GroupSummaryCalculator.summarize(
             group: liveGroup, expenses: viewModel.expenses, fallbackCurrency: currencyCode
@@ -1959,11 +1953,13 @@ struct SplitGroupDetailView: View {
                 .font(SpendWiseFont.caption)
                 .foregroundStyle(SpendWiseColors.textSecondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
             DottedLeader()
             Text(CurrencyFormatter.format(amount, currencyCode: code))
                 .font(SpendWiseFont.moneyCallout)
                 .foregroundStyle(tint)
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .contentTransition(.numericText())
         }
         .accessibilityElement(children: .combine)
@@ -2213,7 +2209,7 @@ struct SplitGroupDetailView: View {
                         viewModelError: { viewModel.errorMessage }
                     )
                 } label: {
-                    Text("Reopen")
+                    Text(actions.isRunning("reopen-\(liveGroup.id)") ? "Reopening…" : "Reopen")
                         .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.accentBlue)
                         .padding(.horizontal, SpendWiseSpacing.lg)
@@ -2222,6 +2218,9 @@ struct SplitGroupDetailView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.spendWiseTappable)
+                // The runner already blocks re-entry; disabling makes it
+                // visible so the button reads as "working", not dead.
+                .disabled(actions.isRunning("reopen-\(liveGroup.id)"))
             }
         }
         .padding(.horizontal, 14)

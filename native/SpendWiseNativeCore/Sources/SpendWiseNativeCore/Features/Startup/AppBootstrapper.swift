@@ -4,8 +4,12 @@ import Foundation
 public final class AppBootstrapper {
     private let stateStore: AppStateStore
     private let authService: AuthService
-    private let userDefaults: UserDefaults
-    private let cacheKey = "spendwise.startup.cachedProfile"
+    /// The cached profile holds the signed-in account's display name, email
+    /// and currency, so it goes in the same protected, backup-excluded store
+    /// as the other read caches rather than in `UserDefaults`.
+    private let snapshotStore: SnapshotStore
+    private static let cacheKey = "spendwise.startup.cachedProfile"
+    private static let profileCache = SnapshotCache<CachedProfile>(key: cacheKey)
 
     public private(set) var snapshot: StartupSnapshot?
 
@@ -16,11 +20,11 @@ public final class AppBootstrapper {
         recurringService: RecurringService,
         budgetService: BudgetService,
         goalsService: GoalsService,
-        userDefaults: UserDefaults = .standard
+        snapshotStore: SnapshotStore
     ) {
         self.stateStore = stateStore
         self.authService = authService
-        self.userDefaults = userDefaults
+        self.snapshotStore = snapshotStore
     }
 
     public func bootstrap(month: String) async {
@@ -32,8 +36,10 @@ public final class AppBootstrapper {
             guard let userId = try await authService.currentUserId() else {
                 snapshot = nil
                 clearCachedProfile()
-                DashboardSnapshotCache.clear()
-                SplitSnapshotCache.clear()
+                // The bootstrapper's OWN store, not the process-global one —
+                // which is the whole point of it being injected.
+                DashboardSnapshotCache.clear(store: snapshotStore)
+                SplitSnapshotCache.clear(store: snapshotStore)
                 stateStore.setPhase(.authRequired)
                 return
             }
@@ -89,28 +95,36 @@ public final class AppBootstrapper {
 
     // MARK: - Profile cache (App Group not needed; per-device launch cache)
 
-    private struct CachedProfile: Codable {
+    struct CachedProfile: Codable, Sendable {
         let userId: String
         let profile: UserProfile
     }
 
     private func cachedProfile(for userId: String) -> UserProfile? {
-        guard let data = userDefaults.data(forKey: cacheKey),
-              let cached = try? JSONDecoder().decode(CachedProfile.self, from: data),
-              cached.userId == userId else {
-            return nil
-        }
-        return cached.profile
+        Self.profileCache
+            .load(from: snapshotStore) { $0.userId == userId }?
+            .profile
     }
 
     private func persistProfile(_ profile: UserProfile, for userId: String) {
-        if let data = try? JSONEncoder().encode(CachedProfile(userId: userId, profile: profile)) {
-            userDefaults.set(data, forKey: cacheKey)
-        }
+        Self.profileCache.save(
+            CachedProfile(userId: userId, profile: profile),
+            to: snapshotStore
+        )
     }
 
     private func clearCachedProfile() {
-        userDefaults.removeObject(forKey: cacheKey)
+        Self.profileCache.clear(snapshotStore)
+    }
+
+    /// Erase the launch profile cache without needing a bootstrapper instance.
+    ///
+    /// Sign-out happens far away from startup, but it is exactly when this
+    /// cache must die: it holds the previous account's display name, email and
+    /// currency, and it otherwise survives on disk until the next cold launch
+    /// discovers there is no session.
+    public static func clearCachedProfile(store: SnapshotStore) {
+        profileCache.clear(store)
     }
 
     private static func userFacingMessage(from error: Error) -> String {

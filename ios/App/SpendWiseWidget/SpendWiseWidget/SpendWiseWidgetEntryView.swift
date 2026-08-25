@@ -44,18 +44,30 @@ struct SpendWiseWidgetEntryView: View {
     var body: some View {
         switch family {
         case .systemSmall:
-            smallWidget
+            smallFocused
                 .widgetURL(URL(string: "spendwise://add"))
         case .systemMedium:
-            mediumWidget
+            mediumFocused
         case .systemLarge:
             largeWidget
+        // LOCK SCREEN: these render on a locked device.
+        //
+        // `.privacySensitive()` asks the system to redact the content while
+        // the phone is locked. Without it, spend, remaining budget and
+        // safe-to-spend were readable by anyone holding the phone — which
+        // went straight around the app's own Face ID lock, whose usage string
+        // promises "only you can see your finances".
+        //
+        // Gated on that same preference (carried in the snapshot, since the
+        // widget process cannot read the app's UserDefaults): users who turned
+        // the lock on get redaction, users who did not keep their glanceable
+        // numbers.
         case .accessoryCircular:
-            accessoryCircular
+            accessoryCircular.privacySensitive(entry.redactOnLockScreen)
         case .accessoryRectangular:
-            accessoryRectangular
+            accessoryRectangular.privacySensitive(entry.redactOnLockScreen)
         case .accessoryInline:
-            accessoryInline
+            accessoryInline.privacySensitive(entry.redactOnLockScreen)
         default:
             smallWidget
         }
@@ -124,49 +136,236 @@ struct SpendWiseWidgetEntryView: View {
         return String(format: "%.0f", value)
     }
 
+    // MARK: - Focus dispatch (configurable widget)
+
+    @ViewBuilder
+    private var smallFocused: some View {
+        switch entry.focus {
+        case .budget: smallBudget
+        case .bills: smallBills
+        case .today, .overview: smallWidget
+        }
+    }
+
+    @ViewBuilder
+    private var mediumFocused: some View {
+        switch entry.focus {
+        case .budget: mediumBudget
+        case .bills: mediumBills
+        case .today, .overview: mediumWidget
+        }
+    }
+
+    // MARK: - Budget hero helpers
+
+    private var budgetRemainingValue: Decimal? {
+        guard let limit = entry.budgetLimit, limit > 0 else { return nil }
+        return max(0, limit - (entry.budgetSpent ?? entry.totalSpent))
+    }
+    private var budgetHeroText: String {
+        budgetRemainingValue.map { formatCurrency($0) } ?? formatCurrency(entry.totalSpent)
+    }
+    private var budgetHeroLabel: String {
+        budgetRemainingValue != nil ? "left this month" : "spent this month"
+    }
+    private var budgetHeroColor: Color {
+        guard let limit = entry.budgetLimit, limit > 0 else { return .white }
+        let progress = NSDecimalNumber(decimal: (entry.budgetSpent ?? entry.totalSpent) / limit).doubleValue
+        return budgetColor(progress: progress)
+    }
+
+    // MARK: - Budget-focused
+
+    private var smallBudget: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
+            Text(budgetHeroText)
+                .font(.system(size: 40, weight: .bold, design: .rounded))
+                .foregroundStyle(budgetHeroColor)
+                .minimumScaleFactor(0.5)
+                .lineLimit(1)
+            Text(budgetHeroLabel)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.55))
+            Spacer(minLength: 0)
+            if let limit = entry.budgetLimit, limit > 0 {
+                budgetBar(spent: entry.budgetSpent ?? entry.totalSpent, limit: limit)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(16)
+    }
+
+    private var mediumBudget: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                header
+                Spacer(minLength: 0)
+                Text(budgetHeroText)
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .foregroundStyle(budgetHeroColor)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                Text(budgetHeroLabel)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+                Spacer(minLength: 0)
+                if let limit = entry.budgetLimit, limit > 0 {
+                    budgetBar(spent: entry.budgetSpent ?? entry.totalSpent, limit: limit)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 8) {
+                label("TOP CATEGORIES")
+                ForEach(entry.topCategories.prefix(3)) { category in
+                    categoryRow(entry: category)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+    }
+
+    // MARK: - Bills-focused
+
+    private var smallBills: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            label("NEXT BILL")
+            Spacer(minLength: 0)
+            if let bill = entry.upcomingBills.first {
+                Text(bill.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+                Text(formatCurrency(bill.amount, currencyCode: bill.currency))
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                Text(dueLabel(bill.dueDate))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isDueSoon(bill.dueDate) ? WidgetPalette.amber : .white.opacity(0.5))
+            } else {
+                Text("No bills due")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                Text("You're clear")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(WidgetPalette.green)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(16)
+    }
+
+    private var mediumBills: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                header
+                Spacer(minLength: 0)
+                if let bill = entry.upcomingBills.first {
+                    Text(bill.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                    Text(formatCurrency(bill.amount, currencyCode: bill.currency))
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                    Text("due \(dueLabel(bill.dueDate))")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isDueSoon(bill.dueDate) ? WidgetPalette.amber : .white.opacity(0.5))
+                } else {
+                    Text("No bills due")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                    Text("You're all clear")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(WidgetPalette.green)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 8) {
+                label("UPCOMING")
+                ForEach(entry.upcomingBills.prefix(2)) { bill in
+                    billRow(bill)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+    }
+
+    // MARK: - Hero (shared by small + medium)
+
+    /// The one number that matters right now: what's safe to spend today when a
+    /// budget exists, otherwise this month's spend. One number, one state.
+    private var heroValue: String {
+        if let safe = entry.safeToSpendToday { return formatCurrency(safe) }
+        return formatCurrency(entry.totalSpent)
+    }
+    private var heroLabel: String {
+        entry.safeToSpendToday != nil ? "safe to spend today" : "spent this month"
+    }
+    private var heroColor: Color {
+        entry.safeToSpendToday != nil ? WidgetPalette.green : .white
+    }
+
     // MARK: - Small Widget
 
+    /// One job: the hero number and a thin budget bar. Everything else lives on
+    /// medium/large. The whole tile taps through to spendwise://add, so it also
+    /// works as a giant quick-add button.
     private var smallWidget: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            header
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
 
-            Text(formatCurrency(entry.totalSpent))
-                .font(.system(size: 28, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .minimumScaleFactor(0.6)
+            Text(heroValue)
+                .font(.system(size: 40, weight: .bold, design: .rounded))
+                .foregroundStyle(heroColor)
+                .minimumScaleFactor(0.5)
                 .lineLimit(1)
 
-            deltaCaption
+            Text(heroLabel)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.55))
 
             Spacer(minLength: 0)
 
             if let limit = entry.budgetLimit, limit > 0 {
                 budgetBar(spent: entry.budgetSpent ?? entry.totalSpent, limit: limit)
             }
-
-            if let safe = entry.safeToSpendToday {
-                safeTodayRow(safe)
-            } else {
-                incomeTransactionRow
-            }
         }
-        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(16)
     }
 
     // MARK: - Medium Widget
 
+    /// Action-first: the medium is the logging widget. Left is the one status
+    /// number + budget bar; right is a stack of one-tap quick-adds (your
+    /// most-logged merchants). Bills and categories live on the large widget.
     private var mediumWidget: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 header
 
-                Text(formatCurrency(entry.totalSpent))
+                Spacer(minLength: 0)
+
+                Text(heroValue)
                     .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .minimumScaleFactor(0.6)
+                    .foregroundStyle(heroColor)
+                    .minimumScaleFactor(0.5)
                     .lineLimit(1)
 
-                Text("spent this month")
+                Text(heroLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.5))
 
@@ -175,35 +374,86 @@ struct SpendWiseWidgetEntryView: View {
                 if let limit = entry.budgetLimit, limit > 0 {
                     budgetBar(spent: entry.budgetSpent ?? entry.totalSpent, limit: limit)
                 }
-
-                if let safe = entry.safeToSpendToday {
-                    safeTodayRow(safe)
-                } else {
-                    incomeTransactionRow
-                }
-
-                quickAddRow
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 10) {
-                if let bill = entry.upcomingBills.first {
-                    label("NEXT BILL")
-                    billRow(bill)
-                }
-
-                if !entry.topCategories.isEmpty {
-                    label("TOP CATEGORIES")
-                    ForEach(entry.topCategories.prefix(entry.upcomingBills.isEmpty ? 3 : 2)) { category in
-                        categoryRow(entry: category)
-                    }
-                }
-
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            quickAddColumn
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
+    }
+
+    /// Right column of the medium: up to three full-width one-tap logs, topped
+    /// up with a plain "New expense" link so the column always feels actionable.
+    private var quickAddColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            label("QUICK ADD")
+
+            ForEach(entry.quickAdds.prefix(3)) { item in
+                quickAddPill(item)
+            }
+
+            if entry.quickAdds.count < 3, let url = URL(string: "spendwise://add") {
+                Link(destination: url) { newExpensePill }
+            }
+
+            Spacer(minLength: 0)
+
+            if entry.pendingQueuedCount > 0 {
+                HStack(spacing: 3) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 9, weight: .bold))
+                    Text("\(entry.pendingQueuedCount) queued")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(WidgetPalette.green)
+            }
+        }
+    }
+
+    private func quickAddPill(_ item: WidgetQuickAddItem) -> some View {
+        // The category glyph is the point: "chai ₹20" under a cup icon is
+        // tapped on recognition, without reading. Colored by category, sitting
+        // in a tinted well so it reads as a button, not a bullet.
+        let info = categoryInfo(for: item.category)
+        return Button(intent: WidgetQuickLogIntent(merchant: item.merchant, amount: item.amount, category: item.category)) {
+            HStack(spacing: 8) {
+                Image(systemName: info.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(info.color)
+                    .frame(width: 20, height: 20)
+                    .background(info.color.opacity(0.18), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Text(item.merchant)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(compactCurrency(item.amount))
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity)
+            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var newExpensePill: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+            Text("New expense")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(WidgetPalette.blue.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Large Widget
@@ -233,6 +483,16 @@ struct SpendWiseWidgetEntryView: View {
                             Text("\(formatCurrency(today)) spent today")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.5))
+                        } else {
+                            // A no-spend day is a small win — mark it, don't
+                            // just print a zero.
+                            HStack(spacing: 3) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text("No spend today")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundStyle(WidgetPalette.green)
                         }
                     }
                 }
@@ -289,21 +549,6 @@ struct SpendWiseWidgetEntryView: View {
             .tracking(0.5)
     }
 
-    private var incomeTransactionRow: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.up.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(WidgetPalette.green)
-            Text(formatCurrency(entry.totalIncome))
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(WidgetPalette.green)
-            Spacer()
-            Text("\(entry.transactionCount) txns")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.4))
-        }
-    }
-
     @ViewBuilder
     private var deltaCaption: some View {
         if let delta = entry.momPercentChange, abs(delta) >= 3 {
@@ -328,17 +573,19 @@ struct SpendWiseWidgetEntryView: View {
     @ViewBuilder
     private var quickAddRow: some View {
         HStack(spacing: 6) {
-            ForEach(entry.quickAdds.prefix(2)) { item in
+            ForEach(entry.quickAdds.prefix(3)) { item in
+                let info = categoryInfo(for: item.category)
                 Button(intent: WidgetQuickLogIntent(merchant: item.merchant, amount: item.amount, category: item.category)) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
+                    HStack(spacing: 5) {
+                        Image(systemName: info.symbol)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(info.color)
                         Text("\(item.merchant) \(compactCurrency(item.amount))")
                             .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    .foregroundStyle(.white.opacity(0.9))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(.white.opacity(0.1), in: Capsule())
@@ -374,34 +621,56 @@ struct SpendWiseWidgetEntryView: View {
     private var weekBarsRow: some View {
         if !entry.weekBars.isEmpty {
             let maxValue = entry.weekBars.max() ?? 1
-            HStack(alignment: .bottom, spacing: 4) {
-                ForEach(Array(entry.weekBars.enumerated()), id: \.offset) { index, value in
-                    let ratio = maxValue > 0
-                        ? CGFloat(NSDecimalNumber(decimal: value / maxValue).doubleValue)
-                        : 0
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(index == entry.weekBars.count - 1
-                              ? WidgetPalette.blue
-                              : WidgetPalette.blue.opacity(0.4))
-                        .frame(height: max(3, ratio * 26))
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .frame(height: 28, alignment: .bottom)
-        }
-    }
+            let count = entry.weekBars.count
+            let average = count > 0 ? entry.weekBars.reduce(Decimal.zero, +) / Decimal(count) : 0
+            let avgRatio = maxValue > 0
+                ? CGFloat(NSDecimalNumber(decimal: average / maxValue).doubleValue)
+                : 0
 
-    private func safeTodayRow(_ amount: Decimal) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(WidgetPalette.green)
-            Text("\(formatCurrency(amount)) safe today")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(WidgetPalette.green)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    label("THIS WEEK")
+                    Spacer()
+                    Text("avg \(formatCurrency(average))/day")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+
+                ZStack(alignment: .bottom) {
+                    HStack(alignment: .bottom, spacing: 4) {
+                        ForEach(Array(entry.weekBars.enumerated()), id: \.offset) { index, value in
+                            let ratio = maxValue > 0
+                                ? CGFloat(NSDecimalNumber(decimal: value / maxValue).doubleValue)
+                                : 0
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(index == count - 1
+                                      ? WidgetPalette.blue
+                                      : WidgetPalette.blue.opacity(0.4))
+                                .frame(height: max(3, ratio * 26))
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(height: 28, alignment: .bottom)
+
+                    // Faint dashed average line so the bars have a reference —
+                    // "above the line = a heavier day than usual".
+                    GeometryReader { geo in
+                        let y = geo.size.height * (1 - avgRatio)
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: y))
+                            path.addLine(to: CGPoint(x: geo.size.width, y: y))
+                        }
+                        .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .foregroundStyle(.white.opacity(0.25))
+                    }
+                    .frame(height: 28)
+                }
+
+                Text("Today")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(WidgetPalette.blue.opacity(0.8))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
     }
 
@@ -420,10 +689,16 @@ struct SpendWiseWidgetEntryView: View {
 
             Spacer(minLength: 4)
 
+            // Deliberately understated: a big solid check on a home-screen
+            // tile is one fat-finger away from marking a ₹15,000 rent bill
+            // paid. A small outlined control takes intent to hit.
             Button(intent: MarkBillPaidIntent(ruleId: bill.ruleId, dueDateEpoch: bill.dueDateEpoch)) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22, weight: .semibold))
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(WidgetPalette.green)
+                    .frame(width: 24, height: 24)
+                    .background(WidgetPalette.green.opacity(0.12), in: Circle())
+                    .overlay(Circle().strokeBorder(WidgetPalette.green.opacity(0.4), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Mark \(bill.name) as paid")

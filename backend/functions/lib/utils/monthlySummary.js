@@ -12,21 +12,29 @@ async function updateMonthlySummary(userId, month) {
     const snapshot = await expensesRef.where('month', '==', month).get();
     let totalSpent = 0;
     let totalSpentHome = 0;
+    let totalIncome = 0;
+    let spendingCount = 0;
     const categoryTotals = {};
     for (const doc of snapshot.docs) {
         const data = doc.data();
         const amount = typeof data.amount === 'number' ? data.amount : 0;
         const amountHome = typeof data.amountHome === 'number' ? data.amountHome : 0;
+        if (data.type === 'income') {
+            totalIncome += amount;
+            continue;
+        }
         totalSpent += amount;
         totalSpentHome += amountHome;
+        spendingCount += 1;
         const cat = data.category || 'other';
         categoryTotals[cat] = (categoryTotals[cat] || 0) + amount;
     }
     const summary = {
         totalSpent,
         totalSpentHome,
+        totalIncome,
         categoryTotals,
-        transactionCount: snapshot.size,
+        transactionCount: spendingCount,
         updatedAt: firestore_1.FieldValue.serverTimestamp(),
     };
     const summaryRef = db.doc(`users/${userId}/monthlySummaries/${month}`);

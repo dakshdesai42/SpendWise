@@ -19,7 +19,7 @@ struct StartupCoordinatorTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 })
-        )
+        , snapshotStore: SnapshotStore.temporary())
         let coordinator = StartupCoordinator(bootstrapper: bootstrapper)
 
         await coordinator.start(month: "2030-12")
@@ -47,7 +47,7 @@ struct StartupCoordinatorTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 })
-        )
+        , snapshotStore: SnapshotStore.temporary())
 
         let coordinator = StartupCoordinator(bootstrapper: bootstrapper)
         await coordinator.start(now: now, calendar: calendar)

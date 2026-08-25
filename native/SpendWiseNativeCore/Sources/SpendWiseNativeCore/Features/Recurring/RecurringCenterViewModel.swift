@@ -162,19 +162,22 @@ public final class RecurringCenterViewModel {
         AnalyticsTracker.shared.track(.recurringRuleCreated(frequency: rule.frequency.rawValue))
 
         // Confirm behind the strip; roll back if the network says no.
-        Task { [recurringService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await recurringService.createRecurringRule(userId: userId, rule: rule)
-                }
-            } catch {
-                recurringRules.removeAll { $0.id == rule.id }
-                await reloadBills(userId: userId)
-                errorMessage = Self.userFacingMessage(from: error)
+        // AWAITED, NOT DETACHED — see SavingsGoalViewModel. The Bool
+        // this method returns is read by callers as "saved", so it
+        // must not be produced before the write lands.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await recurringService.createRecurringRule(userId: userId, rule: rule)
             }
             await onBillActionCompleted?()
+            return true
+        } catch {
+            recurringRules.removeAll { $0.id == rule.id }
+            await reloadBills(userId: userId)
+            errorMessage = Self.userFacingMessage(from: error)
+            await onBillActionCompleted?()
+            return false
         }
-        return true
     }
 
     public func updateRule(userId: String, ruleId: String, draft: RecurringRuleDraft) async -> Bool {
@@ -216,21 +219,24 @@ public final class RecurringCenterViewModel {
         recurringRules[index] = updated
         recalculateBillsLocally()
 
-        Task { [recurringService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await recurringService.updateRecurringRule(userId: userId, rule: updated)
-                }
-            } catch {
-                if let currentIndex = recurringRules.firstIndex(where: { $0.id == ruleId }) {
-                    recurringRules[currentIndex] = existing
-                }
-                await reloadBills(userId: userId)
-                errorMessage = Self.userFacingMessage(from: error)
+        // AWAITED, NOT DETACHED — see SavingsGoalViewModel. The Bool
+        // this method returns is read by callers as "saved", so it
+        // must not be produced before the write lands.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await recurringService.updateRecurringRule(userId: userId, rule: updated)
             }
             await onBillActionCompleted?()
+            return true
+        } catch {
+            if let currentIndex = recurringRules.firstIndex(where: { $0.id == ruleId }) {
+                recurringRules[currentIndex] = existing
+            }
+            await reloadBills(userId: userId)
+            errorMessage = Self.userFacingMessage(from: error)
+            await onBillActionCompleted?()
+            return false
         }
-        return true
     }
 
     public func deleteRule(userId: String, ruleId: String) async -> Bool {
@@ -247,20 +253,23 @@ public final class RecurringCenterViewModel {
         upcomingBills.removeAll { $0.recurringRuleId == ruleId }
         AnalyticsTracker.shared.track(.recurringRuleDeleted(ruleId: ruleId))
 
-        Task { [recurringService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await recurringService.deleteRecurringRule(userId: userId, ruleId: ruleId)
-                }
-            } catch {
-                let insertAt = min(index, recurringRules.count)
-                recurringRules.insert(removed, at: insertAt)
-                await reloadBills(userId: userId)
-                errorMessage = Self.userFacingMessage(from: error)
+        // AWAITED, NOT DETACHED — see SavingsGoalViewModel. The Bool
+        // this method returns is read by callers as "saved", so it
+        // must not be produced before the write lands.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await recurringService.deleteRecurringRule(userId: userId, ruleId: ruleId)
             }
             await onBillActionCompleted?()
+            return true
+        } catch {
+            let insertAt = min(index, recurringRules.count)
+            recurringRules.insert(removed, at: insertAt)
+            await reloadBills(userId: userId)
+            errorMessage = Self.userFacingMessage(from: error)
+            await onBillActionCompleted?()
+            return false
         }
-        return true
     }
 
     public func toggleRuleActive(userId: String, ruleId: String) async -> Bool {
@@ -289,21 +298,24 @@ public final class RecurringCenterViewModel {
         )
         recalculateBillsLocally()
 
-        Task { [recurringService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await recurringService.setRecurringRuleActive(userId: userId, ruleId: ruleId, isActive: newActive)
-                }
-            } catch {
-                if let currentIndex = recurringRules.firstIndex(where: { $0.id == ruleId }) {
-                    recurringRules[currentIndex] = previous
-                }
-                await reloadBills(userId: userId)
-                errorMessage = Self.userFacingMessage(from: error)
+        // AWAITED, NOT DETACHED — see SavingsGoalViewModel. The Bool
+        // this method returns is read by callers as "saved", so it
+        // must not be produced before the write lands.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await recurringService.setRecurringRuleActive(userId: userId, ruleId: ruleId, isActive: newActive)
             }
             await onBillActionCompleted?()
+            return true
+        } catch {
+            if let currentIndex = recurringRules.firstIndex(where: { $0.id == ruleId }) {
+                recurringRules[currentIndex] = previous
+            }
+            await reloadBills(userId: userId)
+            errorMessage = Self.userFacingMessage(from: error)
+            await onBillActionCompleted?()
+            return false
         }
-        return true
     }
 
     // MARK: - Bill Actions
@@ -462,10 +474,10 @@ public final class RecurringCenterViewModel {
 
         let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedFallback = fallback.lowercased()
-        if normalizedFallback.contains("offline")
-            || normalizedFallback.contains("network")
-            || normalizedFallback.contains("internet")
-            || normalizedFallback.contains("connection") {
+        // Status codes, not English words — `localizedDescription` is
+        // localized, so the old substring check stopped recognising
+        // connectivity failures on any non-English device.
+        if BackendFailureClassifier.isTransient(error) {
             return "Bills are showing saved data. Pull to refresh when you're back online."
         }
         if !fallback.isEmpty,

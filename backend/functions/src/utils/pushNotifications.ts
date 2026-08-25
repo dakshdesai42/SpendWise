@@ -26,6 +26,8 @@ export interface PushSendResult {
   successCount: number;
   failureCount: number;
   tokenCount: number;
+  failureCodes: string[];
+  skippedReason?: 'muted-group';
 }
 
 const authorizedStatuses = new Set(['authorized', 'provisional', 'ephemeral']);
@@ -89,7 +91,13 @@ export async function sendNotificationToUser(
       const userDoc = await getFirestore().collection('users').doc(userId).get();
       const muted = userDoc.data()?.mutedGroupIds;
       if (Array.isArray(muted) && muted.includes(groupId)) {
-        return { sent: 0, skipped: 'muted-group' } as unknown as PushSendResult;
+        return {
+          successCount: 0,
+          failureCount: 0,
+          tokenCount: 0,
+          failureCodes: [],
+          skippedReason: 'muted-group',
+        };
       }
     } catch {
       // Mute check is best-effort — never block a notification on it.
@@ -132,13 +140,27 @@ export async function sendNotificationToDeviceDocs(
   docs: QueryDocumentSnapshot[],
   payload: PushNotificationPayload
 ): Promise<PushSendResult> {
-  const eligibleDocs = docs.filter((doc) => canReceivePush(doc.data() as PushDeviceDocument));
-  const tokens = eligibleDocs
-    .map((doc) => (doc.data() as PushDeviceDocument).fcmToken ?? '')
-    .filter((token) => token.length > 0);
+  // Docs and tokens are built in ONE pass so their indices stay locked
+  // together. They have to: `cleanupInvalidTokens` maps FCM's per-token
+  // response back to a device doc BY INDEX, and deletes the doc FCM reported
+  // as dead. Filtering the two lists separately (docs by eligibility, tokens
+  // by non-empty) let any doc that passed eligibility with a blank token shift
+  // the alignment — after which a "token not registered" verdict for device N
+  // silently deletes device N+1, unsubscribing a perfectly healthy phone.
+  const targets: Array<{ doc: QueryDocumentSnapshot; token: string }> = [];
+  for (const doc of docs) {
+    const device = doc.data() as PushDeviceDocument;
+    if (!canReceivePush(device)) continue;
+    const token = device.fcmToken ?? '';
+    if (token.length === 0) continue;
+    targets.push({ doc, token });
+  }
+
+  const eligibleDocs = targets.map((target) => target.doc);
+  const tokens = targets.map((target) => target.token);
 
   if (tokens.length === 0) {
-    return { successCount: 0, failureCount: 0, tokenCount: 0 };
+    return { successCount: 0, failureCount: 0, tokenCount: 0, failureCodes: [] };
   }
 
   const message: MulticastMessage = {
@@ -161,12 +183,28 @@ export async function sendNotificationToDeviceDocs(
   };
 
   const response = await getMessaging().sendEachForMulticast(message);
+  const failureCodes = Array.from(
+    new Set(
+      response.responses
+        .filter((result) => !result.success)
+        .map((result) => result.error?.code)
+        .filter((code): code is string => Boolean(code))
+    )
+  );
   await cleanupInvalidTokens(eligibleDocs, response);
+
+  if (failureCodes.length > 0) {
+    console.error(
+      `[push] FCM delivery failed type=${payload.type} failures=${response.failureCount} ` +
+        `codes=${JSON.stringify(failureCodes)}`
+    );
+  }
 
   return {
     successCount: response.successCount,
     failureCount: response.failureCount,
     tokenCount: tokens.length,
+    failureCodes,
   };
 }
 
@@ -195,7 +233,6 @@ export function canReceivePush(device: PushDeviceDocument): boolean {
     device.platform === 'ios' &&
       device.pushEnabled &&
       device.fcmToken &&
-      device.nudgesEnabled !== false &&
       authorizedStatuses.has(device.authorizationStatus ?? '')
   );
 }

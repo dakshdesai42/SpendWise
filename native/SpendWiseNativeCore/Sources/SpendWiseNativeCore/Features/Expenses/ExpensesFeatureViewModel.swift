@@ -10,6 +10,26 @@ public final class ExpensesFeatureViewModel {
     public private(set) var summary: MonthlySummary = .empty
     public private(set) var upcomingBills: [UpcomingBill] = []
 
+    /// The user's home currency, set by the host from their profile.
+    ///
+    /// Only consulted when a month contains MORE than one currency — a
+    /// single-currency month is summed exactly as recorded, so an unset value
+    /// here can never corrupt the common case. See
+    /// `ExpenseSummaryCalculator` for the rule.
+    public var homeCurrency: String = "USD" {
+        didSet {
+            guard homeCurrency != oldValue, !expenses.isEmpty else { return }
+            summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: homeCurrency)
+        }
+    }
+
+    /// Set when the live feed drops. Deliberately NOT `errorMessage`: losing
+    /// the listener degrades the screen to pull-to-refresh, which is where it
+    /// was before, and is not worth an error banner over real content.
+    public private(set) var liveErrorMessage: String?
+    /// True while the displayed month is backed by a live listener.
+    public var isLive: Bool { liveSubscription != nil }
+
     private var isBatchingFilterUpdates = false
 
     public var filter: ExpensesFilter = .all {
@@ -181,13 +201,30 @@ public final class ExpensesFeatureViewModel {
     @ObservationIgnored private var crossMonthFetchTask: Task<Void, Never>?
     @ObservationIgnored private var crossMonthRequestID = 0
 
+    // MARK: Live feed
+    //
+    // When the service supports it, the displayed month stays current without
+    // pull-to-refresh — a second device, or a Plaid bank import writing
+    // straight into `users/{uid}/expenses`, now shows up on its own. Services
+    // that don't implement `observeExpenses` return nil and the screen keeps
+    // its existing one-shot behaviour.
+    @ObservationIgnored private var liveSubscription: LiveSubscription?
+    /// userId + month currently observed, so re-entering the same month is a
+    /// no-op and switching months tears the old listener down first.
+    @ObservationIgnored private var liveKey: String?
+    @ObservationIgnored private var liveApplyTask: Task<Void, Never>?
+    /// The newest snapshot waiting to be merged. Merging has to await the
+    /// offline queue, so bursts collapse to "apply the latest" rather than
+    /// queueing one merge per delivery.
+    @ObservationIgnored private var latestLiveExpenses: [Expense]?
+
     public init(
         month: String = MonthKeyFormatter.monthKey(for: Date()),
         expensesService: ExpensesService,
         recurringService: RecurringService,
         upcomingBillsCalculator: UpcomingBillsCalculator = UpcomingBillsCalculator(),
         calendar: Calendar = .current,
-        offlineQueue: OfflineExpenseMutationQueue = .shared,
+        offlineQueue: OfflineExpenseMutationQueue,
         maxCrossMonthLookback: Int = 24,
         maxCrossMonthLookahead: Int = 12
     ) {
@@ -262,7 +299,7 @@ public final class ExpensesFeatureViewModel {
 
             expenses = sortByDateDescending(mergedExpenses.map(normalizeExpense))
             recurringRules = nextRules
-            summary = ExpenseSummaryCalculator.summarize(expenses)
+            summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: homeCurrency)
             upcomingBills = upcomingBillsCalculator.calculate(
                 rules: nextRules,
                 from: referenceDate,
@@ -271,6 +308,12 @@ public final class ExpensesFeatureViewModel {
             )
             applyFilter()
             lastSuccessfulMonth = month
+            // Hand the month over to the live feed once a real load has
+            // succeeded. Doing it here rather than at the call site means
+            // every existing caller — first appear, month switch, manual
+            // refresh — gets it for free, and services without a live feed
+            // are unaffected.
+            startLiveUpdates(userId: userId, month: month)
             let refreshedPendingCount = await offlineQueue.pendingCount(userId: userId)
             guard requestID == loadRequestID else { isLoading = false; return }
             pendingOfflineMutations = refreshedPendingCount
@@ -291,7 +334,7 @@ public final class ExpensesFeatureViewModel {
                         month: month
                     )
                     expenses = sortByDateDescending(mergedExpenses.map(normalizeExpense))
-                    summary = ExpenseSummaryCalculator.summarize(expenses)
+                    summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: homeCurrency)
                     applyFilter()
                 } else if didChangeMonth {
                     clearMonthScopedState()
@@ -351,7 +394,13 @@ public final class ExpensesFeatureViewModel {
         defer { isMutating = false }
         errorMessage = nil
 
-        let id = UUID().uuidString
+        // A draft carrying an idempotency key may be submitted more than once
+        // (see ExpenseDraft.idempotencyKey). Firestore writes go to
+        // `.document(expense.id).setData(...)`, so reusing the key as the id
+        // makes a repeat submission OVERWRITE the same document instead of
+        // minting a second expense. Everything composed in-app is submitted
+        // exactly once and keeps a fresh UUID.
+        let id = draft.idempotencyKey ?? UUID().uuidString
         let normalizedDate = calendar.startOfDay(for: draft.date)
         let cleanedMerchant = MerchantCleanup.cleanedDisplayName(for: draft.merchant)
         let expense = Expense(
@@ -371,7 +420,8 @@ public final class ExpensesFeatureViewModel {
             isRecurring: draft.isRecurring,
             isAvoidable: draft.isAvoidable,
             recurringId: draft.recurringId,
-            recurringOccurrenceKey: draft.recurringOccurrenceKey
+            recurringOccurrenceKey: draft.recurringOccurrenceKey,
+            revision: 1
         ).withResolvedMerchantIdentity()
         mergeOrAppend(expense)
         ExpenseMutationCenter.post(.added(expense))
@@ -400,7 +450,7 @@ public final class ExpensesFeatureViewModel {
                 return false
             }
 
-            await offlineQueue.enqueue(
+            let enqueueResult = await offlineQueue.enqueue(
                 OfflineExpenseMutation(
                     userId: userId,
                     month: expense.month ?? month,
@@ -408,9 +458,15 @@ public final class ExpensesFeatureViewModel {
                     expense: expense
                 )
             )
+            guard enqueueResult.isAccepted else {
+                removeExpenseIfNeeded(id: expense.id)
+                ExpenseMutationCenter.post(.deleted(expense))
+                errorMessage = Strings.Sync.offlineQueueRejected
+                return false
+            }
             mergeOrAppend(expense)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = Strings.Sync.savedOffline
+            applyOfflineEnqueueResult(enqueueResult, durableMessage: Strings.Sync.savedOffline)
             lastUpdatedAt = Date()
             return true
         }
@@ -445,6 +501,8 @@ public final class ExpensesFeatureViewModel {
         } else {
             updatedOccurrenceKey = patch.recurringOccurrenceKey ?? existing.recurringOccurrenceKey
         }
+        let previousMonth = existing.month
+            ?? MonthKeyFormatter.monthKey(for: existing.date, calendar: calendar)
         let updated = Expense(
             id: existing.id,
             userId: existing.userId,
@@ -466,7 +524,8 @@ public final class ExpensesFeatureViewModel {
             // The Split link survives edits — it's set/cleared by the
             // bridge flow, not by this form.
             splitShareAmount: existing.splitShareAmount,
-            splitExpenseId: existing.splitExpenseId
+            splitExpenseId: existing.splitExpenseId,
+            revision: existing.resolvedRevision + 1
         ).withResolvedMerchantIdentity()
         removeExpenseIfNeeded(id: expenseId)
         mergeOrAppend(updated)
@@ -474,7 +533,7 @@ public final class ExpensesFeatureViewModel {
 
         do {
             try await retryWithBackoff { [expensesService] in
-                try await expensesService.updateExpense(updated)
+                try await expensesService.updateExpense(updated, previousMonth: previousMonth)
             }
             AnalyticsTracker.shared.track(.expenseUpdated(expenseId: updated.id, category: updated.category))
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
@@ -492,18 +551,26 @@ public final class ExpensesFeatureViewModel {
                 return false
             }
 
-            await offlineQueue.enqueue(
+            let enqueueResult = await offlineQueue.enqueue(
                 OfflineExpenseMutation(
                     userId: userId,
                     month: updated.month ?? month,
+                    previousMonth: previousMonth,
                     type: .update,
                     expense: updated
                 )
             )
+            guard enqueueResult.isAccepted else {
+                removeExpenseIfNeeded(id: updated.id)
+                mergeOrAppend(existing)
+                ExpenseMutationCenter.post(.updated(previous: updated, current: existing))
+                errorMessage = Strings.Sync.offlineQueueRejected
+                return false
+            }
             removeExpenseIfNeeded(id: expenseId)
             mergeOrAppend(updated)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = Strings.Sync.updateSavedOffline
+            applyOfflineEnqueueResult(enqueueResult, durableMessage: Strings.Sync.updateSavedOffline)
             lastUpdatedAt = Date()
             return true
         }
@@ -527,6 +594,7 @@ public final class ExpensesFeatureViewModel {
         var updated = existing
         updated.splitShareAmount = share
         updated.splitExpenseId = splitExpenseId
+        updated.revision = existing.resolvedRevision + 1
 
         removeExpenseIfNeeded(id: expenseId)
         mergeOrAppend(updated)
@@ -547,7 +615,7 @@ public final class ExpensesFeatureViewModel {
                 return false
             }
 
-            await offlineQueue.enqueue(
+            let enqueueResult = await offlineQueue.enqueue(
                 OfflineExpenseMutation(
                     userId: userId,
                     month: updated.month ?? month,
@@ -555,10 +623,17 @@ public final class ExpensesFeatureViewModel {
                     expense: updated
                 )
             )
+            guard enqueueResult.isAccepted else {
+                removeExpenseIfNeeded(id: updated.id)
+                mergeOrAppend(existing)
+                ExpenseMutationCenter.post(.updated(previous: updated, current: existing))
+                errorMessage = Strings.Sync.offlineQueueRejected
+                return false
+            }
             removeExpenseIfNeeded(id: expenseId)
             mergeOrAppend(updated)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = Strings.Sync.updateSavedOffline
+            applyOfflineEnqueueResult(enqueueResult, durableMessage: Strings.Sync.updateSavedOffline)
             lastUpdatedAt = Date()
             return true
         }
@@ -572,6 +647,11 @@ public final class ExpensesFeatureViewModel {
         isMutating = true
         defer { isMutating = false }
         errorMessage = nil
+
+        var expense = expense
+        // Recreating a deleted document starts a new concurrency sequence.
+        // Carrying its old revision would make the very next edit look stale.
+        expense.revision = 1
 
         mergeOrAppend(normalizeExpense(expense))
         ExpenseMutationCenter.post(.added(expense))
@@ -594,7 +674,7 @@ public final class ExpensesFeatureViewModel {
                 return false
             }
 
-            await offlineQueue.enqueue(
+            let enqueueResult = await offlineQueue.enqueue(
                 OfflineExpenseMutation(
                     userId: userId,
                     month: expense.month ?? month,
@@ -602,8 +682,17 @@ public final class ExpensesFeatureViewModel {
                     expense: expense
                 )
             )
+            guard enqueueResult.isAccepted else {
+                removeExpenseIfNeeded(id: expense.id)
+                ExpenseMutationCenter.post(.deleted(expense))
+                errorMessage = Strings.Sync.offlineQueueRejected
+                return false
+            }
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = Strings.Sync.pendingChanges(pendingOfflineMutations)
+            applyOfflineEnqueueResult(
+                enqueueResult,
+                durableMessage: Strings.Sync.pendingChanges(pendingOfflineMutations)
+            )
             lastUpdatedAt = Date()
             return true
         }
@@ -641,7 +730,7 @@ public final class ExpensesFeatureViewModel {
                 return false
             }
 
-            await offlineQueue.enqueue(
+            let enqueueResult = await offlineQueue.enqueue(
                 OfflineExpenseMutation(
                     userId: userId,
                     month: month,
@@ -649,9 +738,15 @@ public final class ExpensesFeatureViewModel {
                     expenseId: expenseId
                 )
             )
+            guard enqueueResult.isAccepted else {
+                mergeOrAppend(existing)
+                ExpenseMutationCenter.post(.added(existing))
+                errorMessage = Strings.Sync.offlineQueueRejected
+                return false
+            }
             removeExpenseIfNeeded(id: expenseId)
             pendingOfflineMutations = await offlineQueue.pendingCount(userId: userId)
-            syncMessage = Strings.Sync.deleteSavedOffline
+            applyOfflineEnqueueResult(enqueueResult, durableMessage: Strings.Sync.deleteSavedOffline)
             lastUpdatedAt = Date()
             return true
         }
@@ -759,7 +854,7 @@ public final class ExpensesFeatureViewModel {
     private func recalculateDerivedState() {
         // `expenses` is kept sorted incrementally by `mergeOrAppend` / `insertSorted`, so we
         // avoid the O(n log n) full sort on every mutation.
-        summary = ExpenseSummaryCalculator.summarize(expenses)
+        summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: homeCurrency)
         applyFilter()
     }
 
@@ -953,32 +1048,30 @@ public final class ExpensesFeatureViewModel {
         maximumAmountText = ""
     }
 
+    /// Normalises an expense for display: the date snapped to the start of
+    /// its day, the month key filled in, and merchant identity resolved.
+    ///
+    /// MUTATES A COPY rather than rebuilding field by field. The rebuild
+    /// version listed 22 properties by hand and silently dropped three that
+    /// were added later — `revision`, `splitShareAmount` and
+    /// `splitExpenseId` — because nothing makes a memberwise call fail when a
+    /// property is missing; it just gets the default.
+    ///
+    /// Both omissions were live bugs. Losing `revision` on every load
+    /// disabled optimistic concurrency: every edit went out claiming revision
+    /// 1, so the "this changed on another device" check could not fire and a
+    /// stale edit could overwrite a newer server version. Losing the split
+    /// link meant a bill you fronted counted its FULL amount against your
+    /// budget instead of your share — the exact thing the personal↔Split
+    /// bridge exists to get right.
+    ///
+    /// Copy-and-mutate carries every future property automatically.
     private func normalizeExpense(_ expense: Expense) -> Expense {
-        let normalizedDate = calendar.startOfDay(for: expense.date)
-        return Expense(
-            id: expense.id,
-            userId: expense.userId,
-            note: expense.note,
-            merchant: expense.merchant,
-            merchantId: expense.merchantId,
-            merchantNormalizedKey: expense.merchantNormalizedKey,
-            merchantDomain: expense.merchantDomain,
-            merchantIdentitySource: expense.merchantIdentitySource,
-            merchantIdentityConfidence: expense.merchantIdentityConfidence,
-            category: expense.category,
-            categoryId: expense.categoryId,
-            amount: expense.amount,
-            amountHome: expense.amountHome,
-            exchangeRate: expense.exchangeRate,
-            currency: expense.currency,
-            date: normalizedDate,
-            month: expense.month ?? MonthKeyFormatter.monthKey(for: normalizedDate, calendar: calendar),
-            type: expense.type,
-            isRecurring: expense.isRecurring,
-            isAvoidable: expense.isAvoidable,
-            recurringId: expense.recurringId,
-            recurringOccurrenceKey: expense.recurringOccurrenceKey
-        ).withResolvedMerchantIdentity()
+        var normalized = expense
+        normalized.date = calendar.startOfDay(for: expense.date)
+        normalized.month = expense.month
+            ?? MonthKeyFormatter.monthKey(for: normalized.date, calendar: calendar)
+        return normalized.withResolvedMerchantIdentity()
     }
 
     private func sortByDateDescending(_ items: [Expense]) -> [Expense] {
@@ -1026,6 +1119,25 @@ public final class ExpensesFeatureViewModel {
             return fallback
         }
         return "SpendWise could not finish that update. Try again in a moment."
+    }
+
+    /// Converts the storage-layer durability result into honest UI copy.
+    /// A memory-only write remains usable for this process, but must never be
+    /// described as saved because it will disappear if the app terminates.
+    private func applyOfflineEnqueueResult(
+        _ result: OfflineQueueEnqueueResult,
+        durableMessage: String
+    ) {
+        switch result {
+        case .persisted, .alreadyDurable:
+            syncMessage = durableMessage
+        case .memoryOnly:
+            syncMessage = Strings.Sync.memoryOnlyWarning
+            errorMessage = Strings.Sync.memoryOnlyWarning
+        case .rejected:
+            syncMessage = nil
+            errorMessage = Strings.Sync.offlineQueueRejected
+        }
     }
 
     private static func updatedMerchant(from patchMerchant: String?, existing: String?) -> String? {
@@ -1090,7 +1202,10 @@ public final class ExpensesFeatureViewModel {
                 case .update:
                     guard let expense = mutation.expense else { continue }
                     try await retryWithBackoff { [expensesService] in
-                        try await expensesService.updateExpense(expense)
+                        try await expensesService.updateExpense(
+                            expense,
+                            previousMonth: mutation.previousMonth
+                        )
                     }
                 case .delete:
                     guard let expenseId = mutation.expenseId else { continue }
@@ -1104,6 +1219,14 @@ public final class ExpensesFeatureViewModel {
                 }
                 flushedIds.append(mutation.id)
             } catch {
+                if let conflict = error as? ExpenseEditConflictError {
+                    // Keep the queued edit. Dropping it would silently lose
+                    // the user's work; replaying it would overwrite a newer
+                    // device. The next UI flow can reload and let the user
+                    // apply the change deliberately.
+                    errorMessage = conflict.localizedDescription
+                    break
+                }
                 if isLikelyOfflineError(error) {
                     // Still offline — stop and retry the remainder later.
                     break
@@ -1123,6 +1246,85 @@ public final class ExpensesFeatureViewModel {
             await offlineQueue.remove(ids: removable)
         }
         return flushedIds.count
+    }
+
+    // MARK: - Live updates
+
+    /// Starts (or moves) the live feed for the displayed month. Safe to call
+    /// repeatedly — re-requesting the month already being observed does
+    /// nothing. Callers should pair this with `stopLiveUpdates()` on sign-out
+    /// and when the screen goes away.
+    public func startLiveUpdates(userId: String, month observedMonth: String? = nil) {
+        let targetMonth = observedMonth ?? month
+        guard !userId.isEmpty, !targetMonth.isEmpty else { return }
+
+        let key = "\(userId)|\(targetMonth)"
+        guard key != liveKey else { return }
+        stopLiveUpdates()
+
+        let subscription = expensesService.observeExpenses(
+            userId: userId,
+            month: targetMonth,
+            onUpdate: { [weak self] serverExpenses in
+                Task { @MainActor [weak self] in
+                    self?.receiveLiveExpenses(serverExpenses, userId: userId, month: targetMonth)
+                }
+            },
+            onError: { [weak self] message in
+                Task { @MainActor [weak self] in
+                    // A live feed that drops is not worth an error screen —
+                    // the one-shot load path is still the source of truth and
+                    // the sync strip already reports staleness.
+                    self?.liveErrorMessage = message
+                }
+            }
+        )
+
+        guard let subscription else { return }
+        liveSubscription = subscription
+        liveKey = key
+    }
+
+    public func stopLiveUpdates() {
+        liveApplyTask?.cancel()
+        liveApplyTask = nil
+        liveSubscription?.cancel()
+        liveSubscription = nil
+        liveKey = nil
+        latestLiveExpenses = nil
+        liveErrorMessage = nil
+    }
+
+    /// Coalesces bursts: Firestore can deliver several snapshots in quick
+    /// succession (a batch write, a flush of several queued mutations). Only
+    /// the newest one is merged.
+    private func receiveLiveExpenses(_ serverExpenses: [Expense], userId: String, month liveMonth: String) {
+        guard liveKey == "\(userId)|\(liveMonth)" else { return }
+        latestLiveExpenses = serverExpenses
+        guard liveApplyTask == nil else { return }
+
+        liveApplyTask = Task { @MainActor [weak self] in
+            defer { self?.liveApplyTask = nil }
+            while let self, let pendingSnapshot = self.latestLiveExpenses {
+                self.latestLiveExpenses = nil
+                await self.applyLiveExpenses(pendingSnapshot, userId: userId, month: liveMonth)
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
+    private func applyLiveExpenses(_ serverExpenses: [Expense], userId: String, month liveMonth: String) async {
+        let pendingMutations = await offlineQueue.pendingMutations(userId: userId)
+        // The month can change while we were awaiting the queue.
+        guard liveKey == "\(userId)|\(liveMonth)", month == liveMonth else { return }
+
+        let merged = applyOfflineMutations(pendingMutations, to: serverExpenses, month: liveMonth)
+        expenses = sortByDateDescending(merged.map(normalizeExpense))
+        summary = ExpenseSummaryCalculator.summarize(expenses, homeCurrency: homeCurrency)
+        applyFilter()
+        lastSuccessfulMonth = liveMonth
+        lastUpdatedAt = Date()
+        liveErrorMessage = nil
     }
 
     private func applyOfflineMutations(
@@ -1156,26 +1358,12 @@ public final class ExpensesFeatureViewModel {
         return Array(merged.values)
     }
 
+    /// Whether a failed write should be parked and replayed rather than
+    /// rolled back. Delegates to `BackendFailureClassifier`, which decides on
+    /// status codes alone — this used to match English words in
+    /// `localizedDescription`, so on a non-English device an ordinary offline
+    /// failure read as a permanent rejection and the write was discarded.
     private func isLikelyOfflineError(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain {
-            let offlineCodes: Set<Int> = [
-                NSURLErrorNotConnectedToInternet,
-                NSURLErrorNetworkConnectionLost,
-                NSURLErrorCannotFindHost,
-                NSURLErrorCannotConnectToHost,
-                NSURLErrorDNSLookupFailed,
-                NSURLErrorTimedOut
-            ]
-            if offlineCodes.contains(nsError.code) {
-                return true
-            }
-        }
-
-        let message = nsError.localizedDescription.lowercased()
-        return message.contains("offline")
-            || message.contains("network")
-            || message.contains("internet")
-            || message.contains("connection")
+        BackendFailureClassifier.isTransient(error)
     }
 }

@@ -412,7 +412,15 @@ public enum SplitwiseImporter {
         // Dominant currency becomes the group's settlement currency.
         var currencyCounts: [String: Int] = [:]
         for row in csv.rows { currencyCounts[row.currency, default: 0] += 1 }
-        let groupCurrency = currencyCounts.max { $0.value < $1.value }?.key ?? "USD"
+        // DETERMINISTIC TIE-BREAK. `max(by:)` over a dictionary picks an
+        // arbitrary winner when two currencies appear equally often, because
+        // dictionary iteration order is not stable — so the same CSV could
+        // import into a different settlement currency on a second run, and
+        // two people importing the same export could disagree. Ties now go to
+        // the alphabetically first code.
+        let groupCurrency = currencyCounts
+            .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .first?.key ?? "USD"
 
         for row in csv.rows {
             // Only members with a net effect participate in this row.

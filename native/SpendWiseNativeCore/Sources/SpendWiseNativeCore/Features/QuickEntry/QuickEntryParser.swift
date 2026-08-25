@@ -103,12 +103,20 @@ public enum QuickEntryParser {
             index += 1
         }
 
-        // Consume a dangling "on"/"the" directly before a date token so it
-        // doesn't pollute the merchant ("coffee on june 5").
+        // Consume dangling "on"/"the" before a date token so they don't
+        // pollute the merchant ("coffee on june 5", "coffee on the 5th").
+        //
+        // WALKS BACK, plural. This iterated a snapshot of the indices and so
+        // only ever removed ONE filler word: "on the 5th" lost "the" and kept
+        // "on", leaving the merchant as "coffee on". Consecutive fillers are
+        // ordinary phrasing, so keep stepping while the previous token is one.
         for i in dateTokenIndices.sorted() {
-            if i > 0, !dateTokenIndices.contains(i - 1),
-               ["on", "the"].contains(cleanToken(tokens[i - 1])) {
-                dateTokenIndices.insert(i - 1)
+            var previous = i - 1
+            while previous >= 0,
+                  !dateTokenIndices.contains(previous),
+                  ["on", "the"].contains(cleanToken(tokens[previous])) {
+                dateTokenIndices.insert(previous)
+                previous -= 1
             }
         }
 

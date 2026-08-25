@@ -1,0 +1,22 @@
+{
+  "name": "spendwise-rules-tests",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Adversarial tests for backend/firestore.rules. Run against the Firestore emulator.",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "emulate": "firebase emulators:exec --only firestore --project spendwise-rules-test 'npm test'"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.1",
+    "firebase": "12.17.0",
+    "firebase-tools": "15.25.0",
+    "typescript": "5.7.3",
+    "vitest": "4.1.10"
+  }
+}

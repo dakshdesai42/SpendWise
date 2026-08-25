@@ -16,6 +16,7 @@ public enum AnalyticsEvent: Sendable {
     // Onboarding
     case onboardingShown
     case onboardingStepSelected(step: String)
+    case onboardingPreferenceSelected(kind: String, value: String)
     case onboardingCompleted(skipped: Bool)
 
     // Expenses
@@ -62,6 +63,16 @@ public enum AnalyticsEvent: Sendable {
     case splitExpenseAdded(participantCount: Int, isGroup: Bool, customSplit: Bool)
     case splitwiseImported(bills: Int, payments: Int)
     case settlementCompleted(scope: String)
+    /// A settle/mark-paid write that did not go through, tagged by why (an
+    /// offline park is NOT a failure and is never sent here). This is the
+    /// visibility we lacked — settle failure rate was invisible until a user
+    /// complained.
+    case splitSettleFailed(scope: String, reason: String)
+    /// The debug symmetry audit found a ledger that doesn't balance both
+    /// ways (double-count, one-sided FX, currency mixing). Shipped in RELEASE
+    /// as telemetry — the thing that quietly flipped a balance now announces
+    /// itself instead of waiting for a screenshot.
+    case splitLedgerAnomaly(kind: String, currency: String)
     case notificationEnabled(kind: String)
     case themeChanged(mode: String)
     case homeLoadTime(ms: Int)
@@ -73,6 +84,8 @@ public enum AnalyticsEvent: Sendable {
         case .appLaunched:           return "app_launched"
         case .onboardingShown:       return "onboarding_shown"
         case .onboardingStepSelected:return "onboarding_step_selected"
+        case .onboardingPreferenceSelected:
+            return "onboarding_preference_selected"
         case .onboardingCompleted:   return "onboarding_completed"
         case .expenseAdded:          return "add_expense_saved"
         case .expenseUpdated:        return "expense_updated"
@@ -108,6 +121,8 @@ public enum AnalyticsEvent: Sendable {
         case .splitExpenseAdded:     return "split_expense_added"
         case .splitwiseImported:     return "splitwise_imported"
         case .settlementCompleted:   return "settlement_completed"
+        case .splitSettleFailed:     return "split_settle_failed"
+        case .splitLedgerAnomaly:    return "split_ledger_anomaly"
         case .notificationEnabled:   return "notification_enabled"
         case .themeChanged:          return "theme_changed"
         case .homeLoadTime:          return "home_load_time_ms"
@@ -124,6 +139,8 @@ public enum AnalyticsEvent: Sendable {
             return [:]
         case .onboardingStepSelected(let step):
             return ["step": step]
+        case .onboardingPreferenceSelected(let kind, let value):
+            return ["kind": kind, "value": value]
         case .onboardingCompleted(let skipped):
             return ["skipped": "\(skipped)"]
         case .expenseAdded(let category, let currency, let isRecurring, let isAvoidable):
@@ -175,6 +192,10 @@ public enum AnalyticsEvent: Sendable {
             ]
         case .settlementCompleted(let scope):
             return ["scope": scope]
+        case .splitSettleFailed(let scope, let reason):
+            return ["scope": scope, "reason": reason]
+        case .splitLedgerAnomaly(let kind, let currency):
+            return ["kind": kind, "currency": currency]
         case .splitwiseImported(let bills, let payments):
             return ["bills": "\(bills)", "payments": "\(payments)"]
         case .notificationEnabled(let kind):

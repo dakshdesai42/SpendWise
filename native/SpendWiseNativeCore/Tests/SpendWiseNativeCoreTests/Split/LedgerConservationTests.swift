@@ -49,7 +49,8 @@ struct LedgerConservationTests {
             let cents = Int(rng.next() % 50_000) + 100        // 1.00 … 500.99
             let amount = Decimal(cents) / 100
             let splits = SplitExpense.equalSplit(
-                amount: amount, participants: Array(participants), payer: payer
+                amount: amount, participants: Array(participants), payer: payer,
+                currencyCode: currency
             )
             expenses.append(SplitExpense(
                 id: "e\(i)", description: "x", amount: amount, currency: currency,
@@ -146,7 +147,9 @@ struct LedgerConservationTests {
             let amount = Decimal(cents) / 100
             let count = Int(rng.next() % 5) + 2
             let parts = Array(members.prefix(count))
-            let splits = SplitExpense.equalSplit(amount: amount, participants: parts, payer: parts[0])
+            let splits = SplitExpense.equalSplit(
+                amount: amount, participants: parts, payer: parts[0], currencyCode: "USD"
+            )
             let sum = splits.values.reduce(Decimal(0), +)
             #expect(sum == amount, "split of \(amount) over \(count) summed to \(sum)")
         }

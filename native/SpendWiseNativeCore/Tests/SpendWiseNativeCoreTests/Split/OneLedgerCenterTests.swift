@@ -127,7 +127,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
 
         #expect(vm.openDebts(in: g).isEmpty)   // nobody owes anybody
@@ -152,7 +152,7 @@ struct RingDebtTests {
             let vm = SplitViewModel(
                 service: stub, makeId: { UUID().uuidString },
                 writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-            )
+            , snapshotStore: SnapshotStore.temporary())
             await vm.load(userId: "a")
             #expect(vm.isGroupSettled(g) == vm.openDebts(in: g).isEmpty)
         }
@@ -183,7 +183,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
 
         let healed = await vm.adoptNetSettlementIfSquare(userId: "a", groupId: "g1")
@@ -210,7 +210,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
 
         let healed = await vm.adoptNetSettlementIfSquare(userId: "a", groupId: "g1")
@@ -236,7 +236,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "b")
 
         // The fingerprint lives in the ledger, which every member can see;
@@ -271,7 +271,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
 
         let debts = vm.openDebts(in: g)
@@ -309,7 +309,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
         #expect(vm.isGroupSettled(g))   // the exit was clean
 
@@ -359,7 +359,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
 
         // The rail suggests exactly that edge.
@@ -399,7 +399,7 @@ struct RingDebtTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "a")
 
         let debts = vm.openDebts(in: g)
@@ -431,7 +431,7 @@ struct OneLedgerCenterTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         #expect(vm.expenses.count == 1)
@@ -455,7 +455,7 @@ struct OneLedgerCenterTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // The whole-room truths see it…
@@ -481,7 +481,7 @@ struct OneLedgerCenterTests {
         let vm = SplitViewModel(
             service: stub, makeId: { "s1" },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         #expect(vm.groupBalances(g, currentUid: "me").count == 1)
 
@@ -517,7 +517,7 @@ struct OneLedgerCenterTests {
         let vm = SplitViewModel(
             service: stub, makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         let fromLoad = vm.openDebts(in: g)
 

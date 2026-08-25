@@ -30,31 +30,42 @@ private func rgb(_ hex: UInt32) -> Color {
 public enum SpendWiseColors {
     // Accent — light variants are deliberately darker: light backgrounds
     // need stronger contrast.
-    // MIDNIGHT BLUE: the dark theme's identity IS blue — a deep navy night
-    // where the blue doesn't sit on the surface as chrome, it saturates the
-    // canvas, the cards, and the light. Interactive blue brightens on navy
-    // (the iOS dark-blue convention) so it stays legible against blue depths.
-    // Light mode is unchanged.
+    // MIDNIGHT: a NEUTRAL canvas with a single dampened blue accent. Dark
+    // accents are de-electricized (same hue families, lower voltage) so they
+    // read as designed color, not neon.
+    //
+    // CONTRAST FLOOR (light mode): every accent below clears WCAG AA 4.5:1
+    // against BOTH light surfaces — the white card (#FFFFFF) and the warm
+    // canvas (#F7F3EA). The canvas is the binding constraint; a color that
+    // passes on white can still fail on paper. Green/orange/red carry money
+    // semantics (positive, warning, overspend) and appear as TEXT, so the
+    // text threshold applies, not the 3:1 non-text one.
+    //
+    // Corrections were made in OKLCH by lowering LIGHTNESS ONLY — chroma and
+    // hue are held, so the palette's character is unchanged (max hue drift
+    // 2.3°, well inside the ~10° visible-drift threshold). Do not "fix"
+    // contrast here by desaturating; L is the channel that moves contrast.
+    // Dark mode already clears AA comfortably (6.1–8.7:1) and is untouched.
     public static let accentBlue = adaptive(
-        light: rgb(0x006ADC), dark: rgb(0x3F83F8))   // interactive blue — sampled from the original theme's FAB
+        light: rgb(0x006ADC), dark: rgb(0x4A80E8))   // interactive blue — dampened for the neutral night · AA 4.63 on canvas
     public static let accentGreen = adaptive(
-        light: rgb(0x168A45), dark: rgb(0x43D18C))   // positive money
+        light: rgb(0x007F3B), dark: rgb(0x3DB37E))   // positive money · was #168A45 (3.99, failed) → 4.63
     public static let accentOrange = adaptive(
-        light: rgb(0xB85C00), dark: rgb(0xF6B44B))   // warnings / budget amber
+        light: rgb(0xB05400), dark: rgb(0xE8A844))   // warnings / budget amber · was #B85C00 (4.15, failed) → 4.61
     public static let accentRed = adaptive(
-        light: rgb(0xD92D20), dark: rgb(0xFF5C7A))   // overspend / danger
+        light: rgb(0xD4271B), dark: rgb(0xFF5C7A))   // overspend / danger · was #D92D20 (4.36, failed) → 4.62
     public static let accentCyan = adaptive(
-        light: rgb(0x087EA4), dark: rgb(0x4FD1C5))   // clean teal
+        light: rgb(0x00779C), dark: rgb(0x45B8AE))   // clean teal · was #087EA4 (4.19, failed) → 4.60
     public static let accentPink = adaptive(
-        light: rgb(0xC11574), dark: rgb(0xFF5C7A))
+        light: rgb(0xC11574), dark: rgb(0xFF7AB8))   // de-aliased from accentRed
     public static let accentYellow = adaptive(
-        light: rgb(0xA15C00), dark: rgb(0xF6B44B))
+        light: rgb(0xA15C00), dark: rgb(0xFFD66B))   // de-aliased from accentOrange
 
     /// Brand identity color: blue in both modes. Main CTAs and the selected tab
     /// use this so blue stays the signature; teal lives on as a supporting
     /// accent (`accentCyan`/categories), not the brand color.
     public static let accentPrimary = adaptive(
-        light: rgb(0x006ADC), dark: rgb(0x3F83F8))
+        light: rgb(0x006ADC), dark: rgb(0x4A80E8))
     public static let accentPrimaryDeep = adaptive(
         light: rgb(0x087EA4), dark: rgb(0x2563EB))
 
@@ -63,7 +74,7 @@ public enum SpendWiseColors {
         light: rgb(0x0057B8), dark: rgb(0x0D5DCE))
 
     // DARK-MODE BLUE SYSTEM — dedicated solids instead of opacity mixing.
-    // Layered low-opacity blue over navy goes milky; these stay electric.
+    // Layered low-opacity blue over the neutral canvas goes milky; these stay solid.
     /// Solid fill for primary buttons (Save, confirm, FAB).
     public static let buttonBlue = adaptive(
         light: rgb(0x006ADC), dark: rgb(0x146EF5))
@@ -76,11 +87,12 @@ public enum SpendWiseColors {
     /// Border for selected blue surfaces when one is needed.
     public static let blueSelectedBorder = adaptive(
         light: rgb(0xB6D0F7), dark: rgb(0x245DA8))
-    /// The FAB's energy — reserved for the one floating +.
-    public static let fabGlow = rgb(0x1B78FF).opacity(0.22)
+    /// RETIRED: the FAB no longer glows in either theme. Kept as a clear
+    /// no-op so call sites compile unchanged; new code should not use it.
+    public static let fabGlow = Color.clear
 
-    /// SpendWise's signature action gradient: a blue→teal glow. Blue leads as
-    /// the brand identity; teal adds the vibrant edge on black metal.
+    /// SpendWise's signature action gradient, blue leading into deep blue.
+    /// Blue leads as the brand identity; teal lives on as a supporting accent.
     public static var primaryActionGradient: LinearGradient {
         LinearGradient(
             colors: [accentPrimary, accentPrimaryDeep],
@@ -88,49 +100,58 @@ public enum SpendWiseColors {
             endPoint: .bottomTrailing
         )
     }
-    /// The CTA's halo on the navy night — clear in light (glows on paper
-    /// read as printing errors).
-    public static let primaryActionGlow = adaptive(
-        light: Color.clear, dark: rgb(0x3F83F8).opacity(0.30))
+    /// RETIRED: CTAs no longer cast a halo in either theme. Kept as a clear
+    /// no-op so call sites compile unchanged; new code should not use it.
+    public static let primaryActionGlow = Color.clear
 
-    // Category palette aligned with the app's brighter system accents.
-    public static let categorySky = accentBlue                                                  // #0A84FF
-    public static let categoryTeal = accentCyan                                                 // #64D2FF
-    public static let categoryGreen = accentGreen                                               // #32D74B
-    public static let categoryAmber = accentOrange                                              // #FF9F0A
-    public static let categoryCyan = accentCyan                                                 // #64D2FF
-    public static let categoryRose = accentPink                                                 // #FF375F
-    public static let categoryCoral = accentRed                                                 // #FF453A
-    public static let categorySunflower = accentYellow                                          // #FFD60A
-    public static let categoryLime = accentGreen                                                // #32D74B
+    // Category palette — nine discernible hues plus gray, in the same
+    // dampened saturation family as the accents. Previously several entries
+    // aliased the same token (teal=cyan, lime=green, amber≈sunflower,
+    // coral≈rose); every pair now carries its own value.
+    //
+    // CONTRAST: these are FILLS (category icons, chips, chart segments), so
+    // the WCAG non-text threshold of 3:1 applies, not 4.5:1 — and every hue
+    // here clears 4.1:1 anyway. Don't darken them to text levels; that would
+    // flatten the palette for no accessibility gain. The four that alias an
+    // accent inherit that accent's AA-corrected light value automatically.
+    // Exception: `categoryGray` sits at 2.94:1 on the light canvas, just
+    // under the fill floor — fine behind a glyph, worth a look if it ever
+    // carries meaning on its own.
+    public static let categorySky = accentBlue                                                // blue
+    public static let categoryTeal = adaptive(light: rgb(0x0F766E), dark: rgb(0x45B8AE))      // deep teal ≠ cyan
+    public static let categoryGreen = accentGreen                                             // green
+    public static let categoryAmber = accentOrange                                            // amber
+    public static let categoryCyan = adaptive(light: rgb(0x087EA4), dark: rgb(0x4FB3D6))      // sky-cyan ≠ teal
+    public static let categoryRose = accentPink                                               // rose
+    public static let categoryCoral = adaptive(light: rgb(0xD92D20), dark: rgb(0xFF7A59))     // orange-red ≠ rose
+    public static let categorySunflower = accentYellow                                        // sunflower ≠ amber
+    public static let categoryLime = adaptive(light: rgb(0x4D7C0F), dark: rgb(0x7CB350))      // yellow-green ≠ green
     public static let categoryGray = Color(red: 142/255, green: 142/255, blue: 147/255)       // #8E8E93
 
     // Surfaces — light mode keeps SOLID white cards. Midnight cards are
-    // solid blue-slate: navy lifted two steps, cool blue hairlines, and a
-    // faint cool sheen along the top edge so each card catches the room's
-    // blue light. Depth comes from tone + shadow + that one sheen — not
-    // from transparency.
-    // Card fills sampled from the original theme: barely lifted from the
-    // canvas — the hairline and the atmosphere do the separating, not a
-    // bright fill. Restraint was the old theme's whole trick.
+    // solid NEUTRAL slate: near-black lifted two steps, neutral white
+    // hairlines, and a faint sheen along the top edge. Depth comes from
+    // tone + shadow + that one sheen — not from transparency, not from tint.
+    // Card fills sit barely lifted from the canvas — the hairline and the
+    // shadow do the separating, not a bright fill. Restraint is the trick.
     public static let surface = adaptive(
-        light: rgb(0xFFFFFF), dark: rgb(0x0C121F))
+        light: rgb(0xFFFFFF), dark: rgb(0x151619))
     public static let surfaceHover = adaptive(
-        light: rgb(0xFDFBF7), dark: rgb(0x111829))
+        light: rgb(0xFDFBF7), dark: rgb(0x1B1C20))
     public static let surfaceActive = adaptive(
-        light: rgb(0xF1F4F8), dark: rgb(0x172136))
-    /// Hairlines are moonlit blue, not neutral white — the tint is what
-    /// makes a border feel like part of the night instead of a wireframe.
+        light: rgb(0xF1F4F8), dark: rgb(0x222328))
+    /// Neutral white hairlines on the dark canvas — tint-free, so borders
+    /// read as milled edges instead of blue wireframe.
     public static let surfaceBorder = adaptive(
-        light: rgb(0xE4E7EC), dark: rgb(0x9EC1FF).opacity(0.12))
-    /// A whisper of cool light along each card's top edge. The old theme's
-    /// cards were near-flat, so this stays faint.
+        light: rgb(0xE4E7EC), dark: Color.white.opacity(0.10))
+    /// A whisper of light along each card's top edge. The cards are
+    /// near-flat, so this stays faint.
     public static let surfaceSheenTop = adaptive(
-        light: Color.clear, dark: rgb(0xBFDBFF).opacity(0.06))
+        light: Color.clear, dark: Color.white.opacity(0.06))
     public static let surfaceSheenBottom = adaptive(
-        light: Color.clear, dark: rgb(0xBFDBFF).opacity(0.015))
+        light: Color.clear, dark: Color.white.opacity(0.015))
     public static let surfaceTopGloss = adaptive(
-        light: Color.clear, dark: rgb(0xBFDBFF).opacity(0.03))
+        light: Color.clear, dark: Color.white.opacity(0.03))
 
     // Lines & tracks
     //
@@ -140,26 +161,23 @@ public enum SpendWiseColors {
     // Always reach for these instead of raw `Color.white.opacity(...)` so the
     // values can't drift between screens.
     public static let separator = adaptive(
-        light: rgb(0xECEFF3), dark: rgb(0x9EC1FF).opacity(0.08))
+        light: rgb(0xECEFF3), dark: Color.white.opacity(0.06))
     public static let progressTrack = adaptive(
-        light: rgb(0xE8ECF1), dark: rgb(0x9EC1FF).opacity(0.12))
+        light: rgb(0xE8ECF1), dark: Color.white.opacity(0.09))
     public static let chartGrid = adaptive(
-        light: rgb(0xE8ECF1), dark: rgb(0x9EC1FF).opacity(0.09))
+        light: rgb(0xE8ECF1), dark: Color.white.opacity(0.07))
 
     /// Hairline stroke on icon containers/avatars.
     public static let iconHairline = adaptive(
-        light: rgb(0xE4E7EC), dark: rgb(0x9EC1FF).opacity(0.18))
+        light: rgb(0xE4E7EC), dark: Color.white.opacity(0.14))
 
-    // MARK: Money glow (Midnight Blue signature)
+    // MARK: Money glow — RETIRED
     //
-    // On the navy night, money is light: the hero number glows softly —
-    // green when it flows to you, amber when it flows away. Clear in light
-    // mode. Alpha baked in; apply via `.spendWiseAccentGlow(_, opacity: 1)`
-    // and keep it to ONE element per screen.
-    public static let moneyGlowPositive = adaptive(
-        light: Color.clear, dark: rgb(0x43D18C).opacity(0.26))
-    public static let moneyGlowNegative = adaptive(
-        light: Color.clear, dark: rgb(0xF6B44B).opacity(0.22))
+    // Money no longer glows in either theme. The tokens remain as clear
+    // no-ops so existing call sites compile unchanged; new code should not
+    // use them.
+    public static let moneyGlowPositive = Color.clear
+    public static let moneyGlowNegative = Color.clear
 
     /// Soft card-lift shadow — same trick in both modes now: cards sit ON
     /// the paper, they don't float as glass. Deeper in dark because ink
@@ -174,26 +192,30 @@ public enum SpendWiseColors {
     // Dark: opacity on white targets WCAG AA on pure black.
     // Light: solid grays per the light palette spec.
     // `textTertiary` must NOT be used for interactive text or sub-11pt labels.
+    //
+    // All three clear WCAG AA 4.5:1 against BOTH light surfaces — the white
+    // card and the warm canvas (#F7F3EA). Measure new grays against the
+    // CANVAS, not white: it is ~10% darker and is what actually fails first.
     public static let textPrimary = adaptive(
-        light: rgb(0x121417), dark: rgb(0xF7F8FA))
+        light: rgb(0x121417), dark: rgb(0xF7F8FA))   // 16.66 on canvas
     public static let textSecondary = adaptive(
-        light: rgb(0x5F6673), dark: rgb(0x9C9DA3))
+        light: rgb(0x5F6673), dark: rgb(0x9C9DA3))   // 5.22 on canvas
+    // Was #707889 — 4.00 on canvas / 4.43 on white, failing AA at 287 call
+    // sites. Lightness lowered in OKLCH (0.572 → 0.538), hue and chroma held.
     public static let textTertiary = adaptive(
-        light: rgb(0x8A93A3), dark: rgb(0x68696E))
+        light: rgb(0x676E7F), dark: rgb(0x82838A))   // 4.61 on canvas
 
     // Background — flat token; screens get the gradient through
     // `spendWiseScreenBackground()`. Light: warm cream falling to cool blue,
-    // like paper. Midnight: deep NAVY, not neutral black — the blue is the
-    // room, and the glow overlay lights it from above.
-    // Values sampled from the original app's dark theme screenshots:
-    // navy up top, falling to near-black, with the teal glow (below)
-    // pooling in the bottom-left corner.
+    // like paper. Midnight: a NEUTRAL near-black — no blue cast, no glow
+    // overlay; depth comes from the cards sitting on the canvas, not from
+    // the canvas itself.
     public static let background = adaptive(
-        light: rgb(0xF7F3EA), dark: rgb(0x070B14))
+        light: rgb(0xF7F3EA), dark: rgb(0x0B0B0D))
     public static let backgroundGradientTop = adaptive(
-        light: rgb(0xFBF8F1), dark: rgb(0x0A1322))
+        light: rgb(0xFBF8F1), dark: rgb(0x101013))
     public static let backgroundGradientBottom = adaptive(
-        light: rgb(0xEEF3F8), dark: rgb(0x05080D))
+        light: rgb(0xEEF3F8), dark: rgb(0x080809))
 
     // Status
     public static func budgetColor(progress: Double) -> Color {
@@ -226,7 +248,7 @@ public enum AppAppearancePreference: String, CaseIterable, Identifiable, Sendabl
         switch self {
         case .system: return "Follow your iPhone appearance."
         case .light: return "Use SpendWise's warm light theme."
-        case .dark: return "The classic SpendWise night — navy above, a teal glow below."
+        case .dark: return "The classic SpendWise night — calm, neutral, easy on the eyes."
         }
     }
 
@@ -245,55 +267,23 @@ public enum AppAppearancePreference: String, CaseIterable, Identifiable, Sendabl
 
 // MARK: - Screen Background
 
-/// The canvas behind every screen: blue-black midnight atmosphere in dark
+/// The canvas behind every screen: a NEUTRAL near-black gradient in dark
 /// mode, a soft warm-to-cool gradient in light mode (per the light palette
-/// spec — flat cream reads cheap, the gradient reads like paper).
+/// spec — flat cream reads cheap, the gradient reads like paper). No glows,
+/// no color cast — depth comes from the content, not the canvas.
 public struct SpendWiseScreenBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     public init() {}
 
     public var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    SpendWiseColors.backgroundGradientTop,
-                    SpendWiseColors.background,
-                    SpendWiseColors.backgroundGradientBottom
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            if colorScheme == .dark {
-                // The original theme's atmosphere, rebuilt from screenshots:
-                // a soft blue light source above, and a teal-green glow
-                // pooling in the BOTTOM-LEFT corner — the asymmetry is what
-                // made the old canvas feel alive instead of mirrored.
-                RadialGradient(
-                    colors: [
-                        rgb(0x2F7DFF).opacity(0.10),
-                        Color.clear
-                    ],
-                    center: .top,
-                    startRadius: 10,
-                    endRadius: 420
-                )
-                .blendMode(.screen)
-
-                RadialGradient(
-                    colors: [
-                        rgb(0x3FBFA0).opacity(0.07),
-                        Color.clear
-                    ],
-                    center: .bottomLeading,
-                    startRadius: 20,
-                    endRadius: 480
-                )
-                .blendMode(.screen)
-
-            }
-        }
+        LinearGradient(
+            colors: [
+                SpendWiseColors.backgroundGradientTop,
+                SpendWiseColors.background,
+                SpendWiseColors.backgroundGradientBottom
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 
@@ -304,9 +294,9 @@ public extension View {
         background(SpendWiseScreenBackground().ignoresSafeArea())
     }
 
-    /// Soft accent glow for a single hero element — the balance number, the
-    /// primary CTA. Used sparingly, this is what makes one element look lit
-    /// from within against black. Don't sprinkle it everywhere.
+    /// RETIRED with the glow tokens: every glow color is `Color.clear`, so
+    /// this modifier is a no-op kept only so older call sites compile. New
+    /// code should not use it.
     func spendWiseAccentGlow(
         _ color: Color = SpendWiseColors.accentPrimary,
         radius: CGFloat = 22,
@@ -423,17 +413,22 @@ public enum SpendWiseFont {
     public static let subheadline: Font = scaled(size: 17, weight: .semibold, relativeTo: .headline)
     public static let body: Font = scaled(size: 17, weight: .medium, relativeTo: .body)
     public static let callout: Font = scaled(size: 16, weight: .medium, relativeTo: .callout)
-    // Captions whisper (regular weight) so heroes can speak — screens feel
-    // dense when everything carries the same visual mass.
-    public static let caption: Font = scaled(size: 12, weight: .regular, relativeTo: .caption)
-    public static let label: Font = scaled(size: 11, weight: .semibold, relativeTo: .caption2)
+    // Floor raised 12→13 and weight regular→medium: at small sizes weight
+    // buys legibility more cheaply than points, so important caption text
+    // reads clearly without growing the layout. (Heroes still out-rank these
+    // on size + rounded design, so hierarchy holds.)
+    public static let caption: Font = scaled(size: 13, weight: .medium, relativeTo: .caption)
+    // Section labels / status lines. Floor raised 11→13 — small uppercase text
+    // at 11pt was the most-reported "too small" offender.
+    public static let label: Font = scaled(size: 13, weight: .semibold, relativeTo: .caption)
     public static let amount: Font = scaled(size: 18, weight: .semibold, design: .rounded, relativeTo: .body)
 
     /// Inline money in rows and summaries (~17pt heavy rounded). Amounts are
     /// the app's subject — they never borrow a text font and never look thin.
     public static let moneyCallout: Font = scaled(size: 16, weight: .semibold, design: .rounded, relativeTo: .callout)
-    /// Small money in captions, chips, and bill lines (~13pt bold rounded).
-    public static let moneyCaption: Font = scaled(size: 13, weight: .semibold, design: .rounded, relativeTo: .caption)
+    /// Small money in captions, chips, and bill lines (~15pt bold rounded).
+    /// Bumped 13→15: amounts are the app's subject and shouldn't read as fine print.
+    public static let moneyCaption: Font = scaled(size: 15, weight: .semibold, design: .rounded, relativeTo: .caption)
 
     private static func textStyle(for size: CGFloat) -> Font.TextStyle {
         switch size {

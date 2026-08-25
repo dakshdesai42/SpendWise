@@ -24,6 +24,7 @@ public struct SpendingHeatmapDaySheet: View {
             ScrollView {
                 VStack(spacing: SpendWiseSpacing.xxl) {
                     headerSection
+                    unconvertedNotice
                     categoryBreakdown
                     expensesList
                 }
@@ -66,6 +67,20 @@ public struct SpendingHeatmapDaySheet: View {
                 .foregroundStyle(SpendWiseColors.textSecondary)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var unconvertedNotice: some View {
+        if !day.unconvertedTotalsByCurrency.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(day.unconvertedTotalsByCurrency.keys.sorted(), id: \.self) { code in
+                    Text("Plus \(CurrencyFormatter.format(day.unconvertedTotalsByCurrency[code] ?? .zero, currencyCode: code)) not converted")
+                }
+            }
+            .font(SpendWiseFont.caption)
+            .foregroundStyle(SpendWiseColors.accentOrange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     // MARK: - Category Breakdown
@@ -125,7 +140,7 @@ public struct SpendingHeatmapDaySheet: View {
                             }
                         }
                         Spacer()
-                        Text(CurrencyFormatter.format(expense.amount, currencyCode: currencyCode))
+                        Text(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))
                             .font(SpendWiseFont.scaled(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(SpendWiseColors.accentRed)
                     }

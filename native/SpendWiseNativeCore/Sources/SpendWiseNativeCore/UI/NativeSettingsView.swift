@@ -93,9 +93,13 @@ public struct NativeSettingsView: View {
     private let onShowHeatmap: (() -> Void)?
     private let onShowWalletImport: (() -> Void)?
     private let onShowSplitwiseImport: (() -> Void)?
+    private let onShowBankConnections: (() -> Void)?
+    private let onShowOnboarding: (() -> Void)?
     private let onEndOfDayReviewChange: ((Bool) -> Void)?
     private let onSafeToSpendNudgeChange: ((Bool) -> Void)?
     private let onWeeklyDigestChange: ((Bool) -> Void)?
+    private let inactivityNudgesEnabled: Bool
+    private let onInactivityNudgesChange: ((Bool) -> Void)?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isUploadingPhoto = false
     @State private var showCurrencyPicker = false
@@ -144,9 +148,13 @@ public struct NativeSettingsView: View {
         onShowHeatmap: (() -> Void)? = nil,
         onShowWalletImport: (() -> Void)? = nil,
         onShowSplitwiseImport: (() -> Void)? = nil,
+        onShowBankConnections: (() -> Void)? = nil,
+        onShowOnboarding: (() -> Void)? = nil,
         onEndOfDayReviewChange: ((Bool) -> Void)? = nil,
         onSafeToSpendNudgeChange: ((Bool) -> Void)? = nil,
         onWeeklyDigestChange: ((Bool) -> Void)? = nil,
+        inactivityNudgesEnabled: Bool = true,
+        onInactivityNudgesChange: ((Bool) -> Void)? = nil,
         pushHealthProvider: (() async -> PushNotificationHealth)? = nil,
         onSendTestPush: (() async -> String)? = nil
     ) {
@@ -157,6 +165,8 @@ public struct NativeSettingsView: View {
         self.weeklyDigests = weeklyDigests
         self.onSafeToSpendNudgeChange = onSafeToSpendNudgeChange
         self.onWeeklyDigestChange = onWeeklyDigestChange
+        self.inactivityNudgesEnabled = inactivityNudgesEnabled
+        self.onInactivityNudgesChange = onInactivityNudgesChange
         self.profile = profile
         self.localAvatarData = localAvatarData
         self.privacyPolicyURL = privacyPolicyURL
@@ -183,6 +193,8 @@ public struct NativeSettingsView: View {
         self.onShowHeatmap = onShowHeatmap
         self.onShowWalletImport = onShowWalletImport
         self.onShowSplitwiseImport = onShowSplitwiseImport
+        self.onShowBankConnections = onShowBankConnections
+        self.onShowOnboarding = onShowOnboarding
         self.onEndOfDayReviewChange = onEndOfDayReviewChange
     }
 
@@ -574,22 +586,18 @@ public struct NativeSettingsView: View {
     private var midnightMiniature: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(red: 0.039, green: 0.075, blue: 0.133), Color(red: 0.02, green: 0.031, blue: 0.051)],
+                colors: [Color(red: 0.063, green: 0.063, blue: 0.075), Color(red: 0.031, green: 0.031, blue: 0.035)],
                 startPoint: .top, endPoint: .bottom
-            )
-            RadialGradient(
-                colors: [Color(red: 0.247, green: 0.514, blue: 0.973).opacity(0.35), Color.clear],
-                center: .top, startRadius: 1, endRadius: 46
             )
             VStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 3)
-                    .fill(Color(red: 0.047, green: 0.071, blue: 0.122))
+                    .fill(Color(red: 0.082, green: 0.086, blue: 0.098))
                     .frame(height: 14)
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.62, green: 0.757, blue: 1).opacity(0.18), lineWidth: 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
                 RoundedRectangle(cornerRadius: 3)
-                    .fill(Color(red: 0.047, green: 0.071, blue: 0.122))
+                    .fill(Color(red: 0.082, green: 0.086, blue: 0.098))
                     .frame(height: 14)
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.62, green: 0.757, blue: 1).opacity(0.18), lineWidth: 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
             }
             .padding(.horizontal, 10)
         }
@@ -601,7 +609,12 @@ public struct NativeSettingsView: View {
                 Text("Merchant Logos")
                     .font(SpendWiseFont.body)
                     .foregroundStyle(SpendWiseColors.textPrimary)
-                Text("Show brand icons for known merchants. Fetched anonymously from a public icon service.")
+                // Accurate as of the icon proxy: requests go to SpendWise's
+                // own server, which fetches the icon upstream, so the icon
+                // provider sees the server rather than this device. Before
+                // that the copy claimed the fetch was "anonymous" while the
+                // device was calling Google directly with its own IP.
+                Text("Show brand icons for known merchants. Icons load through SpendWise's server, so your device isn't revealed to the icon provider. Your merchant names, notes and amounts are never sent.")
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textSecondary)
             }
@@ -619,9 +632,28 @@ public struct NativeSettingsView: View {
     /// that is always here, whether or not there is anything to review.
     @ViewBuilder
     private var importGroup: some View {
-        if onShowSplitwiseImport != nil || onShowWalletImport != nil {
-            settingsGroup("Import") {
+        if onShowBankConnections != nil || onShowSplitwiseImport != nil || onShowWalletImport != nil {
+            settingsGroup("Connections & Import") {
                 settingsRowCard {
+                    if onShowBankConnections != nil {
+                        Button {
+                            HapticFeedback.light()
+                            onShowBankConnections?()
+                        } label: {
+                            plainRow(
+                                title: "Connected Banks",
+                                subtitle: "Securely keep posted transactions up to date with Plaid.",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(.spendWiseTappable)
+                    }
+
+                    if onShowBankConnections != nil
+                        && (onShowSplitwiseImport != nil || onShowWalletImport != nil) {
+                        rowDivider
+                    }
+
                     if onShowSplitwiseImport != nil {
                         Button {
                             HapticFeedback.light()
@@ -708,7 +740,8 @@ public struct NativeSettingsView: View {
             billReminders.isEnabled,
             endOfDayReviews.isEnabled,
             safeToSpendNudges.isEnabled,
-            weeklyDigests.isEnabled
+            weeklyDigests.isEnabled,
+            inactivityNudgesEnabled
         ].filter { $0 }.count
         return enabled == 0 ? "Off" : "\(enabled) on"
     }
@@ -741,6 +774,21 @@ public struct NativeSettingsView: View {
     private var supportAndDataGroup: some View {
         settingsGroup("Support & Data") {
             settingsRowCard {
+                if onShowOnboarding != nil {
+                    Button {
+                        HapticFeedback.light()
+                        onShowOnboarding?()
+                    } label: {
+                        plainRow(
+                            title: "Replay Onboarding",
+                            subtitle: "Preview the welcome tour and meet Pip again.",
+                            showChevron: true
+                        )
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                    rowDivider
+                }
+
                 if let onReportProblem {
                     Button {
                         AnalyticsTracker.shared.track(.reportProblemOpened)
@@ -952,6 +1000,18 @@ public struct NativeSettingsView: View {
                             AnalyticsTracker.shared.track(.notificationPreferenceChanged(kind: "end_of_day_review", enabled: $0))
                             endOfDayReviews.isEnabled = $0
                             onEndOfDayReviewChange?($0)
+                        }
+                    )
+                )
+
+                alertToggle(
+                    title: "Missing expense reminder",
+                    subtitle: "At 8 PM, remind me if I have not logged any spending.",
+                    isOn: Binding(
+                        get: { inactivityNudgesEnabled },
+                        set: {
+                            AnalyticsTracker.shared.track(.notificationPreferenceChanged(kind: "inactivity_nudge", enabled: $0))
+                            onInactivityNudgesChange?($0)
                         }
                     )
                 )

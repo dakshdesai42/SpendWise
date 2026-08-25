@@ -1,0 +1,15 @@
+// Settings shared by every configuration and every target.
+//
+// Included by debug.xcconfig and release.xcconfig, which are the base
+// configurations for the App target, the SpendWiseWidget extension and the
+// project itself. Anything that must be identical across all of them belongs
+// here rather than being repeated — the widget shipping a HIGHER deployment
+// target than its host app is exactly what repetition bought last time, and
+// an extension iOS refuses to load is invisible: no widget, no Lock Screen
+// accessory, no Control Center control, no Live Activity, no error.
+
+// One deployment target for the app, the widget and the SwiftUI package
+// (`native/SpendWiseNativeCore/Package.swift` declares `.iOS(.v26)`). An app
+// extension whose minimum is above the host's is not loaded at all, so these
+// can never be allowed to disagree.
+IPHONEOS_DEPLOYMENT_TARGET = 26.0

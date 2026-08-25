@@ -9,7 +9,7 @@ struct SavingsGoalViewModelTests {
     // MARK: - Load
 
     @Test("Load fetches goals and sorts by createdAt descending")
-    func loadSortsGoalsByCreatedAtDescending() async {
+    func loadSortsGoalsByCreatedAtDescending() async throws {
         let older = SavingsGoal(
             id: "g1", userId: "u1", name: "Vacation",
             targetAmount: 2000, currentSaved: 500,
@@ -26,7 +26,7 @@ struct SavingsGoalViewModelTests {
 
         await vm.load(userId: "u1")
 
-        #expect(vm.goals.count == 2)
+        try #require(vm.goals.count == 2)
         #expect(vm.goals[0].id == "g2") // newer first
         #expect(vm.goals[1].id == "g1")
         #expect(vm.isLoading == false)
@@ -48,7 +48,7 @@ struct SavingsGoalViewModelTests {
     }
 
     @Test("Load clears previous error on success")
-    func loadClearsPreviousError() async {
+    func loadClearsPreviousError() async throws {
         var shouldFail = true
         let stub = GoalsDataServiceStub(loadGoalsHandler: { _ in
             if shouldFail {
@@ -64,13 +64,13 @@ struct SavingsGoalViewModelTests {
         shouldFail = false
         await vm.load(userId: "u1")
         #expect(vm.errorMessage == nil)
-        #expect(vm.goals.count == 1)
+        try #require(vm.goals.count == 1)
     }
 
     // MARK: - Add Goal
 
     @Test("addGoal inserts new goal at front of array")
-    func addGoalInsertsAtFront() async {
+    func addGoalInsertsAtFront() async throws {
         let existing = SavingsGoal(
             id: "g1", userId: "u1", name: "Existing",
             targetAmount: 500, createdAt: Date(timeIntervalSince1970: 1_000_000)
@@ -86,7 +86,7 @@ struct SavingsGoalViewModelTests {
         let result = await vm.addGoal(userId: "u1", name: "New Goal", targetAmount: 1000, deadline: nil, icon: "airplane")
 
         #expect(result == true)
-        #expect(vm.goals.count == 2)
+        try #require(vm.goals.count == 2)
         #expect(vm.goals[0].name == "New Goal")
         #expect(vm.goals[0].targetAmount == 1000)
         #expect(vm.goals[0].icon == "airplane")
@@ -96,7 +96,7 @@ struct SavingsGoalViewModelTests {
     }
 
     @Test("addGoal lands optimistically, then rolls back on service failure")
-    func addGoalRollsBackOnFailure() async {
+    func addGoalRollsBackOnFailure() async throws {
         let stub = GoalsDataServiceStub(addGoalHandler: { _ in
             throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Write failed"])
         })
@@ -104,18 +104,15 @@ struct SavingsGoalViewModelTests {
 
         let result = await vm.addGoal(userId: "u1", name: "Goal", targetAmount: 100, deadline: nil, icon: "star.fill")
 
-        // Optimistic: the goal lands immediately…
-        #expect(result == true)
-        #expect(vm.goals.count == 1)
-
-        // …and rolls back once the background confirm fails.
-        await Self.settleBackgroundTasks()
+        // CONTRACT CHANGE (finding 24): the write is awaited, so the returned
+        // Bool is the real outcome and the rollback has already happened.
+        #expect(result == false)
         #expect(vm.goals.isEmpty)
         #expect(vm.errorMessage == "Write failed")
     }
 
     @Test("back-to-back adds both land under optimistic writes")
-    func addGoalBackToBack() async {
+    func addGoalBackToBack() async throws {
         let stub = GoalsDataServiceStub(addGoalHandler: { _ in
             try await Task.sleep(nanoseconds: 50_000_000) // slow network confirm
         })
@@ -128,7 +125,7 @@ struct SavingsGoalViewModelTests {
 
         #expect(first == true)
         #expect(second == true)
-        #expect(vm.goals.count == 2)
+        try #require(vm.goals.count == 2)
     }
 
     // MARK: - Add Savings
@@ -188,15 +185,19 @@ struct SavingsGoalViewModelTests {
         let vm = SavingsGoalViewModel(goalsService: stub)
         await vm.load(userId: "u1")
 
+        // CONTRACT CHANGE (finding 24). This used to assert `result == true`
+        // and a state that had not yet reverted, because the write was fired
+        // into an unawaited Task and the Bool was returned immediately.
+        // Callers read that Bool as "saved" — GoalContributionSheet plays a
+        // success haptic and dismisses on it — so a rejected write was
+        // reported as a success and then rolled back behind a screen the user
+        // had already left. The method now awaits the write and returns its
+        // real outcome; the optimistic change still lands first, so the UI is
+        // just as instant, and by the time this returns the state is settled.
         let result = await vm.addSavings(userId: "u1", goalId: "g1", amount: 100)
 
-        // Optimistic: the contribution shows immediately…
-        #expect(result == true)
-        #expect(vm.goals[0].currentSaved == 600)
-
-        // …and reverts once the background confirm fails.
-        await Self.settleBackgroundTasks()
-        #expect(vm.goals[0].currentSaved == 500)
+        #expect(result == false)
+        #expect(vm.goals[0].currentSaved == 500)   // reverted, not left at 600
         #expect(vm.errorMessage == "Quota exceeded")
     }
 
@@ -209,7 +210,7 @@ struct SavingsGoalViewModelTests {
     // MARK: - Delete Goal
 
     @Test("deleteGoal removes goal from local array")
-    func deleteGoalRemovesFromArray() async {
+    func deleteGoalRemovesFromArray() async throws {
         let g1 = SavingsGoal(id: "g1", userId: "u1", name: "Vacation", targetAmount: 2000)
         let g2 = SavingsGoal(id: "g2", userId: "u1", name: "Laptop", targetAmount: 1500)
         var deletedIds: [String] = []
@@ -223,13 +224,13 @@ struct SavingsGoalViewModelTests {
         let result = await vm.deleteGoal(userId: "u1", goalId: "g1")
 
         #expect(result == true)
-        #expect(vm.goals.count == 1)
+        try #require(vm.goals.count == 1)
         #expect(vm.goals[0].id == "g2")
         #expect(deletedIds == ["g1"])
     }
 
     @Test("deleteGoal returns false on failure and preserves goals")
-    func deleteGoalReturnsFalseOnFailure() async {
+    func deleteGoalReturnsFalseOnFailure() async throws {
         let g1 = SavingsGoal(id: "g1", userId: "u1", name: "Vacation", targetAmount: 2000)
         let stub = GoalsDataServiceStub(
             loadGoalsHandler: { _ in [g1] },
@@ -240,20 +241,24 @@ struct SavingsGoalViewModelTests {
         let vm = SavingsGoalViewModel(goalsService: stub)
         await vm.load(userId: "u1")
 
+        // CONTRACT CHANGE (finding 24). This used to assert `result == true`
+        // and a state that had not yet reverted, because the write was fired
+        // into an unawaited Task and the Bool was returned immediately.
+        // Callers read that Bool as "saved" — GoalContributionSheet plays a
+        // success haptic and dismisses on it — so a rejected write was
+        // reported as a success and then rolled back behind a screen the user
+        // had already left. The method now awaits the write and returns its
+        // real outcome; the optimistic change still lands first, so the UI is
+        // just as instant, and by the time this returns the state is settled.
         let result = await vm.deleteGoal(userId: "u1", goalId: "g1")
 
-        // Optimistic: removed immediately…
-        #expect(result == true)
-        #expect(vm.goals.isEmpty)
-
-        // …restored when the network refuses.
-        await Self.settleBackgroundTasks()
-        #expect(vm.goals.count == 1)
+        #expect(result == false)
+        try #require(vm.goals.count == 1)          // restored, not left removed
         #expect(vm.errorMessage == "Permission denied")
     }
 
     @Test("deleteGoal for nonexistent id still succeeds")
-    func deleteGoalNonexistentId() async {
+    func deleteGoalNonexistentId() async throws {
         let g1 = SavingsGoal(id: "g1", userId: "u1", name: "Vacation", targetAmount: 2000)
         let stub = GoalsDataServiceStub(loadGoalsHandler: { _ in [g1] })
         let vm = SavingsGoalViewModel(goalsService: stub)
@@ -262,13 +267,13 @@ struct SavingsGoalViewModelTests {
         let result = await vm.deleteGoal(userId: "u1", goalId: "nonexistent")
 
         #expect(result == false) // nothing local to delete, nothing pretended
-        #expect(vm.goals.count == 1) // original still there
+        try #require(vm.goals.count == 1) // original still there
     }
 
     // MARK: - Persistence across reloads (the bug scenario)
 
     @Test("Added goal persists when VM is reloaded from service")
-    func addedGoalPersistsAcrossReloads() async {
+    func addedGoalPersistsAcrossReloads() async throws {
         var storedGoals: [SavingsGoal] = []
         let stub = GoalsDataServiceStub(
             loadGoalsHandler: { _ in storedGoals },
@@ -283,16 +288,16 @@ struct SavingsGoalViewModelTests {
         // Add a goal
         let added = await vm.addGoal(userId: "u1", name: "Vacation", targetAmount: 2000, deadline: nil, icon: "airplane")
         #expect(added == true)
-        #expect(vm.goals.count == 1)
+        try #require(vm.goals.count == 1)
 
         // Reload from service — goal should still be there (simulates reopening the view)
         await vm.load(userId: "u1")
-        #expect(vm.goals.count == 1)
+        try #require(vm.goals.count == 1)
         #expect(vm.goals[0].name == "Vacation")
     }
 
     @Test("Same VM instance shows goals after add without reload")
-    func sameVMShowsGoalsWithoutReload() async {
+    func sameVMShowsGoalsWithoutReload() async throws {
         let stub = GoalsDataServiceStub(
             addGoalHandler: { _ in }
         )
@@ -301,7 +306,7 @@ struct SavingsGoalViewModelTests {
         // Don't call load() first — simulate fresh VM
         let added = await vm.addGoal(userId: "u1", name: "Laptop", targetAmount: 1500, deadline: nil, icon: "laptopcomputer")
         #expect(added == true)
-        #expect(vm.goals.count == 1)
+        try #require(vm.goals.count == 1)
         #expect(vm.goals[0].name == "Laptop")
         #expect(vm.goals[0].currentSaved == .zero)
     }
@@ -309,7 +314,7 @@ struct SavingsGoalViewModelTests {
     // MARK: - Update Goal
 
     @Test("updateGoal modifies name, target, deadline, icon in place")
-    func updateGoalModifiesFields() async {
+    func updateGoalModifiesFields() async throws {
         let deadline = Calendar.current.date(byAdding: .month, value: 6, to: Date())!
         let goal = SavingsGoal(id: "g1", userId: "u1", name: "Vacation", targetAmount: 2000, currentSaved: 500)
         var updatedGoal: SavingsGoal?
@@ -323,7 +328,7 @@ struct SavingsGoalViewModelTests {
         let result = await vm.updateGoal(goalId: "g1", name: "Beach Trip", targetAmount: 3000, deadline: deadline, icon: "airplane")
 
         #expect(result == true)
-        #expect(vm.goals.count == 1)
+        try #require(vm.goals.count == 1)
         #expect(vm.goals[0].name == "Beach Trip")
         #expect(vm.goals[0].targetAmount == 3000)
         #expect(vm.goals[0].deadline == deadline)

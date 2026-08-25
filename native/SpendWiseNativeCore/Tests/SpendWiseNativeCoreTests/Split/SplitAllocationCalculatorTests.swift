@@ -15,7 +15,7 @@ struct SplitAllocationCalculatorTests {
             amount: 100,
             weights: ["a": 1, "b": 1, "c": 1],
             payer: "a"
-        )
+        , currencyCode: "USD")
         #expect(splits != nil)
         let total = splits!.values.reduce(Decimal(0), +)
         #expect(total == 100)
@@ -28,7 +28,7 @@ struct SplitAllocationCalculatorTests {
             amount: 100,
             weights: ["payer": 1, "b": 1, "c": 1],
             payer: "payer"
-        )!
+        , currencyCode: "USD")!
         #expect(splits["b"] == Decimal(string: "33.33"))
         #expect(splits["c"] == Decimal(string: "33.33"))
         #expect(splits["payer"] == Decimal(string: "33.34"))
@@ -40,7 +40,7 @@ struct SplitAllocationCalculatorTests {
             amount: 100,
             weights: ["b": 1, "c": 1, "d": 1],
             payer: "outsider"
-        )!
+        , currencyCode: "USD")!
         let total = splits.values.reduce(Decimal(0), +)
         #expect(total == 100)
         #expect(splits["b"] == Decimal(string: "33.34"))
@@ -52,7 +52,7 @@ struct SplitAllocationCalculatorTests {
             amount: 60,
             weights: ["a": 1, "b": 1, "c": 0],
             payer: "a"
-        )!
+        , currencyCode: "USD")!
         #expect(splits["c"] == 0)
         #expect(splits["a"] == 30)
         #expect(splits["b"] == 30)
@@ -60,10 +60,10 @@ struct SplitAllocationCalculatorTests {
 
     @Test
     func allocationRejectsInvalidWeights() {
-        #expect(SplitAllocationCalculator.allocate(amount: 100, weights: [:], payer: "a") == nil)
-        #expect(SplitAllocationCalculator.allocate(amount: 100, weights: ["a": 0, "b": 0], payer: "a") == nil)
-        #expect(SplitAllocationCalculator.allocate(amount: 100, weights: ["a": -1, "b": 2], payer: "a") == nil)
-        #expect(SplitAllocationCalculator.allocate(amount: 0, weights: ["a": 1], payer: "a") == nil)
+        #expect(SplitAllocationCalculator.allocate(amount: 100, weights: [:], payer: "a", currencyCode: "USD") == nil)
+        #expect(SplitAllocationCalculator.allocate(amount: 100, weights: ["a": 0, "b": 0], payer: "a", currencyCode: "USD") == nil)
+        #expect(SplitAllocationCalculator.allocate(amount: 100, weights: ["a": -1, "b": 2], payer: "a", currencyCode: "USD") == nil)
+        #expect(SplitAllocationCalculator.allocate(amount: 0, weights: ["a": 1], payer: "a", currencyCode: "USD") == nil)
     }
 
     // MARK: - Percentages
@@ -72,10 +72,10 @@ struct SplitAllocationCalculatorTests {
     func percentagesMustSumToOneHundred() {
         #expect(SplitAllocationCalculator.fromPercentages(
             amount: 100, percentages: ["a": 60, "b": 30], payer: "a"
-        ) == nil)
+        , currencyCode: "USD") == nil)
         #expect(SplitAllocationCalculator.fromPercentages(
             amount: 100, percentages: ["a": 60, "b": 50], payer: "a"
-        ) == nil)
+        , currencyCode: "USD") == nil)
     }
 
     @Test
@@ -84,7 +84,7 @@ struct SplitAllocationCalculatorTests {
             amount: 200,
             percentages: ["a": 70, "b": 30],
             payer: "a"
-        )!
+        , currencyCode: "USD")!
         #expect(splits["a"] == 140)
         #expect(splits["b"] == 60)
     }
@@ -95,7 +95,7 @@ struct SplitAllocationCalculatorTests {
             amount: Decimal(string: "99.99")!,
             percentages: ["payer": Decimal(string: "33.33")!, "b": Decimal(string: "33.33")!, "c": Decimal(string: "33.34")!],
             payer: "payer"
-        )!
+        , currencyCode: "USD")!
         let total = splits.values.reduce(Decimal(0), +)
         #expect(total == Decimal(string: "99.99")!)
     }
@@ -109,7 +109,7 @@ struct SplitAllocationCalculatorTests {
             amount: 3000,
             shares: ["couple": 2, "single": 1],
             payer: "couple"
-        )!
+        , currencyCode: "USD")!
         #expect(splits["couple"] == 2000)
         #expect(splits["single"] == 1000)
     }
@@ -118,7 +118,7 @@ struct SplitAllocationCalculatorTests {
     func sharesRejectNegativeCounts() {
         #expect(SplitAllocationCalculator.fromShares(
             amount: 100, shares: ["a": -1, "b": 2], payer: "a"
-        ) == nil)
+        , currencyCode: "USD") == nil)
     }
 
     // MARK: - Exact amounts
@@ -133,9 +133,9 @@ struct SplitAllocationCalculatorTests {
 
     @Test
     func balancedRequiresFullAssignmentAndNoNegatives() {
-        #expect(SplitAllocationCalculator.isBalanced(total: 100, assigned: ["a": 60, "b": 40]))
-        #expect(!SplitAllocationCalculator.isBalanced(total: 100, assigned: ["a": 60, "b": 30]))
-        #expect(!SplitAllocationCalculator.isBalanced(total: 100, assigned: ["a": 110, "b": -10]))
+        #expect(SplitAllocationCalculator.isBalanced(total: 100, assigned: ["a": 60, "b": 40], currencyCode: "USD"))
+        #expect(!SplitAllocationCalculator.isBalanced(total: 100, assigned: ["a": 60, "b": 30], currencyCode: "USD"))
+        #expect(!SplitAllocationCalculator.isBalanced(total: 100, assigned: ["a": 110, "b": -10], currencyCode: "USD"))
     }
 
     @Test
@@ -143,6 +143,6 @@ struct SplitAllocationCalculatorTests {
         #expect(SplitAllocationCalculator.isBalanced(
             total: Decimal(string: "100.00")!,
             assigned: ["a": Decimal(string: "33.33")!, "b": Decimal(string: "33.33")!, "c": Decimal(string: "33.34")!]
-        ))
+        , currencyCode: "USD"))
     }
 }

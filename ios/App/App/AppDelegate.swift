@@ -49,6 +49,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         #endif
         FirebaseApp.configure()
         #if canImport(SpendWiseNativeCore)
+        // Brand icons load through OUR backend, not straight from Google.
+        // Fetching them per-device told Google, tied to each user's IP, which
+        // brands that person transacts with and when they opened the app. The
+        // catalog shows no logo at all until this is set, so forgetting it
+        // degrades to category icons rather than silently leaking again.
+        MerchantLogoCatalog.configureIconProxy(baseURL: SpendWiseBackendAPI.baseURL)
         // Re-register Siri phrases on every launch — App Shortcuts sometimes
         // miss registration on fresh installs / reinstalls otherwise.
         SpendWiseShortcuts.updateAppShortcutParameters()
@@ -102,7 +108,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Task {
+            await PushNotificationManager.shared.didFailToRegisterForRemoteNotifications(
+                message: error.localizedDescription
+            )
+        }
+        #if DEBUG
         print("Push registration failed: \(error.localizedDescription)")
+        #endif
     }
     #endif
 
@@ -175,17 +188,20 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     private func routePushNotification(from userInfo: [AnyHashable: Any]) {
         var resolved = userInfo["destination"] as? String
         if resolved == nil { resolved = userInfo["route"] as? String }
-        if resolved == nil, let type = userInfo["type"] as? String {
-            // Server split pushes: land INSIDE the group they mention.
+        if let type = userInfo["type"] as? String {
+            // Prefer the concrete group over the legacy "split" destination.
             switch type {
             case "split_expense_added", "split_expense_updated",
-                 "split_expense_deleted", "split_settlement":
+                 "split_expense_deleted", "split_settlement_recorded",
+                 "split_group_created", "split_group_member_added",
+                 "split_group_renamed":
                 if let groupId = userInfo["groupId"] as? String, !groupId.isEmpty {
                     resolved = "group:\(groupId)"
                 } else {
                     resolved = "split"
                 }
-            case "split_friend_request", "split_friend_accepted":
+            case "split_friend_request", "split_friend_accepted",
+                 "split_group_deleted", "split_group_member_removed":
                 resolved = "split"
             default:
                 break
@@ -223,6 +239,11 @@ extension Notification.Name {
 // activation). The app delegate above keeps process-level duties only.
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+
+    /// Opaque cover shown whenever the app leaves the foreground, so the
+    /// app-switcher snapshot (and any over-the-shoulder glance during a task
+    /// switch) never exposes balances or transactions.
+    private var privacyCover: UIView?
 
     func scene(
         _ scene: UIScene,
@@ -263,10 +284,51 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        presentPrivacyCover()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         #if canImport(SpendWiseNativeCore)
         SpendWiseUIKitAppearance.apply(SpendWiseUIKitAppearance.storedPreference, window: window)
         #endif
+        dismissPrivacyCover()
+    }
+
+    /// Add a blurred, branded cover on top of everything. Called on
+    /// `willResignActive`, which fires BEFORE iOS captures the multitasking
+    /// snapshot — so the snapshot shows the cover, not the user's finances.
+    private func presentPrivacyCover() {
+        guard let window, privacyCover == nil else { return }
+
+        let cover = UIView(frame: window.bounds)
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.backgroundColor = .black
+
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+        blur.frame = cover.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.addSubview(blur)
+
+        let logo = UIImageView(image: UIImage(systemName: "lock.fill"))
+        logo.tintColor = .white
+        logo.contentMode = .scaleAspectFit
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(logo)
+        NSLayoutConstraint.activate([
+            logo.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+            logo.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            logo.widthAnchor.constraint(equalToConstant: 44),
+            logo.heightAnchor.constraint(equalToConstant: 44),
+        ])
+
+        window.addSubview(cover)
+        privacyCover = cover
+    }
+
+    private func dismissPrivacyCover() {
+        privacyCover?.removeFromSuperview()
+        privacyCover = nil
     }
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {

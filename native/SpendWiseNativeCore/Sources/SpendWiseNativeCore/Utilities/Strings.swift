@@ -81,6 +81,8 @@ public enum Strings {
         public static let savedOffline = "Saved on this device. We'll sync it when you're back online."
         public static let updateSavedOffline = "Update saved on this device. We'll sync it when you're back online."
         public static let deleteSavedOffline = "Delete saved on this device. We'll sync it when you're back online."
+        public static let memoryOnlyWarning = "SpendWise couldn't save this change to your device. It is only available while the app stays open. Keep the app open and try again."
+        public static let offlineQueueRejected = "SpendWise couldn't keep this change for later. Please try again."
         public static let offlineBanner = "Offline - changes are saved here"
     }
 

@@ -119,7 +119,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                 if existing.exists { return nil }
 
                 var docData: [String: Any] = [
-                    "amount": FirestoreHelpers.toFirestoreNumber(bill.amount),
+                    "amount": FirestoreHelpers.toFirestoreAmount(bill.amount, currencyCode: bill.currency),
                     "category": bill.category,
                     "note": bill.note,
                     "date": Timestamp(date: bill.dueDate),
@@ -127,6 +127,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                     "type": "expense",
                     "currency": bill.currency,
                     "isRecurring": true,
+                    "revision": 1,
                     "recurringId": bill.recurringRuleId,
                     "recurringOccurrenceKey": occurrenceKey,
                     "createdAt": FieldValue.serverTimestamp(),
@@ -215,7 +216,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
             if existing.exists { return nil }
 
             var docData: [String: Any] = [
-                "amount": FirestoreHelpers.toFirestoreNumber(paidAmount),
+                "amount": FirestoreHelpers.toFirestoreAmount(paidAmount, currencyCode: bill.currency),
                 "category": bill.category,
                 "note": bill.note,
                 "date": Timestamp(date: bill.dueDate),
@@ -223,6 +224,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
                 "type": "expense",
                 "currency": bill.currency,
                 "isRecurring": true,
+                "revision": 1,
                 "recurringId": bill.recurringRuleId,
                 "recurringOccurrenceKey": occurrenceKey,
                 "createdAt": FieldValue.serverTimestamp(),
@@ -325,7 +327,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
         let docId = rule.id.isEmpty ? UUID().uuidString : rule.id
         var data: [String: Any] = [
             "note": rule.note,
-            "amount": FirestoreHelpers.toFirestoreNumber(rule.amount),
+            "amount": FirestoreHelpers.toFirestoreAmount(rule.amount, currencyCode: rule.currency),
             "category": rule.category,
             "currency": rule.currency,
             "frequency": rule.frequency.rawValue,
@@ -342,7 +344,7 @@ final class FirebaseRecurringService: RecurringService, RecurringSkipService {
     func updateRecurringRule(userId: String, rule: RecurringRule) async throws {
         var data: [String: Any] = [
             "note": rule.note,
-            "amount": FirestoreHelpers.toFirestoreNumber(rule.amount),
+            "amount": FirestoreHelpers.toFirestoreAmount(rule.amount, currencyCode: rule.currency),
             "category": rule.category,
             "currency": rule.currency,
             "frequency": rule.frequency.rawValue,

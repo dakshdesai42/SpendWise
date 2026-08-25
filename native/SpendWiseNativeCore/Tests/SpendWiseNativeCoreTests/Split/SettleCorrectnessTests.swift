@@ -57,7 +57,6 @@ private final class RealtimeSplitServiceStub: SplitService, @unchecked Sendable 
     }
 }
 
-private struct StubError: Error {}
 
 @MainActor
 private func makeGroup(id: String = "g1") -> SplitGroup {
@@ -118,7 +117,7 @@ struct SettleCorrectnessTests {
     @Test("Recording a settlement clears the balance instantly")
     func optimisticSettleClearsBalance() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -138,7 +137,7 @@ struct SettleCorrectnessTests {
     @Test("Listener delivering the same doc never double-counts the payment")
     func listenerRaceNeverDoubleCounts() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -163,7 +162,7 @@ struct SettleCorrectnessTests {
     @Test("A racing snapshot WITHOUT the fresh payment cannot un-settle it")
     func staleSnapshotCannotResurrectDebt() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -186,7 +185,7 @@ struct SettleCorrectnessTests {
     @Test("Old local settlements do NOT survive a snapshot that dropped them")
     func staleLocalItemsDoNotHaunt() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
 
@@ -205,8 +204,8 @@ struct SettleCorrectnessTests {
     @Test("Network failure rolls the payment back, with words")
     func failureRollsBack() async {
         let stub = RealtimeSplitServiceStub()
-        stub.addSettlementError = StubError()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        stub.addSettlementError = StubError.forced
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -261,7 +260,7 @@ struct SettleCorrectnessTests {
         )
 
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "x" })
+        let vm = SplitViewModel(service: stub, makeId: { "x" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(
             group: group,
@@ -305,7 +304,7 @@ struct SettleCorrectnessTests {
         )
 
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "x" })
+        let vm = SplitViewModel(service: stub, makeId: { "x" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [othersBill], settlements: []))
         await drainMainQueue()
@@ -335,7 +334,7 @@ struct SettleCorrectnessTests {
     @Test("Self-payments, non-members, and absurd amounts are refused with words")
     func writeGuards() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -366,7 +365,7 @@ struct SettleCorrectnessTests {
     @Test("Deleting a payment restores the balance; only the creator may")
     func deleteSettlementRestoresBalance() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -378,11 +377,16 @@ struct SettleCorrectnessTests {
         )
         #expect(vm.groupBalances(group, currentUid: "me").isEmpty)
 
-        // Someone else may not delete my payment.
-        #expect(!(await vm.deleteSettlement(userId: "friend", settlementId: "s1")))
+        // A THIRD PARTY may not delete it. "friend" is the recipient, so they
+        // may — deliberately: both the client and `firestore.rules` allow
+        // `createdBy || fromUid || toUid`, the recourse that stops a forged
+        // "you paid me" record being permanent because only the forger could
+        // remove it. This test used to name "friend" here, which asserted the
+        // opposite of the deployed rule.
+        #expect(!(await vm.deleteSettlement(userId: "stranger", settlementId: "s1")))
         #expect(vm.settlements.contains { $0.id == "s1" })
 
-        // I can — and the debt honestly reappears.
+        // The other party on the payment may, and so may I.
         #expect(await vm.deleteSettlement(userId: "me", settlementId: "s1"))
         #expect(!vm.settlements.contains { $0.id == "s1" })
         #expect(vm.groupBalances(group, currentUid: "me").count == 1)
@@ -401,7 +405,7 @@ struct SettleCorrectnessTests {
     @Test("Failed delete rolls the payment back, with words")
     func deleteFailureRollsBack() async {
         let stub = RealtimeSplitServiceStub()
-        let vm = SplitViewModel(service: stub, makeId: { "s1" })
+        let vm = SplitViewModel(service: stub, makeId: { "s1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let group = makeGroup()
         vm.startObservingGroup(userId: "me", group: group)
         stub.pushSnapshot?(.init(group: group, expenses: [makeExpense()], settlements: []))
@@ -411,7 +415,7 @@ struct SettleCorrectnessTests {
             userId: "me", fromUid: "me", toUid: "friend",
             amount: 100, currency: "THB", groupId: "g1"
         )
-        stub.deleteSettlementError = StubError()
+        stub.deleteSettlementError = StubError.forced
         #expect(!(await vm.deleteSettlement(userId: "me", settlementId: "s1")))
         #expect(vm.settlements.contains { $0.id == "s1" })          // restored
         #expect(vm.groupBalances(group, currentUid: "me").isEmpty)  // still settled

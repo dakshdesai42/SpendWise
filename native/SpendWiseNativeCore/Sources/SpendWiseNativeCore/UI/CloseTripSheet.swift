@@ -211,7 +211,7 @@ struct CloseTripSheet: View {
                     isClosing = false
                     if closed {
                         TripModeStore.shared.clearIfActive(group.id)
-                        #if canImport(ActivityKit)
+                        #if os(iOS)
                         TripLiveActivityController.end(groupId: group.id)
                         #endif
                         HapticFeedback.success()
@@ -323,6 +323,7 @@ struct TripRecapCard: View {
                             .font(SpendWiseFont.caption)
                             .foregroundStyle(SpendWiseColors.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                         Spacer(minLength: SpendWiseSpacing.md)
                         Text("paid \(CurrencyFormatter.format(contribution.paid, currencyCode: summary.currencyCode))")
                             .font(SpendWiseFont.moneyCaption)

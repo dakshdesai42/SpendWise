@@ -26,6 +26,22 @@ public struct AmountText: View {
         Text(formatted)
             .font(font)
             .foregroundStyle(color)
+            // ONE PRIMITIVE, EVERY AMOUNT IN THE APP.
+            //
+            // Without this VoiceOver reads the raw glyphs — "$1,250.00" as
+            // "dollar sign one comma two five zero" on some voices — and,
+            // worse, income and expense sound identical because the only
+            // thing distinguishing them is the COLOUR. A screen-reader user
+            // could not tell money coming in from money going out.
+            //
+            // The `.currency` format style also gets the number spoken as an
+            // amount rather than digit by digit.
+            .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var accessibilityLabel: Text {
+        let value = Text(amount, format: .currency(code: currencyCode))
+        return type == .income ? Text("Income, ") + value : value
     }
 
     private var formatted: String {
@@ -57,7 +73,12 @@ public struct CurrencyFormatter {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
         formatter.currencyCode = currencyCode
-        formatter.maximumFractionDigits = 2
+        // NOT a hardcoded 2. Forcing two decimals showed ¥1,200.00 for a
+        // currency with no minor unit, and — worse — truncated KWD, BHD and
+        // OMR, which have three, so a 1.234 KWD expense rendered as 1.23.
+        let digits = SupportedCurrencies.minorUnitDigits(for: currencyCode)
+        formatter.minimumFractionDigits = digits
+        formatter.maximumFractionDigits = digits
         formatterCache[currencyCode] = formatter
         return formatter
     }
@@ -65,7 +86,14 @@ public struct CurrencyFormatter {
     public static func format(_ amount: Decimal, currencyCode: String = "USD") -> String {
         lock.lock()
         defer { lock.unlock() }
-        return formatter(for: currencyCode).string(from: NSDecimalNumber(decimal: amount)) ?? "$0.00"
+        let formatter = formatter(for: currencyCode)
+        guard let formatted = formatter.string(from: NSDecimalNumber(decimal: amount)) else {
+            // Last resort. The old fallback was the literal "$0.00", which
+            // printed a dollar sign over an amount in some other currency and
+            // silently replaced it with zero.
+            return "\(formatter.currencySymbol ?? currencyCode)\(amount)"
+        }
+        return formatted
     }
 
     public static func symbol(for currencyCode: String) -> String {

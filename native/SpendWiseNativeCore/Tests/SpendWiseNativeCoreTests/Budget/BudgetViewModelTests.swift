@@ -15,7 +15,8 @@ struct BudgetViewModelTests {
         expenses: [Expense] = [],
         referenceDate: Date = Date(timeIntervalSince1970: 0),
         saveBudgetHandler: @escaping (String, String, BudgetData) async throws -> Void = { _, _, _ in },
-        deleteBudgetHandler: @escaping (String, String) async throws -> Void = { _, _ in }
+        deleteBudgetHandler: @escaping (String, String) async throws -> Void = { _, _ in },
+        eventBus: AppEventBus = AppEventBus()
     ) -> BudgetViewModel {
         let budgetStub = BudgetDataServiceStub(
             loadBudgetHandler: { _, _ in budget },
@@ -29,7 +30,18 @@ struct BudgetViewModelTests {
             month: "2025-03",
             budgetService: budgetStub,
             expensesService: expensesStub,
-            referenceDateProvider: { referenceDate }
+            referenceDateProvider: { referenceDate },
+            // AN ISOLATED BUS PER VIEW MODEL (unless the test needs a handle).
+            //
+            // The default is `AppEventBus.shared`, which is process-global.
+            // Swift Testing runs this suite concurrently with every other, so
+            // a view model on the shared bus receives the expense mutations
+            // broadcast by unrelated tests — and since fixtures across the
+            // suite reuse ids like "e1"/"e2", `merge(_:)` would swap one
+            // test's expense for another's. That produced failures that moved
+            // between tests depending on scheduling: `loadWithBudget` failed
+            // when run alone, `incomeExcluded` failed in the full suite.
+            eventBus: eventBus
         )
     }
 
@@ -280,17 +292,22 @@ struct BudgetViewModelTests {
                 date: Date(), month: "2025-03", type: .expense
             )
         ]
-        let vm = makeViewModel(budget: budget, expenses: expenses)
+        // This test genuinely exercises the bus, so it holds the same
+        // instance the view model listens on rather than reaching for the
+        // process-global `ExpenseMutationCenter.post`, which would also
+        // deliver into every other suite running concurrently.
+        let bus = AppEventBus()
+        let vm = makeViewModel(budget: budget, expenses: expenses, eventBus: bus)
         await vm.load(userId: "u1")
         #expect(vm.totalSpent == 20)
 
-        ExpenseMutationCenter.post(.deleted(
+        bus.post(ExpenseMutationEvent.deleted(
             Expense(
                 id: "e1", userId: "u1", note: "Lunch",
                 category: "food", amount: 20, currency: "USD",
                 date: Date(), month: "2025-03", type: .expense
             )
-        ))
+        ).appEvent)
         await settleMutationObserver()
 
         #expect(vm.totalSpent == 0)

@@ -23,11 +23,17 @@ public struct CashflowEditorSheet: View {
     @State private var draftAmount = ""
     @State private var draftDate = Date()
     @State private var draftIsIncome = false
+    @State private var showExpectedForm = false
 
     private let currencyCode: String
 
-    public init(currencyCode: String = "USD") {
+    /// When opened from the Plan "add income for a sharper answer" nudge, land
+    /// straight in the income form — one tap from prompt to action, no hunting
+    /// for the little "+".
+    public init(currencyCode: String = "USD", startAddingIncome: Bool = false) {
         self.currencyCode = currencyCode
+        let hasIncome = !CashflowMemoryStore.shared.profile.effectiveIncomeStreams.isEmpty
+        self._showStreamForm = State(initialValue: startAddingIncome && !hasIncome)
     }
 
     public var body: some View {
@@ -36,7 +42,6 @@ public struct CashflowEditorSheet: View {
                 VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
                     incomeSection
                     expectedSection
-                    addItemSection
                 }
                 .padding(.horizontal, SpendWiseSpacing.xl)
                 .padding(.top, SpendWiseSpacing.md)
@@ -258,26 +263,48 @@ public struct CashflowEditorSheet: View {
 
     // MARK: Expected items
 
+    /// One surface for one-offs: a header with an add toggle, the list of what
+    /// you've entered, and the add form only when you ask for it — so the sheet
+    /// isn't two walls of forms the moment it opens.
     private var expectedSection: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            Text("EXPECTED THIS MONTH")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .tracking(1.2)
+            HStack(spacing: SpendWiseSpacing.sm) {
+                Text("One-offs this month")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                Spacer(minLength: 0)
+                Button {
+                    HapticFeedback.light()
+                    withAnimation(SpendWiseAnimation.snappy) { showExpectedForm.toggle() }
+                } label: {
+                    Image(systemName: showExpectedForm ? "xmark.circle.fill" : "plus.circle.fill")
+                        .font(SpendWiseFont.scaled(size: 20, weight: .semibold))
+                        .foregroundStyle(SpendWiseColors.accentBlue)
+                        .minTouchTarget()
+                }
+                .buttonStyle(.spendWiseTappable)
+                .accessibilityLabel(showExpectedForm ? "Close one-off form" : "Add a one-off")
+            }
 
-            if store.profile.expectedItems.isEmpty {
-                Text("One-off payments or income you know are coming — a car service, a freelance payment. They shape your safe-to-spend until they happen.")
+            let items = store.profile.expectedItems.sorted(by: { $0.date < $1.date })
+            if items.isEmpty, !showExpectedForm {
+                Text("A car service, a freelance payment — one-offs you know are coming shape your safe-to-spend until they happen.")
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textSecondary)
-            } else {
+            } else if !items.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(Array(store.profile.expectedItems.sorted(by: { $0.date < $1.date }).enumerated()), id: \.element.id) { index, item in
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         if index > 0 {
                             Divider().overlay(SpendWiseColors.separator)
                         }
                         expectedRow(item)
                     }
                 }
+            }
+
+            if showExpectedForm {
+                addItemForm
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -320,13 +347,8 @@ public struct CashflowEditorSheet: View {
 
     // MARK: Add item
 
-    private var addItemSection: some View {
+    private var addItemForm: some View {
         VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            Text("ADD EXPECTED ITEM")
-                .font(SpendWiseFont.label)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .tracking(1.2)
-
             HStack(spacing: SpendWiseSpacing.md) {
                 TextField("Name — e.g. Car service", text: $draftName)
                     .font(SpendWiseFont.body)
@@ -396,6 +418,7 @@ public struct CashflowEditorSheet: View {
         draftName = ""
         draftAmount = ""
         draftIsIncome = false
+        withAnimation(SpendWiseAnimation.snappy) { showExpectedForm = false }
     }
 }
 #endif

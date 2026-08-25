@@ -26,6 +26,16 @@ public struct BudgetProgressBar: View {
     }
 
     public var body: some View {
+        content
+            // A bar is pure geometry: with no value, VoiceOver announces
+            // nothing at all, so budget burn and goal progress were invisible
+            // to a screen reader even though the number exists.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Progress")
+            .accessibilityValue(Text(clampedProgress, format: .percent.precision(.fractionLength(0))))
+    }
+
+    private var content: some View {
         VStack(spacing: 6) {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {

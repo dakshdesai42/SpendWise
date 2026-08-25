@@ -1,5 +1,17 @@
 import Foundation
-#if canImport(ActivityKit)
+// os(iOS), NOT canImport(ActivityKit).
+//
+// ActivityKit is IMPORTABLE on macOS — the module ships — but the
+// `ActivityAttributes` protocol inside it is `@available(macOS, unavailable)`.
+// So `canImport` returned true, this file compiled into the macOS slice, and
+// conforming to an unavailable protocol failed the build. Since Package.swift
+// declares both .iOS and .macOS platforms, `swift build` on a Mac targets
+// macOS by default and hit exactly that.
+//
+// Live Activities are an iOS feature, so gate on the platform rather than on
+// whether the module happens to exist. Every other conditional in this package
+// already uses `#if os(iOS)`.
+#if os(iOS)
 import ActivityKit
 
 // MARK: - Trip Live Activity attributes

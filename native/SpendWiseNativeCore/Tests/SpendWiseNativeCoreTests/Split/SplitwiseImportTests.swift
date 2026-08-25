@@ -355,7 +355,7 @@ struct SplitwiseImportLandingTests {
             service: ImportServiceStub(),
             makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         let ok = await vm.importSplitwise(plan: plan, userId: "u_daksh")
         #expect(ok)
 
@@ -409,7 +409,7 @@ struct SplitwiseImportLandingTests {
             service: ImportServiceStub(),
             makeId: { UUID().uuidString },
             writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString)
-        )
+        , snapshotStore: SnapshotStore.temporary())
         _ = await vm.importSplitwise(plan: plan, userId: "u_daksh")
         let group = try #require(vm.groups.first(where: { $0.id == "g1" }))
 

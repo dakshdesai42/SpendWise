@@ -1,5 +1,22 @@
 import Foundation
 
+/// Raised when an expense changed on another device after the user began
+/// editing it. Callers must reload/merge instead of overwriting the newer
+/// server version.
+public struct ExpenseEditConflictError: LocalizedError, Equatable, Sendable {
+    public let expectedRevision: Int
+    public let currentRevision: Int
+
+    public init(expectedRevision: Int, currentRevision: Int) {
+        self.expectedRevision = expectedRevision
+        self.currentRevision = currentRevision
+    }
+
+    public var errorDescription: String? {
+        "This expense changed on another device. Refresh it, then apply your edit again."
+    }
+}
+
 public struct ProfileUpdateResult: Equatable, Codable {
     public var profile: UserProfile
     public var pendingEmailVerificationAddress: String?
@@ -121,17 +138,61 @@ public protocol ExpensesService {
     func monthlySummary(userId: String, month: String) async throws -> MonthlySummary
     func addExpense(_ expense: Expense) async throws
     func updateExpense(_ expense: Expense) async throws
+    /// Updates an expense while preserving the month it belonged to before
+    /// the edit. Aggregate-backed implementations use this to refresh both
+    /// sides of a cross-month move.
+    func updateExpense(_ expense: Expense, previousMonth: String?) async throws
     func deleteExpense(userId: String, expenseId: String, month: String) async throws
+
+    /// Live feed for one month of personal expenses.
+    ///
+    /// `onUpdate` receives the COMPLETE current contents of the month every
+    /// time anything in it changes — this device, another device on the same
+    /// account, or the server (Plaid bank imports write straight into this
+    /// collection). Consumers replace their month wholesale rather than
+    /// diffing, then re-overlay anything still parked in the offline queue.
+    ///
+    /// Returning nil means this implementation has no live feed and the
+    /// caller should keep using one-shot reads.
+    func observeExpenses(
+        userId: String,
+        month: String,
+        onUpdate: @escaping ([Expense]) -> Void,
+        onError: @escaping (String) -> Void
+    ) -> LiveSubscription?
 }
 
 public extension ExpensesService {
+    /// Compatibility default for previews and stores that do not maintain
+    /// denormalized month summaries. Firebase overrides this method.
+    func updateExpense(_ expense: Expense, previousMonth: String?) async throws {
+        try await updateExpense(expense)
+    }
+
     /// Default keeps previews/tests/in-memory stores simple. Production services
     /// should override this with an aggregate read so dashboard charts do not
     /// fan out over full expense documents.
+    ///
+    /// Like the Firestore implementation, this has no session and so cannot
+    /// know the viewer's home currency. It summarises in the month's own
+    /// dominant currency and records that in `MonthlySummary.currency`; the
+    /// caller re-expresses it with `reconciled(to:)`.
     func monthlySummary(userId: String, month: String) async throws -> MonthlySummary {
         let monthExpenses = try await expenses(userId: userId, month: month)
-        return ExpenseSummaryCalculator.summarize(monthExpenses)
+        guard let currency = ExpenseSummaryCalculator.dominantCurrency(of: monthExpenses) else {
+            return .empty
+        }
+        return ExpenseSummaryCalculator.summarize(monthExpenses, homeCurrency: currency)
     }
+
+    /// Default keeps previews, tests and in-memory stores on one-shot reads.
+    /// The Firestore service overrides this with a snapshot listener.
+    func observeExpenses(
+        userId: String,
+        month: String,
+        onUpdate: @escaping ([Expense]) -> Void,
+        onError: @escaping (String) -> Void
+    ) -> LiveSubscription? { nil }
 }
 
 public protocol RecurringService {

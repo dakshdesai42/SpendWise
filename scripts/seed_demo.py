@@ -14,10 +14,25 @@ import sys
 import urllib.request
 from datetime import datetime, timezone
 
+import os
+
+# The Firebase Web API key is NOT a secret — it ships in every client build —
+# so it stays inline. The demo password IS a credential and must never live in
+# source control. Provide it (and optionally the email) via the environment:
+#
+#   DEMO_PASSWORD='<new-strong-password>' python3 scripts/seed_demo.py
+#
+# Rotate the old committed password (ReviewWise#2026) in Firebase Auth now that
+# it has been exposed in git history.
 API_KEY = "AIzaSyBQSzwX91z0sjAliefahpzcGXOBpyC_bKI"
 PROJECT = "spendwise-5f4ed"
-EMAIL = "demo.review@spendwise42.app"
-PASSWORD = "ReviewWise#2026"
+EMAIL = os.environ.get("DEMO_EMAIL", "demo.review@spendwise42.app")
+PASSWORD = os.environ.get("DEMO_PASSWORD")
+if not PASSWORD:
+    raise SystemExit(
+        "Set DEMO_PASSWORD in the environment before running (the password is "
+        "no longer stored in this script)."
+    )
 DISPLAY_NAME = "Demo Reviewer"
 RATE = 86.0  # USD -> INR
 

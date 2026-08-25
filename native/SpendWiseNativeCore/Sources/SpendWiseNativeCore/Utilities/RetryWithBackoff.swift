@@ -57,27 +57,17 @@ private func retryLoop<T: Sendable>(
 }
 
 /// Determines whether an error is transient (network-related) and worth retrying.
+/// Whether an error is worth another attempt.
+///
+/// The fourth copy of this logic in the app, and the fourth with the same
+/// bug: it ended by matching the English words "offline" and "unavailable" in
+/// `localizedDescription`, which is localized, so on a non-English device a
+/// retryable failure looked permanent and the operation gave up on the first
+/// try. It also missed Firestore's `deadlineExceeded` and every POSIX network
+/// errno. `BackendFailureClassifier` decides on status codes alone.
+///
+/// Retrying here is bounded by `maxAttempts`, so classifying an unrecognised
+/// error as transient costs at most a few extra attempts before it throws.
 public let isTransientError: @Sendable (Error) -> Bool = { error in
-    let nsError = error as NSError
-
-    if nsError.domain == NSURLErrorDomain {
-        let retryableCodes: Set<Int> = [
-            NSURLErrorNotConnectedToInternet,   // -1009
-            NSURLErrorNetworkConnectionLost,     // -1005
-            NSURLErrorCannotConnectToHost,       // -1004
-            NSURLErrorTimedOut,                  // -1001
-            NSURLErrorCannotFindHost,            // -1003
-            NSURLErrorDNSLookupFailed,           // -11003
-        ]
-        return retryableCodes.contains(nsError.code)
-    }
-
-    // Firestore unavailable / internal errors
-    if nsError.domain == "FIRFirestoreErrorDomain" {
-        // 14 = unavailable, 13 = internal
-        return nsError.code == 14 || nsError.code == 13
-    }
-
-    let message = error.localizedDescription.lowercased()
-    return message.contains("offline") || message.contains("unavailable")
+    BackendFailureClassifier.isTransient(error)
 }

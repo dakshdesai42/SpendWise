@@ -267,23 +267,25 @@ struct AddSplitExpenseSheet: View {
         case .equally:
             return nil
         case .amounts:
-            var assigned = exactAssignments
-            guard SplitAllocationCalculator.isBalanced(total: amount, assigned: assigned) else { return nil }
             // Absorb sub-cent entry noise into the payer so the saved shares
-            // sum EXACTLY to the total.
-            let remainder = SplitAllocationCalculator.remainingAmount(total: amount, assigned: assigned)
-            if remainder != 0 {
-                let target = participants.contains(paidBy) ? paidBy : participants[0]
-                assigned[target, default: 0] += remainder
-            }
-            return assigned
+            // sum EXACTLY to the total. The rule lives in
+            // `SplitAllocationCalculator.settled` so every caller gets it —
+            // it used to be written out here and nowhere else, which meant
+            // the calculator's own API happily accepted a penny-short
+            // assignment that no test covered.
+            return SplitAllocationCalculator.settled(
+                total: amount, assigned: exactAssignments, payer: paidBy,
+                currencyCode: effectiveCurrency
+            )
         case .percentages:
             return SplitAllocationCalculator.fromPercentages(
-                amount: amount, percentages: percentAssignments, payer: paidBy
+                amount: amount, percentages: percentAssignments, payer: paidBy,
+                currencyCode: effectiveCurrency
             )
         case .shares:
             return SplitAllocationCalculator.fromShares(
-                amount: amount, shares: shareAssignments, payer: paidBy
+                amount: amount, shares: shareAssignments, payer: paidBy,
+                currencyCode: effectiveCurrency
             )
         }
     }
@@ -297,7 +299,10 @@ struct AddSplitExpenseSheet: View {
     private var displaySplits: [String: Decimal]? {
         if splitMethod == .equally {
             guard let amount, amount > 0, participants.count >= 2 else { return nil }
-            return SplitExpense.equalSplit(amount: amount, participants: participants, payer: paidBy)
+            return SplitExpense.equalSplit(
+                amount: amount, participants: participants, payer: paidBy,
+                currencyCode: effectiveCurrency
+            )
         }
         return customSplits
     }
@@ -311,7 +316,7 @@ struct AddSplitExpenseSheet: View {
             return nil
         case .amounts:
             let remaining = SplitAllocationCalculator.remainingAmount(total: amount, assigned: exactAssignments)
-            if abs(remaining) <= SplitAllocationCalculator.tolerance {
+            if abs(remaining) <= SplitAllocationCalculator.tolerance(for: effectiveCurrency) {
                 return ("All assigned", true)
             }
             if remaining > 0 {
@@ -320,7 +325,7 @@ struct AddSplitExpenseSheet: View {
             return ("\(CurrencyFormatter.format(-remaining, currencyCode: effectiveCurrency)) over the total", false)
         case .percentages:
             let total = percentAssignments.values.reduce(Decimal(0), +)
-            if abs(total - 100) <= SplitAllocationCalculator.tolerance {
+            if abs(total - 100) <= SplitAllocationCalculator.percentageTolerance {
                 return ("100% assigned", true)
             }
             let formatted = NSDecimalNumber(decimal: total).stringValue
@@ -449,7 +454,10 @@ struct AddSplitExpenseSheet: View {
             let equal = SplitExpense.equalSplit(
                 amount: editingExpense.amount,
                 participants: editingExpense.participants,
-                payer: editingExpense.paidBy
+                payer: editingExpense.paidBy,
+                // The expense's OWN currency, not the sheet's: this compares
+                // against shares that were computed when the bill was created.
+                currencyCode: editingExpense.currency
             )
             if editingExpense.splitAmounts != equal {
                 splitMethod = .amounts
@@ -535,7 +543,7 @@ struct AddSplitExpenseSheet: View {
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .tint(SpendWiseColors.accentBlue)
                 .multilineTextAlignment(.center)
-                .minimumScaleFactor(0.5)
+                .minimumScaleFactor(0.7)
                 #if os(iOS)
                 .keyboardType(.decimalPad)
                 #endif

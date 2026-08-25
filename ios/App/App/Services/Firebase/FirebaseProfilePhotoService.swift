@@ -30,6 +30,21 @@ final class FirebaseProfilePhotoService: ProfilePhotoService {
             "photoURL": url,
             "updatedAt": FieldValue.serverTimestamp(),
         ])
+        // Mirror into the public identity doc so friends/group members see the
+        // new avatar. Empty url clears it. Best-effort: a failed mirror must
+        // not fail the primary write.
+        let publicRef = db.collection("publicProfiles").document(userId)
+        if url.isEmpty {
+            try? await publicRef.setData([
+                "photoURL": FieldValue.delete(),
+                "updatedAt": FieldValue.serverTimestamp(),
+            ], merge: true)
+        } else {
+            try? await publicRef.setData([
+                "photoURL": url,
+                "updatedAt": FieldValue.serverTimestamp(),
+            ], merge: true)
+        }
     }
 
     private func cacheBustedURL(from url: URL) -> URL {

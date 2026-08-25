@@ -182,7 +182,7 @@ struct KeypadHeroAmount: View {
                     .foregroundStyle(engine.displayText.isEmpty ? SpendWiseColors.textTertiary : SpendWiseColors.textPrimary)
                     .contentTransition(.numericText())
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                    .minimumScaleFactor(0.7)
 
                 if let amount = engine.amount {
                     Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))

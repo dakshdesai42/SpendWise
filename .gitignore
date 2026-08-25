@@ -25,3 +25,12 @@ backend/functions/lib/
 .vscode/*
 !.vscode/extensions.json
 .idea
+
+# Firebase service-account keys must never be committed.
+*-firebase-adminsdk-*.json
+backend/functions/.secret.local
+
+# Local artifacts that are not part of the app
+Buzz_*.dmg
+.fuse_hidden*
+*.redesign-backup

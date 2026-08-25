@@ -14,6 +14,7 @@ public enum SpendingHeatmapCalculator {
     public static func calculate(
         expenses: [Expense],
         month: String,
+        homeCurrency: String = "USD",
         calendar: Calendar = .current
     ) -> MonthHeatmapData? {
         guard let monthStart = MonthKeyNavigator.date(from: month, calendar: calendar),
@@ -23,15 +24,23 @@ public enum SpendingHeatmapCalculator {
 
         // Group expenses by day key
         var grouped: [String: [Expense]] = [:]
+        var unconvertedTotalsByCurrency: [String: Decimal] = [:]
         for expense in expenses where expense.type == .expense {
             let key = DayKeyFormatter.dayKey(for: expense.date, calendar: calendar)
             grouped[key, default: []].append(expense)
+            if ExpenseSummaryCalculator.spendingContribution(expense, homeCurrency: homeCurrency) == nil {
+                unconvertedTotalsByCurrency[
+                    ExpenseSummaryCalculator.normalized(expense.currency), default: .zero
+                ] += expense.budgetAmount
+            }
         }
 
         // Calculate per-day totals first (needed for percentile thresholds)
         var dayTotals: [String: Decimal] = [:]
         for (key, dayExpenses) in grouped {
-            dayTotals[key] = dayExpenses.reduce(Decimal.zero) { $0 + $1.amount }
+            dayTotals[key] = dayExpenses
+                .compactMap { ExpenseSummaryCalculator.spendingContribution($0, homeCurrency: homeCurrency) }
+                .reduce(Decimal.zero, +)
         }
 
         // Compute percentile thresholds from non-zero day totals
@@ -52,9 +61,19 @@ public enum SpendingHeatmapCalculator {
 
             // Category breakdown
             var byCategory: [String: Decimal] = [:]
+            var dayUnconverted: [String: Decimal] = [:]
             for expense in dayExpenses {
+                guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                    expense,
+                    homeCurrency: homeCurrency
+                ) else {
+                    dayUnconverted[
+                        ExpenseSummaryCalculator.normalized(expense.currency), default: .zero
+                    ] += expense.budgetAmount
+                    continue
+                }
                 let key = CategoryResolver.key(for: expense)
-                byCategory[key, default: .zero] += expense.amount
+                byCategory[key, default: .zero] += amount
             }
 
             let intensity = classify(total: total, thresholds: thresholds)
@@ -65,12 +84,13 @@ public enum SpendingHeatmapCalculator {
                 total: total,
                 byCategory: byCategory,
                 expenses: dayExpenses,
-                intensity: intensity
+                intensity: intensity,
+                unconvertedTotalsByCurrency: dayUnconverted
             )
 
             days[dayKey] = spending
             monthTotal += total
-            if total > 0 { activeDayCount += 1 }
+            if !dayExpenses.isEmpty { activeDayCount += 1 }
             if peakDay == nil || total > (peakDay?.total ?? 0) {
                 peakDay = spending
             }
@@ -86,7 +106,9 @@ public enum SpendingHeatmapCalculator {
             monthTotal: monthTotal,
             dailyAverage: dailyAverage,
             peakDay: peakDay,
-            activeDayCount: activeDayCount
+            activeDayCount: activeDayCount,
+            currencyCode: ExpenseSummaryCalculator.normalized(homeCurrency),
+            unconvertedTotalsByCurrency: unconvertedTotalsByCurrency
         )
     }
 

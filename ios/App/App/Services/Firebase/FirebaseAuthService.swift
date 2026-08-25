@@ -65,7 +65,12 @@ final class FirebaseAuthService: AuthActionService {
         email: String,
         currentPassword: String?
     ) async throws -> ProfileUpdateResult {
-        let cleanDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Bound + single-line the name (matches the security-rules cap so the
+        // write can't be rejected, and blocks spoofed multi-line names).
+        let cleanDisplayName = Self.sanitizedDisplayName(
+            displayName,
+            fallback: ""
+        )
         guard !cleanDisplayName.isEmpty else {
             throw validationError("Display name is required.")
         }
@@ -106,14 +111,16 @@ final class FirebaseAuthService: AuthActionService {
             try await updateDisplayName(for: user, to: cleanDisplayName)
         }
 
-        // Email is never written to the (world-readable) profile doc — it
-        // lives only in Firebase Auth, updated via the verified email-change
-        // flow above. Only display fields are persisted here.
+        // Email is never written to the (owner-only) profile doc — it lives
+        // only in Firebase Auth, updated via the verified email-change flow
+        // above. Only display fields are persisted here.
         let updateData: [String: Any] = [
             "displayName": cleanDisplayName,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         try await userRef.setData(updateData, merge: true)
+        // Keep the public identity in sync so other users see the new name.
+        try await upsertPublicProfile(uid: userId, displayName: cleanDisplayName, photoURL: nil)
 
         return ProfileUpdateResult(
             profile: UserProfile(
@@ -220,7 +227,79 @@ final class FirebaseAuthService: AuthActionService {
 
     func signIn(email: String, password: String) async throws -> String {
         let result = try await Auth.auth().signIn(withEmail: email, password: password)
+        try await ensureProfileDocuments(for: result.user)
         return result.user.uid
+    }
+
+    /// Normalize a display name for storage: single line, trimmed, and bounded
+    /// to the 80-char cap the security rules enforce. Names render in other
+    /// users' UIs and push notifications, so newlines/control characters are
+    /// stripped to prevent spoofed multi-line "system" messages.
+    static func sanitizedDisplayName(_ raw: String, fallback: String = "SpendWise User") -> String {
+        let collapsed = raw
+            .components(separatedBy: .newlines).joined(separator: " ")
+            .components(separatedBy: .controlCharacters).joined()
+            .trimmingCharacters(in: .whitespaces)
+        let bounded = String(collapsed.prefix(80))
+        return bounded.isEmpty ? fallback : bounded
+    }
+
+    /// Mirror the owner's name/photo into publicProfiles — the ONLY user data
+    /// other signed-in people may read. Kept in sync on every profile write.
+    private func upsertPublicProfile(uid: String, displayName: String?, photoURL: String?) async throws {
+        var payload: [String: Any] = ["updatedAt": FieldValue.serverTimestamp()]
+        if let displayName {
+            payload["displayName"] = Self.sanitizedDisplayName(displayName)
+        }
+        if let photoURL, !photoURL.isEmpty {
+            payload["photoURL"] = photoURL
+        }
+        try await db.collection("publicProfiles").document(uid).setData(payload, merge: true)
+    }
+
+    /// Older accounts can exist in Firebase Auth without the Firestore
+    /// profile documents the native app expects. Repair only missing records
+    /// at sign-in and never overwrite an existing user's data.
+    @discardableResult
+    private func ensureProfileDocuments(
+        for user: User,
+        preferredDisplayName: String? = nil
+    ) async throws -> Bool {
+        let userRef = db.collection("users").document(user.uid)
+        let existing = try await userRef.getDocument()
+        let existingData = existing.data() ?? [:]
+        let cleanName = Self.sanitizedDisplayName(
+            preferredDisplayName
+                ?? existingData["displayName"] as? String
+                ?? user.displayName
+                ?? "SpendWise User"
+        )
+
+        if !existing.exists {
+            try await userRef.setData([
+                "displayName": cleanName,
+                "currency": Locale.current.currency?.identifier ?? "USD",
+                "currentStreak": 0,
+                "longestStreak": 0,
+                "lastLogDate": NSNull(),
+                "achievements": [String](),
+                "hasSeenOnboarding": false,
+                "createdAt": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp(),
+            ])
+        }
+
+        let publicRef = db.collection("publicProfiles").document(user.uid)
+        let publicProfile = try await publicRef.getDocument()
+        if !publicProfile.exists {
+            try await upsertPublicProfile(
+                uid: user.uid,
+                displayName: cleanName,
+                photoURL: existingData["photoURL"] as? String
+            )
+        }
+
+        return !existing.exists
     }
 
     func signUp(email: String, password: String, displayName: String,
@@ -228,14 +307,16 @@ final class FirebaseAuthService: AuthActionService {
         let result = try await Auth.auth().createUser(withEmail: email, password: password)
         let uid = result.user.uid
 
+        let cleanDisplayName = Self.sanitizedDisplayName(displayName)
         let changeRequest = result.user.createProfileChangeRequest()
-        changeRequest.displayName = displayName
+        changeRequest.displayName = cleanDisplayName
         try await changeRequest.commitChanges()
 
         // No `email` here: it lives only in Firebase Auth, never on the
-        // world-readable profile doc.
+        // profile doc. Private fields (currency, streaks…) stay on the
+        // owner-only users doc.
         try await db.collection("users").document(uid).setData([
-            "displayName": displayName,
+            "displayName": cleanDisplayName,
             "currency": currency,
             "currentStreak": 0,
             "longestStreak": 0,
@@ -245,6 +326,8 @@ final class FirebaseAuthService: AuthActionService {
             "createdAt": FieldValue.serverTimestamp(),
             "updatedAt": FieldValue.serverTimestamp(),
         ])
+        // Public identity (name only at signup; photo comes later).
+        try await upsertPublicProfile(uid: uid, displayName: cleanDisplayName, photoURL: nil)
 
         return uid
     }
@@ -285,26 +368,21 @@ final class FirebaseAuthService: AuthActionService {
         // one exactly like the email sign-up path so the rest of the app
         // (currency, streaks, onboarding) behaves identically.
         let userRef = db.collection("users").document(uid)
-        let existing = try await userRef.getDocument()
-        if !existing.exists {
-            let defaultCurrency = Locale.current.currency?.identifier ?? "USD"
-            try await userRef.setData([
-                "displayName": resolvedName,
-                "currency": defaultCurrency,
-                "currentStreak": 0,
-                "longestStreak": 0,
-                "lastLogDate": NSNull(),
-                "achievements": [String](),
-                "hasSeenOnboarding": false,
-                "createdAt": FieldValue.serverTimestamp(),
-                "updatedAt": FieldValue.serverTimestamp(),
-            ])
-        } else if displayName != nil || email != nil {
+        let createdProfile = try await ensureProfileDocuments(
+            for: user,
+            preferredDisplayName: resolvedName
+        )
+        if !createdProfile, displayName != nil || email != nil {
             // Re-authorization that still carried identity info — keep the
             // profile fresh without clobbering unrelated fields.
             var update: [String: Any] = ["updatedAt": FieldValue.serverTimestamp()]
-            if let displayName { update["displayName"] = displayName }
+            if let displayName {
+                update["displayName"] = Self.sanitizedDisplayName(displayName)
+            }
             try await userRef.setData(update, merge: true)
+            if displayName != nil {
+                try await upsertPublicProfile(uid: uid, displayName: displayName, photoURL: nil)
+            }
         }
 
         return uid
@@ -421,6 +499,9 @@ final class FirebaseAuthService: AuthActionService {
             }
             try await group.waitForAll()
         }
+        // Remove the public identity mirror too, so no name/photo is left
+        // behind for other users to resolve.
+        try? await db.collection("publicProfiles").document(userId).delete()
         try await userRef.delete()
     }
 
@@ -449,11 +530,19 @@ final class FirebaseAuthService: AuthActionService {
         let connections = try await userRef.collection("bankConnections").getDocuments()
         guard !connections.documents.isEmpty else { return }
 
-        let batch = db.batch()
+        // The client can no longer delete plaidTokens directly (that orphaned a
+        // live bank link at Plaid). Disconnect through the backend, which
+        // revokes each item at Plaid and deletes its token server-side.
+        // Best-effort per connection: a transient failure must not strand the
+        // rest of account deletion. The bankConnections docs themselves are
+        // removed by the main deletion loop.
+        let userId = userRef.documentID
         for document in connections.documents {
-            batch.deleteDocument(userRef.collection("plaidTokens").document(document.documentID))
+            try? await FirebaseFunctionsClient.disconnectPlaid(
+                requesterUid: userId,
+                connectionId: document.documentID
+            )
         }
-        try await batch.commit()
     }
 
     private func deleteCollection(_ collection: CollectionReference, batchSize: Int = 200) async throws {

@@ -55,7 +55,6 @@ private final class HardeningServiceStub: SplitService, @unchecked Sendable {
     func deleteGroup(id: String) async throws { deletedGroupIds.append(id) }
 }
 
-private struct StubError: Error {}
 
 @MainActor
 private func makeGroup(
@@ -139,11 +138,11 @@ struct HardeningRegressionTests {
             makeExpense(id: "e1", amount: 100, groupId: "g1"),   // I owe 50 in g1
             makeExpense(id: "e2", amount: 60, groupId: "g2"),    // I owe 30 in g2
         ]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         let balancesBefore = vm.friendBalances
 
-        stub.addSettlementsError = StubError()
+        stub.addSettlementsError = StubError.forced
         let ok = await vm.settleWithFriend(
             userId: "me", friendUid: "friend", amount: 80, currency: "USD"
         )
@@ -163,7 +162,7 @@ struct HardeningRegressionTests {
             makeExpense(id: "e1", amount: 100, groupId: "g1"),
             makeExpense(id: "e2", amount: 60, groupId: "g2"),
         ]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let ok = await vm.settleWithFriend(
@@ -183,7 +182,7 @@ struct HardeningRegressionTests {
         // The expense references a group that no longer exists — the classic
         // orphan left by a group deleted on another device.
         stub.cannedExpenses = [makeExpense(id: "e1", amount: 125, groupId: "ghost-group")]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let ok = await vm.settleWithFriend(
@@ -207,7 +206,7 @@ struct HardeningRegressionTests {
             id: "prior", fromUid: "me", toUid: "friend", amount: 125,
             createdAt: Date().addingTimeInterval(-120)
         )]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let ok = await vm.recordSettlement(
@@ -232,7 +231,7 @@ struct HardeningRegressionTests {
             makeSettlement(id: "m1", amount: 800, createdAt: now.addingTimeInterval(-32 * 86_400)),
             makeSettlement(id: "m2", amount: 800, createdAt: now),
         ]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let clusters = vm.suspectedDuplicatePayments(currentUid: "me")
@@ -250,7 +249,7 @@ struct HardeningRegressionTests {
         stub.cannedExpenses = [makeExpense(id: "e1", amount: 100, groupId: "g1")]
         // Settled: my 50 share paid back.
         stub.cannedSettlements = [makeSettlement(id: "s1", amount: 50, groupId: "g1")]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let ok = await vm.deleteGroup(userId: "me", groupId: "g1")
@@ -273,7 +272,7 @@ struct HardeningRegressionTests {
             makeExpense(id: "thb", amount: 1000, currency: "THB", groupId: "g1"),
             makeExpense(id: "usd", amount: 30, currency: "USD", groupId: "g1"),
         ]
-        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString })
+        let vm = SplitViewModel(service: stub, makeId: { UUID().uuidString }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let rows = vm.groupBalances(group, currentUid: "me")

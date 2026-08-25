@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   core-package:
-    name: SpendWiseNativeCore · build + test
+    name: SpendWiseNativeCore · build + test (iOS Simulator)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -26,13 +26,150 @@ jobs:
       - name: Show toolchain
         run: swift --version
 
-      - name: Build (debug)
-        working-directory: native/SpendWiseNativeCore
-        run: swift build -v
+      # BUILT FOR THE SIMULATOR, NOT THE HOST.
+      #
+      # This job used to run bare `swift build` / `swift test`, which target
+      # macOS on a Mac runner. The package is iOS-only — FinanceKit,
+      # ActivityKit, `.insetGrouped`, `.listSectionSpacing`,
+      # `.navigationTransition(.zoom:)` are all `@available(macOS,
+      # unavailable)` — so those commands could never have compiled, and this
+      # gate was reporting on a build that never happened.
+      #
+      # RESOLVE A SIMULATOR THAT EXISTS, RATHER THAN NAMING ONE.
+      #
+      # `name=iPhone 16` is a bet on the runner's simulator lineup, and Xcode
+      # changes that lineup every year. When the bet loses, xcodebuild exits 70
+      # with "Unable to find a device matching the provided destination
+      # specifier" — which is indistinguishable, in a red build, from the code
+      # being broken. Resolving a booted-or-available iPhone by UDID makes the
+      # gate report on the code instead of on Xcode's device catalogue.
+      - name: Resolve a simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; ds=json.load(sys.stdin)['devices']; c=sorted((r, d['name'], d['udid']) for r, v in ds.items() if 'iOS' in r for d in v if d.get('isAvailable') and 'iPhone' in d['name']); print(c[-1][2] if c else '')")
+          if [ -z "$udid" ]; then echo "::error::no available iPhone simulator on this runner"; exit 1; fi
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "Resolved simulator: $udid"
 
-      - name: Test
+      # THE SCHEME MUST BE THE `-Package` ONE.
+      #
+      # SwiftPM generates two schemes: `SpendWiseNativeCore`, which builds the
+      # library product and has NO test action, and `SpendWiseNativeCore-Package`,
+      # which is the one that runs the tests. This job named the first, so
+      # `xcodebuild test` exited immediately with "Scheme SpendWiseNativeCore is
+      # not currently configured for the test action" — the suite never ran, and
+      # the failure looked like a build failure rather than a missing gate.
+      #
+      # No xcpretty: it isn't preinstalled on the runner and adding a gem
+      # install is another thing that can fail in the gate itself.
+      # `-quiet` keeps the log readable; failures still print in full.
+      - name: Build + test (iOS Simulator)
         working-directory: native/SpendWiseNativeCore
-        run: swift test -v
+        run: |
+          xcodebuild test \
+            -scheme SpendWiseNativeCore-Package \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+
+  # THE OTHER HALF OF THE CLIENT.
+  #
+  # `core-package` above covers the SwiftUI package. It does not cover
+  # `ios/App` — the app delegate, every Firebase service, the 2,900-line host
+  # view, the widget extension, the App Intents. That is ~10,700 lines of
+  # Swift, including all the code that actually talks to the network, and
+  # nothing was compiling it. A refactor in the package that broke a Firebase
+  # conformance would go green here and fail on the developer's next open of
+  # Xcode.
+  app-target:
+    name: App + widget · build (iOS Simulator)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      # Firebase and Plaid come over the network. `Package.resolved` is
+      # committed, so the cache key pins to it and a run only refetches when
+      # a dependency version actually moves.
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      # THE INVARIANT THAT MOTIVATED THIS JOB.
+      #
+      # An app extension whose deployment target is ABOVE its host app's is
+      # not loaded by iOS — the app installs and simply has no widget, no
+      # Lock Screen accessory, no Control Center control and no Live Activity,
+      # with nothing anywhere to say why. The widget shipped at 26.2 against
+      # an app at 26.0 for exactly this reason: two numbers, two places,
+      # no gate.
+      #
+      # Both targets now inherit `IPHONEOS_DEPLOYMENT_TARGET` from
+      # `ios/common.xcconfig`. This step asserts they still agree, so pinning
+      # one of them back in the Xcode UI fails the build instead of shipping.
+      - name: Assert app and widget agree on deployment target
+        working-directory: ios/App
+        run: |
+          setting() {
+            xcodebuild -project App.xcodeproj -target "$1" -configuration Release \
+              -showBuildSettings 2>/dev/null \
+              | awk -v k="$2" '$1 == k { print $3 }'
+          }
+          app=$(setting App IPHONEOS_DEPLOYMENT_TARGET)
+          widget=$(setting SpendWiseWidgetExtension IPHONEOS_DEPLOYMENT_TARGET)
+          echo "app=$app widget=$widget"
+          if [ -z "$app" ] || [ -z "$widget" ]; then
+            echo "::error::could not read IPHONEOS_DEPLOYMENT_TARGET for both targets"
+            exit 1
+          fi
+          if [ "$app" != "$widget" ]; then
+            echo "::error::widget targets iOS $widget but the host app targets iOS $app — iOS will not load the extension on devices below $widget"
+            exit 1
+          fi
+
+      # Release archives must register against the PRODUCTION APNs
+      # environment. `App.entitlements` is shared by Debug and Release and
+      # used to hardcode `development`, which meant every TestFlight and App
+      # Store build registered against the APNs sandbox and silently received
+      # no pushes at all. It now expands `$(APS_ENVIRONMENT)` from the
+      # per-configuration xcconfigs; this asserts the expansion still resolves.
+      - name: Assert Release uses the production APNs environment
+        working-directory: ios/App
+        run: |
+          aps=$(xcodebuild -project App.xcodeproj -target App -configuration Release \
+            -showBuildSettings 2>/dev/null \
+            | awk '$1 == "APS_ENVIRONMENT" { print $3 }')
+          echo "APS_ENVIRONMENT=$aps"
+          if [ "$aps" != "production" ]; then
+            echo "::error::Release APS_ENVIRONMENT is '$aps', expected 'production' — production pushes will be dropped"
+            exit 1
+          fi
+
+      # Builds the App scheme, which builds the widget extension with it.
+      # No signing: this gate is about whether the code compiles and links,
+      # and signing on a runner needs credentials this job should not have.
+      - name: Resolve a simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; ds=json.load(sys.stdin)['devices']; c=sorted((r, d['name'], d['udid']) for r, v in ds.items() if 'iOS' in r for d in v if d.get('isAvailable') and 'iPhone' in d['name']); print(c[-1][2] if c else '')")
+          if [ -z "$udid" ]; then echo "::error::no available iPhone simulator on this runner"; exit 1; fi
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "Resolved simulator: $udid"
+
+      - name: Build (iOS Simulator)
+        working-directory: ios/App
+        run: |
+          xcodebuild build \
+            -project App.xcodeproj \
+            -scheme App \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
 
   backend-functions:
     name: Cloud Functions · typecheck + lint
@@ -55,8 +192,60 @@ jobs:
       - name: Typecheck (tsc)
         run: npx tsc --noEmit
 
+      # The Split balance math is mirrored on the server so the deleted-group
+      # cascade can tell a settled ledger from one that still owes money — it
+      # deletes in the first case and preserves in the second. If that mirror
+      # drifts from the client's `isGroupSettled`, the failure is silent and
+      # destroys financial records, so it gets a build gate.
+      - name: Test
+        run: npm test --if-present
+
       - name: Lint
         run: npm run lint --if-present
+
+  # THE ACCESS-CONTROL MODEL, ACTUALLY CHECKED.
+  #
+  # `backend/rules-tests/` is a complete adversarial suite against the
+  # Firestore emulator — 273 passing assertions covering who may read and
+  # write friends, groups, split expenses, settlements, public profiles and
+  # user documents. Nothing invoked it, so the rules that ARE the app's
+  # authorization boundary were trusted rather than verified, including the
+  # ownership fix for the publicProfiles enumeration hole that the rules file
+  # documents at length.
+  #
+  # This is the cheapest security gate available in this repo, and it already
+  # existed; it just needed running.
+  firestore-rules:
+    name: Firestore rules · adversarial tests (emulator)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/rules-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: backend/rules-tests/package-lock.json
+
+      # The Firestore emulator is a Java process. Runners ship a JDK, but
+      # pinning one keeps the gate from breaking when the image changes.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install
+        run: npm ci
+
+      # `emulators:exec` boots the emulator, runs vitest against it, and tears
+      # it down — exiting non-zero if either the emulator or the suite fails.
+      # It resolves ../firebase.json by walking up, which is where the rules
+      # under test are declared.
+      - name: Rules tests
+        run: npm run emulate
 
   # Fast structural pre-check that needs no toolchain, so PRs get an instant
   # signal even before the macOS build finishes: braces and #if/#endif must
@@ -68,13 +257,23 @@ jobs:
       - uses: actions/checkout@v4
       - name: Balance check
         run: |
+          # Braces inside STRING LITERALS and COMMENTS are not code.
+          #
+          # This counter used to read raw characters, so a legitimate test
+          # fixture like `writeRaw("{not json at all", to: file)` counted as an
+          # unclosed brace and failed the job on a perfectly valid file. A gate
+          # that cries wolf gets ignored, which is worse than not having one.
+          #
+          # Strip, in order: escaped chars (so \" doesn't end a string early),
+          # then "..." literals, then // line comments. Then count what's left.
           bad=0
           while IFS= read -r f; do
-            braces=$(awk 'BEGIN{d=0}{for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="{")d++; if(c=="}")d--}}END{print d}' "$f")
-            ifs=$(awk 'BEGIN{d=0}/^[[:space:]]*#if/{d++}/^[[:space:]]*#endif/{d--}END{print d}' "$f")
+            stripped=$(sed -e 's/\\.//g' -e 's/"[^"]*"//g' -e 's://.*::' "$f")
+            braces=$(printf '%s' "$stripped" | awk 'BEGIN{d=0}{for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="{")d++; if(c=="}")d--}}END{print d+0}')
+            ifs=$(awk 'BEGIN{d=0}/^[[:space:]]*#if/{d++}/^[[:space:]]*#endif/{d--}END{print d+0}' "$f")
             if [ "$braces" != "0" ] || [ "$ifs" != "0" ]; then
               echo "::error file=$f::unbalanced braces=$braces #if=$ifs"
               bad=1
             fi
-          done < <(find native ios -name '*.swift')
+          done < <(find native ios -name '*.swift' -not -path '*/.build/*')
           exit $bad

@@ -51,17 +51,33 @@ public enum SplitBalanceCalculator {
         }
 
         // Drop per-currency dust from rounding.
+        //
+        // The floor is ONE SMALLEST PAYABLE UNIT of that bucket's currency,
+        // not a hardcoded 0.01. For yen the smallest real debt is ¥1, so a
+        // 0.01 floor kept sub-yen conversion dust alive forever and a
+        // "settled" group never quite settled; for dinar, whose minor unit is
+        // 0.001, a 0.01 floor silently erased debts up to ten times the
+        // smallest amount someone can actually owe.
         var cleaned: [String: [String: Decimal]] = [:]
         for (currency, map) in byCurrency {
-            let filtered = map.filter { abs(($0.value as NSDecimalNumber).doubleValue) >= 0.01 }
+            let floor = SupportedCurrencies.smallestUnit(for: currency)
+            let filtered = map.filter { abs($0.value) >= floor }
             if !filtered.isEmpty { cleaned[currency] = filtered }
         }
         return cleaned
     }
 
-    /// Single-currency net map (sums across currency buckets). Correct when a
-    /// ledger uses one settlement currency — e.g. a group, or a single-currency
-    /// account. For mixed-currency rollups use `balancesByCurrency` instead.
+    /// Single-currency net map (sums across currency buckets).
+    ///
+    /// ⚠️ ONLY correct when the ledger uses ONE settlement currency — a
+    /// group, or a single-currency account. Handed a mixed ledger it adds
+    /// ₹500 to $50 and returns 550, a number in no currency at all.
+    ///
+    /// Nothing in the app calls this: every balance surface uses
+    /// `balancesByCurrency`, which keeps the buckets apart. It is kept for
+    /// tests and for callers that have already established there is one
+    /// currency in play. If you are not certain of that, you want
+    /// `balancesByCurrency`.
     public static func balances(
         currentUid: String,
         expenses: [SplitExpense],
@@ -76,7 +92,11 @@ public enum SplitBalanceCalculator {
         for (_, map) in byCurrency {
             for (uid, value) in map { net[uid, default: 0] += value }
         }
-        return net.filter { abs(($0.value as NSDecimalNumber).doubleValue) >= 0.01 }
+        // Single-currency by contract (see the warning above), so the floor is
+        // that currency's — resolved from the one bucket in play.
+        let floor = byCurrency.keys.first.map(SupportedCurrencies.smallestUnit(for:))
+            ?? Decimal(string: "0.01")!
+        return net.filter { abs($0.value) >= floor }
     }
 
     /// Sum of everything owed TO the current user (positive balances).
@@ -145,8 +165,17 @@ public enum SettlementSuggestionCalculator {
         currency: String = ""
     ) -> [SuggestedTransfer] {
         // Canonical position list: magnitude descending, uid tiebreak.
+        //
+        // The admission threshold MUST match `settlementDust` used by
+        // `matchWithinPocket` below. It was 0.005 here and 0.01 there, so a
+        // position between the two was admitted to the plan and then pruned on
+        // the matcher's first pass — it appeared in the ledger as an open
+        // position that settle-up would never offer a payment for. Sub-penny,
+        // but a threshold mismatch is the kind of thing that turns into a real
+        // bug the moment one of the two numbers is tuned.
+        let dust = Self.settlementDust(for: currency)
         var positions = netPositions
-            .filter { abs(($0.value as NSDecimalNumber).doubleValue) >= 0.005 }
+            .filter { abs($0.value) >= dust }
             .map { (uid: $0.key, net: $0.value) }
         positions.sort {
             let l = abs(($0.net as NSDecimalNumber).doubleValue)
@@ -156,7 +185,7 @@ public enum SettlementSuggestionCalculator {
         guard positions.count > 1 else { return [] }
 
         if positions.count <= maxExactPartitionSize,
-           let pockets = optimalZeroSumPockets(positions) {
+           let pockets = optimalZeroSumPockets(positions, currency: currency) {
             var transfers: [SuggestedTransfer] = []
             for pocket in pockets {
                 transfers.append(contentsOf: matchWithinPocket(pocket, currency: currency))
@@ -170,14 +199,36 @@ public enum SettlementSuggestionCalculator {
     /// and far above the 10-member group cap. Beyond this, fall back.
     private static let maxExactPartitionSize = 14
 
+    /// The single dust threshold for settlement planning: a position smaller
+    /// than one payable unit is not worth a payment. Used both to admit
+    /// positions into the plan and to retire them inside the matcher, so a
+    /// position can never be admitted by one test and discarded by the other.
+    ///
+    /// Currency-scaled: one penny for dollars, one YEN for yen (a ¥0.5
+    /// position is not a payment anyone can make), one fils for dinar.
+    /// A flat 0.01 admitted sub-yen positions that no payment could clear,
+    /// leaving a group permanently one phantom transfer from settled.
+    static func settlementDust(for currency: String) -> Decimal {
+        SupportedCurrencies.smallestUnit(for: currency)
+    }
+
     /// Maximum partition of the positions into zero-sum pockets, or nil if
     /// no full partition exists under the exact cent test (rounding dust) —
     /// callers then use the tolerant heuristic on the whole set.
     private static func optimalZeroSumPockets(
-        _ positions: [(uid: String, net: Decimal)]
+        _ positions: [(uid: String, net: Decimal)],
+        currency: String
     ) -> [[(uid: String, net: Decimal)]]? {
         let count = positions.count
-        let cents = positions.map { Int((($0.net as NSDecimalNumber).doubleValue * 100).rounded()) }
+        // Integer minor units, so the zero-sum test is exact. The scale is the
+        // CURRENCY's, not a hardcoded 100: scaling yen by 100 invented two
+        // digits of precision that do not exist, and scaling dinar by 100
+        // discarded the third digit that does — in both cases the "exact"
+        // subset-sum test was run on the wrong numbers.
+        let scale = NSDecimalNumber(
+            decimal: pow(Decimal(10), SupportedCurrencies.minorUnitDigits(for: currency))
+        ).doubleValue
+        let cents = positions.map { Int((($0.net as NSDecimalNumber).doubleValue * scale).rounded()) }
         let full = (1 << count) - 1
 
         // Subset sums, built incrementally from each mask minus its lowest bit.
@@ -231,7 +282,7 @@ public enum SettlementSuggestionCalculator {
         _ positions: [(uid: String, net: Decimal)],
         currency: String
     ) -> [SuggestedTransfer] {
-        let penny = Decimal(string: "0.01")!
+        let penny = Self.settlementDust(for: currency)
         var creditors = positions.filter { $0.net > 0 }
             .map { (uid: $0.uid, remaining: $0.net) }
         var debtors = positions.filter { $0.net < 0 }
@@ -254,11 +305,22 @@ public enum SettlementSuggestionCalculator {
             twinScan: for debtorIndex in debtors.indices {
                 for creditorIndex in creditors.indices {
                     let difference = debtors[debtorIndex].remaining - creditors[creditorIndex].remaining
-                    if abs((difference as NSDecimalNumber).doubleValue) < 0.01 {
+                    if abs(difference) < penny {
+                        // NEVER ASK FOR MORE THAN IS OWED. The two sides can
+                        // differ by up to a penny of rounding dust and still
+                        // be "twins"; paying the debtor's figure meant
+                        // suggesting 10.009 against a 10.00 debt. Take the
+                        // smaller of the two: the payer is never overcharged,
+                        // and the sub-penny remainder falls below the dust
+                        // threshold every balance surface already applies.
+                        let amount = min(
+                            debtors[debtorIndex].remaining,
+                            creditors[creditorIndex].remaining
+                        )
                         transfers.append(SuggestedTransfer(
                             fromUid: debtors[debtorIndex].uid,
                             toUid: creditors[creditorIndex].uid,
-                            amount: debtors[debtorIndex].remaining,
+                            amount: amount,
                             currency: currency
                         ))
                         creditors.remove(at: creditorIndex)
