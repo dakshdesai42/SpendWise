@@ -1,5 +1,5 @@
-import { getFirestore } from 'firebase-admin/firestore';
-import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { onDocumentCreated, onDocumentDeleted } from 'firebase-functions/v2/firestore';
 
 // ---------------------------------------------------------------------------
 // Split ledger guard — SERVER-AUTHORITATIVE duplicate defense
@@ -164,6 +164,129 @@ export const guardSettlementDuplicates = onDocumentCreated(
     );
     await snap.ref.set(
       { integrityFlagged: true, integrityReason: 'suspected_duplicate' },
+      { merge: true }
+    );
+  }
+);
+
+// ---------------------------------------------------------------------------
+// THE OTHER HALF: un-flagging when the canonical copy goes away.
+//
+// `guardSettlementDuplicates` only ever ADDS `integrityFlagged`. There was no
+// path anywhere that removed it: `splitIntegrity`'s clear-the-flag branch is
+// scoped to splitExpenses, `repairSplitLedger` only adds, and `firestore.rules`
+// grants no `allow update` on settlements at all — so no client could clear it
+// either. A flag was permanent.
+//
+// That turned a reasonable safety measure into a way to erase a real payment.
+// Both sides exclude flagged settlements from balance math and the app drops
+// them at decode, so a flagged doc is invisible everywhere. Delete the copy
+// that was chosen as canonical and the genuine payment behind it stayed
+// flagged forever: the debt came back and the record vanished from the payer's
+// own app, with nothing on screen to say so.
+//
+// It did not need an attacker. Two honest same-amount payments to the same
+// person inside the six-hour window — "here's ₹500", "here's ₹500 for the
+// cab" — collide on the signature, and the client's own duplicate guard only
+// covers ten minutes. But it enabled one: any group member may record a
+// payment between two OTHER members, so a decoy matching a payment someone is
+// about to make would flag THEIR copy, and deleting the decoy left it
+// stranded. That handed a third party the effect of a deletion the rules
+// deliberately deny them.
+//
+// Re-running the cohort on delete closes it. Note this must consider FLAGGED
+// docs too, unlike the create path: they are exactly the candidates that may
+// now deserve to be canonical.
+// ---------------------------------------------------------------------------
+
+/// One surviving same-signature settlement, as the un-flag decision sees it.
+export interface DuplicateCohortEntry {
+  id: string;
+  created: number;
+  flagged: boolean;
+  reason: string;
+}
+
+/// Which settlement (if any) should have its duplicate flag cleared once the
+/// deleted document is out of the cohort.
+///
+/// Ordering matches the create path exactly — earliest `createdAt`, docId as
+/// tiebreak — so the two halves never disagree about who is canonical.
+///
+/// Returns null when nothing should change: an empty cohort, a canonical that
+/// was never flagged, or a flag some OTHER check set. That last guard matters:
+/// `repairSplitLedger` and the expense-integrity trigger flag documents for
+/// unrelated reasons, and clearing those would overturn a verdict this guard
+/// did not make.
+export function settlementToUnflag(cohort: DuplicateCohortEntry[]): string | null {
+  if (cohort.length === 0) return null;
+  if (!cohort.some((entry) => entry.flagged)) return null;
+
+  const ordered = [...cohort].sort((a, b) =>
+    a.created !== b.created ? a.created - b.created : a.id.localeCompare(b.id)
+  );
+  const canonical = ordered[0];
+  if (!canonical.flagged || canonical.reason !== 'suspected_duplicate') return null;
+  return canonical.id;
+}
+
+export const unflagSettlementOnCanonicalDelete = onDocumentDeleted(
+  {
+    document: 'settlements/{settlementId}',
+    region: 'us-central1',
+    // A dropped invocation leaves a real payment invisible and a settled debt
+    // reopened. Re-running is safe: the canonical choice is deterministic, so
+    // a retry reaches the same answer and clearing an already-clear flag is a
+    // no-op.
+    retry: true,
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const deleted = snap.data() as Data;
+    const deletedId = event.params.settlementId as string;
+
+    const fromUid = str(deleted.fromUid);
+    const toUid = str(deleted.toUid);
+    if (!fromUid || !toUid) return;
+
+    const db = getFirestore();
+    const pairSnap = await db
+      .collection('settlements')
+      .where('fromUid', '==', fromUid)
+      .where('toUid', '==', toUid)
+      .get();
+
+    const signature = settlementSignature(deleted);
+    const deletedCreated = toMillis(deleted.createdAt) ?? Date.now();
+
+    // Every surviving same-signature doc in the window — INCLUDING flagged
+    // ones. The create path skips flagged docs because it is choosing among
+    // live records; here they are the whole point.
+    const cohort: DuplicateCohortEntry[] = [];
+    for (const doc of pairSnap.docs) {
+      if (doc.id === deletedId) continue;
+      const other = doc.data() as Data;
+      if (settlementSignature(other) !== signature) continue;
+      const created = toMillis(other.createdAt) ?? deletedCreated;
+      if (Math.abs(created - deletedCreated) > DUPLICATE_WINDOW_MS) continue;
+      cohort.push({
+        id: doc.id,
+        created,
+        flagged: other.integrityFlagged === true,
+        reason: str(other.integrityReason),
+      });
+    }
+
+    const target = settlementToUnflag(cohort);
+    if (!target) return;
+
+    console.warn(
+      `[ledger-guard] unflagging ${target} — its canonical copy ` +
+        `${deletedId} was deleted (sig=${signature})`
+    );
+    await db.doc(`settlements/${target}`).set(
+      { integrityFlagged: FieldValue.delete(), integrityReason: FieldValue.delete() },
       { merge: true }
     );
   }
