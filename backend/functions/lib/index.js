@@ -1,15 +1,39 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __exportStar = (this && this.__exportStar) || function(m, exports) {
+    for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
+};
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sendDailyInactivityNudges = exports.deliverQueuedPushNotifications = exports.api = exports.notifySplitSettlementCreated = exports.notifySplitGroupMembersChanged = exports.notifySplitGroupDeleted = exports.notifySplitGroupCreated = exports.notifySplitFriendRequestCreated = exports.notifySplitFriendRequestAccepted = exports.notifySplitExpenseDeleted = exports.notifySplitExpenseCreated = void 0;
+exports.sendDailyInactivityNudges = exports.deliverQueuedPushNotifications = exports.api = exports.notifySplitSettlementCreated = exports.notifySplitGroupMembersChanged = exports.notifySplitGroupDeleted = exports.notifySplitGroupCreated = exports.notifySplitFriendRequestCreated = exports.notifySplitFriendRequestAccepted = exports.notifySplitExpenseDeleted = exports.notifySplitExpenseCreated = exports.syncRequestedPlaidConnection = exports.plaidWebhook = exports.repairSplitLedger = exports.guardSettlementDuplicates = exports.validateSplitExpenseIntegrity = exports.cleanupDeletedGroupLedger = void 0;
 const app_1 = require("firebase-admin/app");
 const firestore_1 = require("firebase-admin/firestore");
 const https_1 = require("firebase-functions/v2/https");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
 const app_2 = __importDefault(require("./app"));
 const pushNotifications_1 = require("./utils/pushNotifications");
+var splitIntegrity_1 = require("./splitIntegrity");
+Object.defineProperty(exports, "cleanupDeletedGroupLedger", { enumerable: true, get: function () { return splitIntegrity_1.cleanupDeletedGroupLedger; } });
+Object.defineProperty(exports, "validateSplitExpenseIntegrity", { enumerable: true, get: function () { return splitIntegrity_1.validateSplitExpenseIntegrity; } });
+var splitLedgerGuard_1 = require("./splitLedgerGuard");
+Object.defineProperty(exports, "guardSettlementDuplicates", { enumerable: true, get: function () { return splitLedgerGuard_1.guardSettlementDuplicates; } });
+var repairSplitLedger_1 = require("./repairSplitLedger");
+Object.defineProperty(exports, "repairSplitLedger", { enumerable: true, get: function () { return repairSplitLedger_1.repairSplitLedger; } });
+var plaidWebhook_1 = require("./plaidWebhook");
+Object.defineProperty(exports, "plaidWebhook", { enumerable: true, get: function () { return plaidWebhook_1.plaidWebhook; } });
+Object.defineProperty(exports, "syncRequestedPlaidConnection", { enumerable: true, get: function () { return plaidWebhook_1.syncRequestedPlaidConnection; } });
 var splitNotifications_1 = require("./splitNotifications");
 Object.defineProperty(exports, "notifySplitExpenseCreated", { enumerable: true, get: function () { return splitNotifications_1.notifySplitExpenseCreated; } });
 Object.defineProperty(exports, "notifySplitExpenseDeleted", { enumerable: true, get: function () { return splitNotifications_1.notifySplitExpenseDeleted; } });
@@ -23,9 +47,7 @@ Object.defineProperty(exports, "notifySplitSettlementCreated", { enumerable: tru
 exports.api = (0, https_1.onRequest)({
     cors: true,
     region: 'us-central1',
-    // Secrets are read from process.env at runtime.
-    // For deployed functions: firebase functions:secrets:set PLAID_CLIENT_ID / PLAID_SECRET
-    // For local emulator: set values in functions/.env
+    secrets: ['PLAID_CLIENT_ID', 'PLAID_SECRET'],
 }, app_2.default);
 exports.deliverQueuedPushNotifications = (0, scheduler_1.onSchedule)({
     schedule: 'every 5 minutes',
@@ -34,24 +56,37 @@ exports.deliverQueuedPushNotifications = (0, scheduler_1.onSchedule)({
 }, async () => {
     const db = (0, firestore_1.getFirestore)();
     const now = new Date();
+    // FILTER AND ORDER IN THE QUERY, NOT AFTER IT.
+    //
+    // This used to take `limit(100)` on "status == queued" with no ordering,
+    // then filter for `sendAt <= now` in memory. Firestore returns an
+    // arbitrary 100 in index order, so once more than 100 documents sat in
+    // the queue with FUTURE send times, a due notification could be absent
+    // from that slice on every single run — starved indefinitely while the
+    // job looked healthy.
+    //
+    // Ordering by sendAt and bounding it server-side means the 100 we fetch
+    // are the 100 most overdue, so the oldest work always drains first.
+    // Requires the (status ASC, sendAt ASC) composite index — see
+    // firestore.indexes.json.
     const snapshot = await db
         .collectionGroup('notificationQueue')
         .where('status', '==', 'queued')
+        .where('sendAt', '<=', firestore_1.Timestamp.fromDate(now))
+        .orderBy('sendAt', 'asc')
         .limit(100)
         .get();
-    const dueDocs = snapshot.docs
-        .filter((doc) => {
-        const sendAt = doc.data().sendAt?.toDate?.();
-        return sendAt ? sendAt <= now : true;
-    })
-        .sort((lhs, rhs) => {
-        const left = lhs.data().sendAt?.toDate?.()?.getTime?.() ?? 0;
-        const right = rhs.data().sendAt?.toDate?.()?.getTime?.() ?? 0;
-        return left - right;
-    });
+    const dueDocs = snapshot.docs;
     for (const doc of dueDocs) {
         const data = doc.data();
-        const userId = doc.ref.parent.parent?.id ?? data.userId;
+        // THE PATH IS THE ONLY AUTHORITY ON WHO THIS IS FOR. This used to fall
+        // back to `data.userId`, a field the owning client can write. No rule
+        // currently permits a top-level `notificationQueue` collection, so the
+        // fallback was unreachable — but it is a push-spoofing primitive
+        // (address a notification to an arbitrary uid) sitting one rule change
+        // away from being live. The subcollection's parent document id is
+        // structural and cannot be forged.
+        const userId = doc.ref.parent.parent?.id;
         if (!userId) {
             await doc.ref.set({
                 status: 'failed',
@@ -90,7 +125,7 @@ exports.deliverQueuedPushNotifications = (0, scheduler_1.onSchedule)({
                 deliveredCount: result.successCount,
                 failedCount: result.failureCount,
                 attemptedDeviceCount: result.tokenCount,
-                errorMessage: result.tokenCount == 0 ? 'No active push devices registered.' : null,
+                errorMessage: pushDeliveryErrorMessage(result),
                 updatedAt: firestore_1.FieldValue.serverTimestamp(),
             }, { merge: true });
         }
@@ -111,19 +146,44 @@ exports.sendDailyInactivityNudges = (0, scheduler_1.onSchedule)({
 }, async () => {
     const db = (0, firestore_1.getFirestore)();
     const now = new Date();
-    const snapshot = await db
-        .collectionGroup('devices')
-        .where('pushEnabled', '==', true)
-        .get();
-    for (const doc of snapshot.docs) {
+    // PAGE, DON'T SLURP. This was an unbounded collection-group read of every
+    // push-enabled device in the system, executed once an hour, followed by a
+    // per-device Firestore query — and then 23 runs out of 24 threw the whole
+    // result away at the `hour !== 20` check below. At any real user count
+    // that is both a cost sink and a function timeout waiting to happen, and
+    // a timeout part-way through means an arbitrary subset of users silently
+    // stops getting nudged.
+    //
+    // Cursor pagination bounds peak memory to one page and lets the job make
+    // forward progress in slices. MAX_NUDGE_PAGES is a safety valve so this
+    // can never become an unbounded loop.
+    const NUDGE_PAGE_SIZE = 500;
+    const MAX_NUDGE_PAGES = 200;
+    let cursor;
+    const deviceDocs = [];
+    for (let page = 0; page < MAX_NUDGE_PAGES; page += 1) {
+        let query = db
+            .collectionGroup('devices')
+            .where('pushEnabled', '==', true)
+            .orderBy(firestore_1.FieldPath.documentId())
+            .limit(NUDGE_PAGE_SIZE);
+        if (cursor)
+            query = query.startAfter(cursor);
+        const page_ = await query.get();
+        if (page_.empty)
+            break;
+        deviceDocs.push(...page_.docs);
+        cursor = page_.docs[page_.docs.length - 1];
+        if (page_.size < NUDGE_PAGE_SIZE)
+            break;
+    }
+    for (const doc of deviceDocs) {
         const device = doc.data();
         const userId = doc.ref.parent.parent?.id;
         if (!userId || !(0, pushNotifications_1.canReceivePush)(device) || device.nudgesEnabled === false) {
             continue;
         }
-        const timeZone = typeof device.timeZone === 'string' && device.timeZone.length > 0
-            ? device.timeZone
-            : 'UTC';
+        const timeZone = validatedTimeZone(device.timeZone);
         const localParts = localDateParts(now, timeZone);
         if (localParts.hour !== 20) {
             continue;
@@ -164,6 +224,40 @@ exports.sendDailyInactivityNudges = (0, scheduler_1.onSchedule)({
         }
     }
 });
+function pushDeliveryErrorMessage(result) {
+    if (result.successCount > 0) {
+        return null;
+    }
+    if (result.skippedReason === 'muted-group') {
+        return 'Notification skipped because this group is muted.';
+    }
+    if (result.tokenCount === 0) {
+        return 'No active push devices registered.';
+    }
+    const code = result.failureCodes[0];
+    switch (code) {
+        case 'messaging/third-party-auth-error':
+            return 'Apple push authentication failed. Replace the APNs key in Firebase.';
+        case 'messaging/mismatched-credential':
+            return 'The push token belongs to a different Firebase project.';
+        case 'messaging/registration-token-not-registered':
+            return 'The saved push token expired. Reopen SpendWise to register again.';
+        case 'messaging/invalid-argument':
+            return 'Firebase rejected the notification payload.';
+        default:
+            return code ? `Firebase delivery failed (${code}).` : 'Firebase could not deliver the notification.';
+    }
+}
+function validatedTimeZone(value) {
+    const candidate = typeof value === 'string' && value.length > 0 ? value : 'UTC';
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format();
+        return candidate;
+    }
+    catch {
+        return 'UTC';
+    }
+}
 function localDateParts(date, timeZone) {
     const formatter = new Intl.DateTimeFormat('en-CA', {
         timeZone,
@@ -211,4 +305,5 @@ function timeZoneOffsetMilliseconds(date, timeZone) {
     const asUTC = Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day), Number(map.hour), Number(map.minute), Number(map.second));
     return asUTC - date.getTime();
 }
+__exportStar(require("./splitEvents"), exports);
 //# sourceMappingURL=index.js.map

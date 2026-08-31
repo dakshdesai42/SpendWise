@@ -28,6 +28,7 @@ public struct SpendingHeatmapView: View {
                     loadingState
                 } else if let data = viewModel.heatmapData {
                     summaryHero(data)
+                    unconvertedNotice(data.unconvertedTotalsByCurrency)
                     calendarGrid(data)
                     legendRow
                 } else if let error = viewModel.errorMessage {
@@ -41,9 +42,9 @@ public struct SpendingHeatmapView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+        .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
         #endif
-        .task { await viewModel.load(userId: userId) }
+        .task { await viewModel.load(userId: userId, homeCurrency: currencyCode) }
         .sheet(isPresented: $showDaySheet) {
             if let day = viewModel.selectedDay {
                 SpendingHeatmapDaySheet(
@@ -71,13 +72,13 @@ public struct SpendingHeatmapView: View {
             onPrevious: {
                 Task {
                     viewModel.moveToPreviousMonth()
-                    await viewModel.load(userId: userId)
+                    await viewModel.load(userId: userId, homeCurrency: currencyCode)
                 }
             },
             onNext: {
                 Task {
                     viewModel.moveToNextMonth()
-                    await viewModel.load(userId: userId)
+                    await viewModel.load(userId: userId, homeCurrency: currencyCode)
                 }
             },
             onSelectMonth: { month in
@@ -92,7 +93,7 @@ public struct SpendingHeatmapView: View {
                         }
                         steps += 1
                     }
-                    await viewModel.load(userId: userId)
+                    await viewModel.load(userId: userId, homeCurrency: currencyCode)
                 }
             }
         )
@@ -118,6 +119,20 @@ public struct SpendingHeatmapView: View {
                 )
             ]
         )
+    }
+
+    @ViewBuilder
+    private func unconvertedNotice(_ totals: [String: Decimal]) -> some View {
+        if !totals.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(totals.keys.sorted(), id: \.self) { code in
+                    Text("Plus \(CurrencyFormatter.format(totals[code] ?? .zero, currencyCode: code)) not converted")
+                }
+            }
+            .font(SpendWiseFont.caption)
+            .foregroundStyle(SpendWiseColors.accentOrange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     // MARK: - Calendar Grid
@@ -154,7 +169,7 @@ public struct SpendingHeatmapView: View {
         Group {
             if let day = cell.day {
                 Button {
-                    if day.total > 0 {
+                    if !day.expenses.isEmpty {
                         viewModel.selectDay(day)
                     }
                 } label: {

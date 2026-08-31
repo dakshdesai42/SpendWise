@@ -9,6 +9,7 @@ public struct SavingsGoalSheet: View {
     @State private var deadline = Calendar.current.date(byAdding: .month, value: 3, to: Date()) ?? Date()
     @State private var selectedIcon = "star.fill"
     @State private var errorMessage: String?
+    @FocusState private var amountFocused: Bool
 
     private let currencyCode: String
     private let editingGoal: SavingsGoal?
@@ -30,7 +31,7 @@ public struct SavingsGoalSheet: View {
         self.onSave = onSave
         if let goal = editingGoal {
             self._name = State(initialValue: goal.name)
-            self._amountText = State(initialValue: "\(goal.targetAmount)")
+            self._amountText = State(initialValue: Self.formatAmountInput("\(goal.targetAmount)"))
             self._selectedIcon = State(initialValue: goal.icon)
             self._hasDeadline = State(initialValue: goal.deadline != nil)
             self._deadline = State(initialValue: goal.deadline ?? Calendar.current.date(byAdding: .month, value: 3, to: Date()) ?? Date())
@@ -73,10 +74,17 @@ public struct SavingsGoalSheet: View {
                         TextField("0", text: $amountText)
                             .font(SpendWiseFont.sectionAmount)
                             .foregroundStyle(SpendWiseColors.textPrimary)
+                            .focused($amountFocused)
                             #if os(iOS)
                             .keyboardType(.decimalPad)
                             #endif
                             .accessibilityLabel("Goal target amount in \(currencyCode)")
+                            .onChange(of: amountText) { _, newValue in
+                                let formatted = Self.formatAmountInput(newValue)
+                                if amountText != formatted {
+                                    amountText = formatted
+                                }
+                            }
                     }
                     .padding(SpendWiseSpacing.md)
                     .background(SpendWiseColors.surface)
@@ -156,6 +164,48 @@ public struct SavingsGoalSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        #if os(iOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { amountFocused = false }
+                    .font(SpendWiseFont.callout)
+                    .fontWeight(.semibold)
+            }
+        }
+        #endif
+    }
+
+    /// Live-formats a typed amount with thousands separators while the user
+    /// types: "5000" → "5,000", "1234.5" → "1,234.5". Keeps a trailing "."
+    /// and up to two decimals so the decimal key still works. Mirrors the
+    /// EntryComposerSheet formatter so every amount field behaves the same.
+    static func formatAmountInput(_ text: String) -> String {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        guard !cleaned.isEmpty else { return "" }
+
+        let parts = cleaned.split(separator: ".", maxSplits: 2)
+        guard let integerPart = parts.first else { return cleaned }
+
+        let digits = String(integerPart).filter(\.isNumber)
+        guard !digits.isEmpty else {
+            if cleaned.hasPrefix(".") { return "0." }
+            return ""
+        }
+
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        formatter.maximumFractionDigits = 0
+        let formatted = formatter.string(from: NSNumber(value: Int(digits) ?? 0)) ?? digits
+
+        if parts.count > 1 {
+            let decimals = String(parts[1].prefix(2)).filter(\.isNumber)
+            return "\(formatted).\(decimals)"
+        } else if cleaned.hasSuffix(".") {
+            return "\(formatted)."
+        }
+        return formatted
     }
 
     private func save() async {
@@ -164,7 +214,7 @@ public struct SavingsGoalSheet: View {
             errorMessage = "Enter a goal name."
             return
         }
-        guard let amount = Decimal(string: amountText.replacingOccurrences(of: ",", with: "")), amount > 0 else {
+        guard let amount = Decimal(moneyInput: amountText), amount > 0 else {
             errorMessage = "Enter a valid target amount."
             return
         }

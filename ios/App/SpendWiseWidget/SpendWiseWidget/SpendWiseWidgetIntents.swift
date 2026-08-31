@@ -3,6 +3,44 @@ import Foundation
 import WidgetKit
 import SpendWiseShared
 
+// MARK: - Widget configuration (focus)
+//
+// One widget, one job — the user picks that job when adding it. Rather than
+// shipping four half-widgets in miniature, the same tile focuses on Today,
+// Budget, Bills, or a full Overview based on this configuration.
+
+enum WidgetFocus: String, AppEnum {
+    case overview
+    case today
+    case budget
+    case bills
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "Focus" }
+
+    static var caseDisplayRepresentations: [WidgetFocus: DisplayRepresentation] {
+        [
+            .overview: DisplayRepresentation(title: "Overview", subtitle: "Everything at a glance"),
+            .today: DisplayRepresentation(title: "Today", subtitle: "Safe-to-spend + quick add"),
+            .budget: DisplayRepresentation(title: "Budget", subtitle: "Pace + top categories"),
+            .bills: DisplayRepresentation(title: "Bills", subtitle: "What's due, mark paid")
+        ]
+    }
+}
+
+struct SpendWiseWidgetConfigurationIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "SpendWise Widget"
+    static var description = IntentDescription("Choose what this widget focuses on.")
+
+    @Parameter(title: "Focus", default: .overview)
+    var focus: WidgetFocus
+
+    init() {}
+
+    init(focus: WidgetFocus) {
+        self.focus = focus
+    }
+}
+
 // MARK: - Widget App Intents
 //
 // Intents run inside the widget extension, so they cannot touch Firebase or app
@@ -136,17 +174,15 @@ enum WidgetSharedStore {
             category: bill?.category ?? "other"
         )
 
-        guard let defaults = UserDefaults(suiteName: WidgetSnapshotData.appGroupID) else { return }
-        var queue: [WidgetBillActionPayload] = []
-        if let data = defaults.data(forKey: SharedActionQueues.billActionKey),
-           let existing = try? JSONDecoder().decode([WidgetBillActionPayload].self, from: data) {
-            queue = existing
-        }
-        // Dedupe: tapping twice shouldn't pay twice.
-        guard !queue.contains(where: { $0.ruleId == ruleId && abs($0.dueDateEpoch - dueDateEpoch) < 1 }) else { return }
-        queue.append(action)
-        if let data = try? JSONEncoder().encode(queue) {
-            defaults.set(data, forKey: SharedActionQueues.billActionKey)
+        // Go through the queue rather than hand-rolling a UserDefaults
+        // read-modify-write here. This ran in the WIDGET process while the app
+        // could be draining in its own, with nothing serialising the two: the
+        // decode-check-append-encode cycle could interleave and lose an
+        // action, or let two rapid taps both observe an empty queue and both
+        // append. `enqueue(_:unless:)` performs the duplicate test and the
+        // append inside one cross-process file-coordination barrier.
+        SharedActionQueues.billActions().enqueue(action) { existing in
+            existing.ruleId == ruleId && abs(existing.dueDateEpoch - dueDateEpoch) < 1
         }
     }
 

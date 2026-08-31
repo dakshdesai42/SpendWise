@@ -4,6 +4,7 @@
   "main": "lib/index.js",
   "scripts": {
     "build": "tsc",
+    "test": "tsc && node lib/utils/groupLedgerBalance.test.js && node lib/utils/moneyPrecision.test.js && node lib/utils/ledgerFixes.test.js && node lib/utils/splitContract.test.js && node lib/utils/splitExpenseWrite.test.js",
     "serve": "firebase emulators:start --only functions",
     "deploy": "firebase deploy --only functions"
   },

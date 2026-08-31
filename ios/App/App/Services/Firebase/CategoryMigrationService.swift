@@ -49,7 +49,10 @@ final class CategoryMigrationService {
             let normalized = categoryName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
 
             if let systemId = DefaultCategories.legacyNameToSystemId[normalized] {
-                batch.updateData(["categoryId": systemId], forDocument: doc.reference)
+                batch.updateData([
+                    "categoryId": systemId,
+                    "revision": FieldValue.increment(Int64(1)),
+                ], forDocument: doc.reference)
                 batchCount += 1
             }
 

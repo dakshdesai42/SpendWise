@@ -2,6 +2,18 @@ import Foundation
 import Testing
 @testable import SpendWiseNativeCore
 
+// NOTE ON MERCHANT NAMES.
+//
+// Several tests below assert that the learner stays SILENT. They used to do
+// that with real brands — Starbucks, Uber, Vodafone — which stopped working
+// when the learner gained a brand catalogue and seed lexicon that answer for
+// well-known merchants at confidence 0.72 with no user history at all. That
+// is deliberate behaviour (covered by `brandSeedAnswersWithoutHistory`), so
+// these tests now use an invented merchant the catalogue cannot know. That
+// keeps them testing what they were written to test — the LEARNED model —
+// rather than accidentally testing the seed.
+private let unknownBrand = "Qthara Vexil"
+
 struct MerchantCategoryLearnerTests {
     private func makeLearner(
         minimumExamplesForBayes: Int = 5,
@@ -66,11 +78,11 @@ struct MerchantCategoryLearnerTests {
     @Test
     func staysQuietBelowMinimumExamples() {
         let (learner, _) = makeLearner(minimumExamplesForBayes: 5)
-        learner.recordExample(merchant: "Uber Trip", categoryKey: "transport", userId: "u1")
-        learner.recordExample(merchant: "Uber Eats", categoryKey: "food", userId: "u1")
+        learner.recordExample(merchant: "\(unknownBrand) Prem", categoryKey: "transport", userId: "u1")
+        learner.recordExample(merchant: "\(unknownBrand) Skoth", categoryKey: "food", userId: "u1")
 
         // Not an exact match and below the Bayes floor → no suggestion.
-        #expect(learner.suggestion(for: "Uber Intercity", userId: "u1") == nil)
+        #expect(learner.suggestion(for: "\(unknownBrand) Draneth", userId: "u1") == nil)
     }
 
     @Test
@@ -82,7 +94,7 @@ struct MerchantCategoryLearnerTests {
 
         // No shared tokens with training data → must not fall back to the
         // most common category.
-        #expect(learner.suggestion(for: "Vodafone Recharge", userId: "u1") == nil)
+        #expect(learner.suggestion(for: "Zdrimu Kolvane", userId: "u1") == nil)
     }
 
     // MARK: Signal hygiene
@@ -99,9 +111,10 @@ struct MerchantCategoryLearnerTests {
     func emptyMerchantOrUserIsIgnored() {
         let (learner, _) = makeLearner()
         learner.recordExample(merchant: "   ", categoryKey: "food", userId: "u1")
-        learner.recordExample(merchant: "Starbucks", categoryKey: "food", userId: "")
+        learner.recordExample(merchant: unknownBrand, categoryKey: "food", userId: "")
 
-        #expect(learner.suggestion(for: "Starbucks", userId: "u1") == nil)
+        // Recorded under an empty user id, so u1 learned nothing.
+        #expect(learner.suggestion(for: unknownBrand, userId: "u1") == nil)
         #expect(learner.suggestion(for: "", userId: "u1") == nil)
     }
 
@@ -119,18 +132,33 @@ struct MerchantCategoryLearnerTests {
     @Test
     func usersAreIsolated() {
         let (learner, _) = makeLearner()
-        learner.recordExample(merchant: "Starbucks", categoryKey: "food", userId: "u1")
+        learner.recordExample(merchant: unknownBrand, categoryKey: "food", userId: "u1")
 
-        #expect(learner.suggestion(for: "Starbucks", userId: "u2") == nil)
+        // u1's history must not answer for u2. An invented merchant is used
+        // so a non-nil result can only have come from u1's model.
+        #expect(learner.suggestion(for: unknownBrand, userId: "u1")?.categoryKey == "food")
+        #expect(learner.suggestion(for: unknownBrand, userId: "u2") == nil)
     }
 
     @Test
     func resetWipesTheModel() {
         let (learner, _) = makeLearner()
-        learner.recordExample(merchant: "Starbucks", categoryKey: "food", userId: "u1")
+        learner.recordExample(merchant: unknownBrand, categoryKey: "food", userId: "u1")
         learner.reset(userId: "u1")
 
-        #expect(learner.suggestion(for: "Starbucks", userId: "u1") == nil)
+        #expect(learner.suggestion(for: unknownBrand, userId: "u1") == nil)
+    }
+
+    /// The behaviour that superseded the five tests above: a well-known brand
+    /// gets a category from the catalogue/seed lexicon with NO user history.
+    /// Asserted explicitly so it is covered rather than merely assumed.
+    @Test
+    func brandSeedAnswersWithoutHistory() {
+        let (learner, _) = makeLearner()
+        let suggestion = learner.suggestion(for: "Starbucks", userId: "u1")
+        #expect(suggestion?.categoryKey == "food")
+        // Seed-derived confidence sits below what a learned exact match earns.
+        #expect((suggestion?.confidence ?? 1) < 0.9)
     }
 
     // MARK: Tokenization

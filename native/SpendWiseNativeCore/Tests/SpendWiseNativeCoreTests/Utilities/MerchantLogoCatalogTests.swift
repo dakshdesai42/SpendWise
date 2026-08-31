@@ -107,9 +107,29 @@ struct MerchantLogoCatalogTests {
 
     @Test
     func logoURLOnlyExistsForKnownBrands() {
+        // Icons now route through SpendWise's own backend rather than being
+        // fetched from Google by each device — the per-user IP leak that
+        // indirection exists to close. The catalog therefore needs a proxy
+        // before it will hand out any URL at all.
+        MerchantLogoCatalog.configureIconProxy(
+            baseURL: URL(string: "https://api.example.test/api")!
+        )
+        defer { MerchantLogoCatalog.configureIconProxy(baseURL: nil) }
+
         let known = MerchantLogoCatalog.logoURL(for: "Spotify")
         #expect(known?.absoluteString.contains("spotify.com") == true)
-        #expect(known?.host == "www.google.com")
+        #expect(known?.host == "api.example.test")
+        #expect(known?.path == "/api/icons")
         #expect(MerchantLogoCatalog.logoURL(for: "Corner Chai Stall") == nil)
+
+        // Fails CLOSED: with no proxy configured the app shows category
+        // icons rather than falling back to calling the icon provider
+        // directly, which is exactly what this indirection removed.
+        //
+        // Asserted HERE rather than as its own test: `iconProxyBaseURL` is a
+        // process-global, and a separate test asserting it is nil would race
+        // every concurrently-running test that configures it.
+        MerchantLogoCatalog.configureIconProxy(baseURL: nil)
+        #expect(MerchantLogoCatalog.logoURL(for: "Spotify") == nil)
     }
 }

@@ -1,0 +1,265 @@
+{
+  "$comment": [
+    "THE SHARED CONTRACT for what a valid split expense is.",
+    "",
+    "The same rules are implemented three times, in three languages:",
+    "  1. Swift    — SplitAllocationCalculator / SplitExpense (the client)",
+    "  2. TypeScript — splitIntegrity.ts (the server trigger)",
+    "  3. Rules DSL — firestore.rules (the write gate)",
+    "",
+    "They can disagree, and when they do the user sees a save that is accepted",
+    "and then silently flagged, or rejected with no explanation. This file is",
+    "the single set of cases all three must agree on.",
+    "",
+    "Each fixture says what SHOULD happen, and which layers are expected to",
+    "enforce it. `enforcedBy` is the important column: it records that rules",
+    "CANNOT sum a map, so share reconciliation is caught only by the trigger,",
+    "after the write. That is a real property of the system, written down",
+    "rather than assumed.",
+    "",
+    "Consumed by:",
+    "  backend/functions/src/utils/splitContract.test.ts   (TypeScript side)",
+    "  native/.../Tests/.../Money/SplitContractTests.swift (Swift side)"
+  ],
+
+  "tolerances": {
+    "$comment": "These MUST agree or a bill the client accepts gets flagged by the server.",
+    "clientEntryTolerance": 0.01,
+    "serverReconciliationTolerance": 0.02,
+    "settledEpsilon": 0.01,
+    "$note": "Client tolerance is tighter than the server's on purpose: anything the client lets through is comfortably inside what the server accepts. If these ever invert, every rounded manual split starts getting flagged."
+  },
+
+  "limits": {
+    "minParticipants": 2,
+    "maxParticipants": 10,
+    "maxAmountExclusive": 1000000000,
+    "minAmountExclusive": 0,
+    "maxFxRateExclusive": 100000,
+    "minFxRateExclusive": 0
+  },
+
+  "fixtures": [
+    {
+      "name": "an even two-way split",
+      "valid": true,
+      "enforcedBy": ["swift", "typescript", "rules"],
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 25.0, "bob": 25.0 }
+      }
+    },
+    {
+      "name": "thirds, with the rounding remainder on the payer",
+      "valid": true,
+      "enforcedBy": ["swift", "typescript", "rules"],
+      "$why": "10.00 over three is 3.33 each with a penny left; the payer absorbs it so the shares sum exactly.",
+      "expense": {
+        "amount": 10.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob", "carol"],
+        "splitAmounts": { "alice": 3.34, "bob": 3.33, "carol": 3.33 }
+      }
+    },
+    {
+      "name": "a share of zero, because someone was covered entirely",
+      "valid": true,
+      "enforcedBy": ["swift", "typescript", "rules"],
+      "$why": "Zero is a legitimate share and must not be confused with 'no share'.",
+      "expense": {
+        "amount": 40.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 40.0, "bob": 0.0 }
+      }
+    },
+    {
+      "name": "shares a penny short of the total",
+      "valid": true,
+      "enforcedBy": ["typescript"],
+      "$why": "Inside both tolerances. The client should never STORE this — SplitAllocationCalculator.settled pushes the remainder to the payer — but if it arrives, the server tolerates rather than flags it.",
+      "expense": {
+        "amount": 100.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob", "carol"],
+        "splitAmounts": { "alice": 33.33, "bob": 33.33, "carol": 33.33 }
+      }
+    },
+    {
+      "name": "shares that do not reconcile with the amount",
+      "valid": false,
+      "reason": "shares do not sum to amount",
+      "enforcedBy": ["typescript"],
+      "$why": "THE IMPORTANT GAP. Rules cannot iterate or sum a map, so this write is ACCEPTED by firestore.rules and only flagged afterwards by validateSplitExpenseIntegrity. The window is that trigger's latency, and the protection disappears if the trigger is ever undeployed.",
+      "expense": {
+        "amount": 1.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 0.0, "bob": 900000000.0 }
+      }
+    },
+    {
+      "name": "a negative share",
+      "valid": false,
+      "reason": "negative share",
+      "enforcedBy": ["typescript"],
+      "$why": "A negative share forges a debt in the opposite direction. Rules cannot see inside the map; the client clamps negatives to zero in balance math, and the trigger flags the document.",
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 50.0, "bob": -9999.0 }
+      }
+    },
+    {
+      "name": "a share for someone who is not a participant",
+      "valid": false,
+      "reason": "share for non-participant",
+      "enforcedBy": ["typescript"],
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 25.0, "bob": 15.0, "mallory": 10.0 }
+      }
+    },
+    {
+      "name": "no shares at all",
+      "valid": false,
+      "reason": "no split shares",
+      "enforcedBy": ["typescript"],
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": {}
+      }
+    },
+    {
+      "name": "a zero amount",
+      "valid": false,
+      "reason": "amount missing or non-positive",
+      "enforcedBy": ["typescript", "rules"],
+      "expense": {
+        "amount": 0.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 0.0, "bob": 0.0 }
+      }
+    },
+    {
+      "name": "a negative amount",
+      "valid": false,
+      "reason": "amount missing or non-positive",
+      "enforcedBy": ["typescript", "rules"],
+      "expense": {
+        "amount": -50.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": -25.0, "bob": -25.0 }
+      }
+    },
+    {
+      "name": "an amount at the billion ceiling",
+      "valid": false,
+      "reason": "amount above ceiling",
+      "enforcedBy": ["rules"],
+      "$why": "Rules cap at < 1e9. The trigger does not re-check the ceiling, so this is a rules-only guarantee.",
+      "expense": {
+        "amount": 1000000000.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 500000000.0, "bob": 500000000.0 }
+      }
+    },
+    {
+      "name": "a payer who is not on the bill",
+      "valid": false,
+      "reason": "payer not a participant",
+      "enforcedBy": ["rules"],
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "paidBy": "mallory",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 25.0, "bob": 25.0 }
+      }
+    },
+    {
+      "name": "a single participant",
+      "valid": false,
+      "reason": "fewer than two participants",
+      "enforcedBy": ["rules"],
+      "$why": "A shared expense needs two people. The client's equalSplit handles one participant fine as pure math, so this is a rules-only rule.",
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice"],
+        "splitAmounts": { "alice": 50.0 }
+      }
+    },
+    {
+      "name": "eleven participants",
+      "valid": false,
+      "reason": "more than ten participants",
+      "enforcedBy": ["rules"],
+      "$why": "The cap exists because the consent check in rules is an unrolled loop with ten slots.",
+      "expense": {
+        "amount": 110.0,
+        "currency": "USD",
+        "paidBy": "alice",
+        "participants": ["alice", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9", "u10"],
+        "splitAmounts": {
+          "alice": 10.0, "u1": 10.0, "u2": 10.0, "u3": 10.0, "u4": 10.0,
+          "u5": 10.0, "u6": 10.0, "u7": 10.0, "u8": 10.0, "u9": 10.0, "u10": 10.0
+        }
+      }
+    },
+    {
+      "name": "a forged exchange rate",
+      "valid": false,
+      "reason": "fx rate above ceiling",
+      "enforcedBy": ["rules"],
+      "$why": "A x1e9 multiplier silently inflates another participant's debt in the settlement currency.",
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "settlementCurrency": "INR",
+        "fxRateToSettlement": 1000000000.0,
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 25.0, "bob": 25.0 }
+      }
+    },
+    {
+      "name": "a zero exchange rate",
+      "valid": false,
+      "reason": "fx rate not positive",
+      "enforcedBy": ["rules"],
+      "$why": "Rules reject it on write. If one ever got stored, both the client and the server balance mirror fall back to a rate of 1 rather than collapsing the debt to zero.",
+      "expense": {
+        "amount": 50.0,
+        "currency": "USD",
+        "settlementCurrency": "INR",
+        "fxRateToSettlement": 0.0,
+        "paidBy": "alice",
+        "participants": ["alice", "bob"],
+        "splitAmounts": { "alice": 25.0, "bob": 25.0 }
+      }
+    }
+  ]
+}

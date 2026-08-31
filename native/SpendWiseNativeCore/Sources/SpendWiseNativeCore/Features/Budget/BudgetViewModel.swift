@@ -20,6 +20,29 @@ public final class BudgetViewModel {
     public private(set) var budget: BudgetData?
     public private(set) var spentByCategory: [String: Decimal] = [:]
     public private(set) var totalSpent: Decimal = 0
+
+    /// The user's home currency, set by the host from their profile. A budget
+    /// is denominated in exactly one currency, and this is it.
+    ///
+    /// Every expense is resolved into this currency, including a month that
+    /// contains only foreign spending. See `BudgetSpendingCalculator`.
+    public var homeCurrency: String = "USD" {
+        didSet {
+            guard homeCurrency != oldValue else { return }
+            refreshSpendingDerivedState()
+        }
+    }
+
+    /// Foreign spending this month that could not be converted into
+    /// `homeCurrency`, and is therefore missing from `totalSpent`. The budget
+    /// screen should say so rather than imply the allowance is intact.
+    public private(set) var unconvertedSpendByCurrency: [String: Decimal] = [:]
+
+    /// True when last month's spending could not be read. Trends and
+    /// predictions computed while this is set have no history behind them —
+    /// which is different from a month in which nothing was spent, and the
+    /// UI should not present the two the same way.
+    public private(set) var isHistoryUnavailable = false
     public private(set) var insights: BudgetInsights?
 
     public private(set) var isLoading = false
@@ -31,7 +54,8 @@ public final class BudgetViewModel {
     public var editOverall: String = "0.00"
     public var editCategories: [BudgetCategoryRow] = []
 
-    @ObservationIgnored private var expenseMutationObserver: NSObjectProtocol?
+    /// Held for the lifetime of the view model — releasing it unsubscribes.
+    @ObservationIgnored private var appEventSubscription: AppEventSubscription?
     @ObservationIgnored private var currentMonthExpenses: [Expense] = []
     /// Last month's expenses — history for the spending prediction.
     @ObservationIgnored private var previousMonthExpenses: [Expense] = []
@@ -83,28 +107,37 @@ public final class BudgetViewModel {
         budgetService: BudgetDataService,
         expensesService: ExpensesService? = nil,
         calendar: Calendar = .current,
-        referenceDateProvider: @escaping () -> Date = Date.init
+        referenceDateProvider: @escaping () -> Date = Date.init,
+        eventBus: AppEventBus
     ) {
         self.month = month
         self.budgetService = budgetService
         self.expensesService = expensesService
         self.calendar = calendar
         self.referenceDateProvider = referenceDateProvider
-        expenseMutationObserver = NotificationCenter.default.addObserver(
-            forName: ExpenseMutationCenter.notificationName,
-            object: nil,
-            queue: nil
-        ) { [weak self] notification in
-            guard let event = ExpenseMutationCenter.event(from: notification) else { return }
-            Task { @MainActor [weak self] in
-                self?.handleExpenseMutation(event)
-            }
+        // TYPED BUS — see `AppEventBus`. The switch in `handleAppEvent` is
+        // exhaustive, so a new `AppEvent` case breaks this file rather than
+        // being silently ignored the way the untyped notification was.
+        appEventSubscription = eventBus.subscribe { [weak self] event in
+            self?.handleAppEvent(event)
         }
     }
 
-    deinit {
-        if let expenseMutationObserver {
-            NotificationCenter.default.removeObserver(expenseMutationObserver)
+    /// EXHAUSTIVE ON PURPOSE — no `default:`. See `DashboardViewModel`.
+    private func handleAppEvent(_ event: AppEvent) {
+        switch event {
+        case .expenseAdded(let expense):
+            handleExpenseMutation(.added(expense))
+        case .expenseUpdated(let previous, let current):
+            handleExpenseMutation(.updated(previous: previous, current: current))
+        case .expenseDeleted(let expense):
+            handleExpenseMutation(.deleted(expense))
+        case .splitRecordChanged:
+            // Budget progress counts `budgetAmount`, i.e. YOUR share. When a
+            // split record changes, the expenses feature rewrites the linked
+            // personal expense and that arrives here as `.expenseUpdated`.
+            // Handling it twice would double-count.
+            break
         }
     }
 
@@ -182,9 +215,22 @@ public final class BudgetViewModel {
                     // Best-effort history for the prediction engine — a
                     // failure here must never block the budget itself.
                     if let prevMonth = MonthKeyNavigator.previousMonth(from: self.month, calendar: self.calendar) {
-                        self.previousMonthExpenses = (try? await expensesService.expenses(userId: userId, month: prevMonth)) ?? []
+                        // Best-effort history for the prediction engine — a
+                        // failure here must never block the budget itself.
+                        // But "couldn't read last month" is NOT "you spent
+                        // nothing last month": the flag lets trends and
+                        // predictions say they have no basis rather than
+                        // quietly reasoning over an empty month.
+                        if let history = try? await expensesService.expenses(userId: userId, month: prevMonth) {
+                            self.previousMonthExpenses = history
+                            self.isHistoryUnavailable = false
+                        } else {
+                            self.previousMonthExpenses = []
+                            self.isHistoryUnavailable = true
+                        }
                     } else {
                         self.previousMonthExpenses = []
+                        self.isHistoryUnavailable = false
                     }
                     guard requestID == self.loadRequestID else { return }
                     self.refreshSpendingDerivedState()
@@ -233,6 +279,7 @@ public final class BudgetViewModel {
         currentMonthExpenses = []
         spentByCategory = [:]
         totalSpent = 0
+        unconvertedSpendByCurrency = [:]
         insights = nil
     }
 
@@ -304,7 +351,7 @@ public final class BudgetViewModel {
         defer { isSaving = false }
         errorMessage = nil
 
-        let currency = budget?.currency ?? "USD"
+        let currency = budget?.currency ?? ExpenseSummaryCalculator.normalized(homeCurrency)
         let overall = categories.values.reduce(Decimal.zero, +)
         guard overall > 0, !overall.isNaN else {
             errorMessage = Strings.Budget.enterValidAmounts
@@ -350,6 +397,7 @@ public final class BudgetViewModel {
             editOverall = "0.00"
             spentByCategory = [:]
             totalSpent = 0
+            unconvertedSpendByCurrency = [:]
             insights = nil
             lastUpdatedAt = Date()
             return true
@@ -420,7 +468,7 @@ public final class BudgetViewModel {
             calendar: calendar,
             // ONE FINANCIAL BRAIN: Budget's forecast honours the same payday
             // Home and Plan already use — no conflicting advice.
-            paydayDay: CashflowMemoryStore.shared.profile.paydayDay
+            paydayDay: CashflowMemoryStore.shared.profile.primaryPaydayDay
         )
         insights = BudgetInsightsCalculator.calculate(
             month: month,
@@ -457,7 +505,7 @@ public final class BudgetViewModel {
             return false
         }
 
-        let summary = BudgetSpendingCalculator.summarize(expenses)
+        let summary = BudgetSpendingCalculator.summarize(expenses, homeCurrency: homeCurrency)
         guard summary.totalSpent > 0 else {
             errorMessage = "No spending found last month to start from."
             return false
@@ -503,19 +551,20 @@ public final class BudgetViewModel {
     }
 
     private func refreshSpendingDerivedState() {
-        let summary = BudgetSpendingCalculator.summarize(currentMonthExpenses)
+        let summary = BudgetSpendingCalculator.summarize(currentMonthExpenses, homeCurrency: homeCurrency)
         spentByCategory = summary.categoryTotals
         totalSpent = summary.totalSpent
+        unconvertedSpendByCurrency = summary.unconvertedTotalsByCurrency
         recalculateInsights()
     }
 
     private static func userFacingMessage(from error: Error) -> String {
         let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = fallback.lowercased()
-        if normalized.contains("offline")
-            || normalized.contains("network")
-            || normalized.contains("internet")
-            || normalized.contains("connection") {
+        // Classified on status codes, not on English words in
+        // `localizedDescription` — which is localized, so the old substring
+        // check silently stopped recognising connectivity failures the moment
+        // the device was set to any other language.
+        if BackendFailureClassifier.isTransient(error) {
             return "Budget is showing saved data. Pull to refresh when you're back online."
         }
         if let localized = error as? LocalizedError,

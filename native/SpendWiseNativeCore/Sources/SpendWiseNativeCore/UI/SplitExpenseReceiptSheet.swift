@@ -9,6 +9,7 @@ import SwiftUI
 // Creators get Edit / Delete in the pinned dock.
 struct SplitExpenseReceiptSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var showDeleteConfirmation = false
 
     let moment: SplitExpenseMomentPresentation
     var context: String? = nil
@@ -30,7 +31,7 @@ struct SplitExpenseReceiptSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if canEdit {
@@ -103,6 +104,7 @@ struct SplitExpenseReceiptSheet: View {
                             .font(SpendWiseFont.moneyCallout.monospacedDigit())
                             .foregroundStyle(line.isYou ? SpendWiseColors.textPrimary : SpendWiseColors.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
             }
@@ -165,8 +167,9 @@ struct SplitExpenseReceiptSheet: View {
         HStack(spacing: SpendWiseSpacing.md) {
             Button {
                 HapticFeedback.light()
-                dismiss()
-                onDelete()
+                // Destroying a shared bill is permanent and touches everyone's
+                // balance — one bare tap next to "Edit Bill" was too cheap.
+                showDeleteConfirmation = true
             } label: {
                 Text("Delete")
                     .font(SpendWiseFont.callout)
@@ -177,6 +180,19 @@ struct SplitExpenseReceiptSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
             }
             .buttonStyle(.spendWiseTappable)
+            .confirmationDialog(
+                "Delete this bill?",
+                isPresented: $showDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Delete bill", role: .destructive) {
+                    dismiss()
+                    onDelete()
+                }
+                Button("Keep it", role: .cancel) {}
+            } message: {
+                Text("It disappears from everyone's ledger and balances recalculate. This can't be undone.")
+            }
 
             Button {
                 HapticFeedback.light()

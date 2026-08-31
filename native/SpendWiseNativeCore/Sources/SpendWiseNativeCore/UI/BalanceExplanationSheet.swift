@@ -9,6 +9,9 @@ struct BalanceExplanationPresentation: Identifiable {
     let total: Decimal
     let currencyCode: String
     let lines: [SplitViewModel.BalanceExplanationLine]
+    /// Overrides the default pairwise footer note. Simplified groups explain
+    /// a NET position, where "+/- toward [friend]" would be the wrong story.
+    var note: String? = nil
 }
 
 struct BalanceExplanationSheet: View {
@@ -69,7 +72,7 @@ struct BalanceExplanationSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -173,8 +176,10 @@ struct BalanceExplanationSheet: View {
                 ZStack {
                     Circle()
                         .fill(tint.opacity(0.12))
-                    Image(systemName: "receipt.fill")
-                        .font(SpendWiseFont.scaled(size: 15, weight: .semibold))
+                    // A settlement wears a receipt; a simplified group's
+                    // net edge wears its people — it is a room, not a doc.
+                    Image(systemName: line.kind == .netEdge ? "person.3.fill" : "receipt.fill")
+                        .font(SpendWiseFont.scaled(size: line.kind == .netEdge ? 13 : 15, weight: .semibold))
                         .foregroundStyle(tint)
                 }
                 .frame(width: 34, height: 34)
@@ -209,7 +214,8 @@ struct BalanceExplanationSheet: View {
                 .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
                 .foregroundStyle(SpendWiseColors.accentBlue)
                 .padding(.top, 2)
-            Text("+ moves the relationship toward \(presentation.friendName) owing you. - moves it toward you owing \(presentation.friendName).")
+            Text(presentation.note
+                 ?? "+ moves the relationship toward \(presentation.friendName) owing you. - moves it toward you owing \(presentation.friendName).")
                 .font(SpendWiseFont.caption)
                 .foregroundStyle(SpendWiseColors.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -7,6 +7,8 @@ import AppIntents
 struct SpendWiseWidgetBundle: WidgetBundle {
     var body: some Widget {
         SpendWiseMonthlyWidget()
+        // The trip, pinned to the Lock Screen while it's happening.
+        TripLiveActivity()
         // Control Center / Lock Screen / Action Button quick-add (iOS 18+).
         if #available(iOS 18.0, *) {
             SpendWiseQuickAddControl()
@@ -37,7 +39,11 @@ struct SpendWiseMonthlyWidget: Widget {
     let kind: String = "SpendWiseMonthlyWidget"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: SpendWiseWidgetProvider()) { entry in
+        AppIntentConfiguration(
+            kind: kind,
+            intent: SpendWiseWidgetConfigurationIntent.self,
+            provider: SpendWiseWidgetProvider()
+        ) { entry in
             SpendWiseWidgetEntryView(entry: entry)
                 .containerBackground(for: .widget) {
                     // The app's Midnight canvas — the widget reads as a
@@ -45,8 +51,8 @@ struct SpendWiseMonthlyWidget: Widget {
                     WidgetPalette.background
                 }
         }
-        .configurationDisplayName("Monthly Snapshot")
-        .description("Spending, budget, safe-to-spend, and one-tap logging.")
+        .configurationDisplayName("SpendWise")
+        .description("Pick a focus: Today, Budget, Bills, or a full Overview.")
         .supportedFamilies([
             .systemSmall, .systemMedium, .systemLarge,
             .accessoryCircular, .accessoryRectangular, .accessoryInline

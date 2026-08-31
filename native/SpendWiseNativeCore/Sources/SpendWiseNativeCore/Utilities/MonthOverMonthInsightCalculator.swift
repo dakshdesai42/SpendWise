@@ -5,10 +5,11 @@ public enum MonthOverMonthInsightCalculator {
     public static func calculate(
         currentExpenses: [Expense],
         previousExpenses: [Expense],
+        homeCurrency: String = "USD",
         limit: Int = 3
     ) -> [MonthOverMonthInsight] {
-        let currentTotals = categoryTotals(for: currentExpenses)
-        let previousTotals = categoryTotals(for: previousExpenses)
+        let currentTotals = categoryTotals(for: currentExpenses, homeCurrency: homeCurrency)
+        let previousTotals = categoryTotals(for: previousExpenses, homeCurrency: homeCurrency)
 
         let allCategories = Set(currentTotals.keys).union(previousTotals.keys)
 
@@ -48,11 +49,18 @@ public enum MonthOverMonthInsightCalculator {
             .map { $0 }
     }
 
-    private static func categoryTotals(for expenses: [Expense]) -> [String: Decimal] {
+    private static func categoryTotals(
+        for expenses: [Expense],
+        homeCurrency: String
+    ) -> [String: Decimal] {
         var totals: [String: Decimal] = [:]
         for expense in expenses where expense.type == .expense {
+            guard let amount = ExpenseSummaryCalculator.spendingContribution(
+                expense,
+                homeCurrency: homeCurrency
+            ) else { continue }
             let key = CategoryResolver.key(for: expense)
-            totals[key, default: .zero] += expense.amount
+            totals[key, default: .zero] += amount
         }
         return totals
     }

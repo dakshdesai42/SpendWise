@@ -1,5 +1,5 @@
 {
-  "originHash" : "2417e790896118c22c23b160c1652d074be8cfb378cd3b7b4df5c04aedbd40a4",
+  "originHash" : "442811329579d547f3cea4e99989258d289f6f9822812f568ef1ed8571d70052",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -107,6 +107,15 @@
       "state" : {
         "revision" : "b7e1104502eca3a213b46303391ca4d3bc8ddec1",
         "version" : "2.30910.0"
+      }
+    },
+    {
+      "identity" : "plaid-link-ios-spm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/plaid/plaid-link-ios-spm",
+      "state" : {
+        "revision" : "caa094c0606b797261132ba788c730c1e357f4ff",
+        "version" : "7.0.4"
       }
     },
     {

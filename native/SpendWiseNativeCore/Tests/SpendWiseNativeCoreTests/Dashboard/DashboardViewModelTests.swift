@@ -63,7 +63,7 @@ struct DashboardViewModelTests {
             recurringService: recurringService,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
             referenceDateProvider: { referenceDate }
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-03", referenceDate: referenceDate)
 
@@ -73,6 +73,57 @@ struct DashboardViewModelTests {
         #expect(viewModel.upcomingBillsTotal >= Decimal(string: "950")!)
         #expect(viewModel.monthlyRecap != nil)
         #expect(viewModel.monthlyRecap?.topCategories.first?.category == "food")
+    }
+
+    @Test
+    func dashboardTotalsTodayAndWeekNeverRelabelForeignMoney() async throws {
+        let userId = "dashboard-currency-user"
+        let now = Date()
+        let month = MonthKeyFormatter.monthKey(for: now)
+        let current = [
+            Expense(
+                id: "converted-spend", userId: userId, note: "Dinner", category: "food",
+                amount: 5_000, amountHome: 60, currency: "INR", date: now,
+                month: month, type: .expense
+            ),
+            Expense(
+                id: "unconverted-spend", userId: userId, note: "Taxi", category: "transport",
+                amount: 3_000, currency: "INR", date: now,
+                month: month, type: .expense
+            ),
+            Expense(
+                id: "converted-income", userId: userId, note: "Pay", category: "salary",
+                amount: 8_000, amountHome: 96, currency: "INR", date: now,
+                month: month, type: .income
+            ),
+            Expense(
+                id: "unconverted-income", userId: userId, note: "Bonus", category: "salary",
+                amount: 2_000, currency: "INR", date: now,
+                month: month, type: .income
+            )
+        ]
+        let expensesService = ExpensesServiceStub(expensesHandler: { _, requestedMonth in
+            requestedMonth == month ? current : []
+        })
+        let viewModel = DashboardViewModel(
+            expensesService: expensesService,
+            recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
+            referenceDateProvider: { now }
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
+
+        try await viewModel.load(
+            userId: userId,
+            month: month,
+            referenceDate: now,
+            currencyCode: "USD"
+        )
+
+        #expect(viewModel.totalSpent == 60)
+        #expect(viewModel.totalIncome == 96)
+        #expect(viewModel.todaySpent == 60)
+        #expect(viewModel.lastSevenDays.reduce(Decimal.zero) { $0 + $1.total } == 60)
+        #expect(viewModel.unconvertedSpendByCurrency == ["INR": 3_000])
+        #expect(viewModel.unconvertedIncomeByCurrency == ["INR": 2_000])
     }
 
     @Test
@@ -106,7 +157,7 @@ struct DashboardViewModelTests {
             recurringService: recurringService,
             budgetService: budgetService,
             referenceDateProvider: { referenceDate }
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-03", referenceDate: referenceDate)
 
@@ -138,7 +189,7 @@ struct DashboardViewModelTests {
             recurringService: recurringService,
             goalsService: goalsService,
             referenceDateProvider: { referenceDate }
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-03", referenceDate: referenceDate)
 
@@ -161,7 +212,7 @@ struct DashboardViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             referenceDateProvider: { referenceDate }
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-03", referenceDate: referenceDate)
 
@@ -214,7 +265,7 @@ struct DashboardViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             referenceDateProvider: { referenceDate }
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-06", referenceDate: referenceDate)
 
@@ -249,7 +300,7 @@ struct DashboardViewModelTests {
             recurringService: recurringService,
             goalsService: goalsService,
             referenceDateProvider: { referenceDate }
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-03", referenceDate: referenceDate)
 
@@ -259,6 +310,7 @@ struct DashboardViewModelTests {
 
     @Test
     func expenseMutationsUpdateCurrentMonthTotalsWithoutReload() async throws {
+        let bus = AppEventBus()
         let userId = "dashboard-mutation-user"
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -287,12 +339,17 @@ struct DashboardViewModelTests {
             expensesService: expensesService,
             recurringService: recurringService,
             referenceDateProvider: { referenceDate }
-        )
+        // This test drives the bus, so it holds the same instance the view
+        // model listens on. Reaching for the process-global
+        // `ExpenseMutationCenter.post` would also deliver into every other
+        // suite running concurrently — which is what made several tests here
+        // fail depending on scheduling rather than on the code.
+        , eventBus: bus, snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2026-03", referenceDate: referenceDate)
         #expect(viewModel.totalSpent == 5)
 
-        ExpenseMutationCenter.post(.added(
+        bus.post(ExpenseMutationEvent.added(
             Expense(
                 id: "e2",
                 userId: userId,
@@ -304,7 +361,7 @@ struct DashboardViewModelTests {
                 month: "2026-03",
                 type: .expense
             )
-        ))
+        ).appEvent)
         await settleMutationObserver()
 
         #expect(viewModel.totalSpent == 12)
@@ -325,7 +382,7 @@ struct DashboardViewModelTests {
         let viewModel = DashboardViewModel(
             expensesService: expensesService,
             recurringService: recurringService
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         await #expect(throws: Error.self) {
             try await viewModel.load(userId: userId, month: "2026-03")
@@ -362,7 +419,7 @@ struct DashboardViewModelTests {
         let viewModel = DashboardViewModel(
             expensesService: expensesService,
             recurringService: recurringService
-        )
+        , eventBus: AppEventBus(), snapshotStore: SnapshotStore.temporary())
 
         try await viewModel.load(userId: userId, month: "2023-11", referenceDate: referenceDate)
         let bill = UpcomingBill(

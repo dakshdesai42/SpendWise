@@ -15,27 +15,78 @@ import Foundation
 // never the user's raw statement text.
 
 public enum MerchantLogoCatalog {
+    // MARK: - Combined resolution (the fast path)
+    //
+    // PERFORMANCE LAW: the catalog is asked about the same string many
+    // times per keystroke (logo, category, correction, status line). All
+    // public API funnels through ONE resolve with:
+    //   - catalog tokens normalized ONCE at first touch, never per query
+    //   - containment candidates bucketed by first word (≈832 → a handful)
+    //   - typo candidates bucketed by first character + length window
+    //   - a small LRU cache over recent queries, misses included
+
+    /// Everything the catalog knows about one merchant string, in one hit.
+    public struct MerchantResolution: Equatable, Sendable {
+        public let token: String
+        public let domain: String
+        public let displayName: String
+        public let category: String?
+    }
+
+    public static func resolve(for merchant: String) -> MerchantResolution? {
+        let normalized = normalize(merchant)
+        guard !normalized.isEmpty else { return nil }
+
+        cacheLock.lock()
+        if let hit = resolutionCache[normalized] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let resolution = computeMatch(normalized: normalized).map { match in
+            MerchantResolution(
+                token: match.token,
+                domain: match.domain,
+                displayName: displayNames[match.token] ?? titleCase(match.token),
+                category: categoryHints[match.token]
+            )
+        }
+
+        cacheLock.lock()
+        if resolutionCache.count >= 128, let oldest = cacheOrder.first {
+            resolutionCache.removeValue(forKey: oldest)
+            cacheOrder.removeFirst()
+        }
+        resolutionCache[normalized] = resolution
+        cacheOrder.append(normalized)
+        cacheLock.unlock()
+        return resolution
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var resolutionCache: [String: MerchantResolution?] = [:]
+    nonisolated(unsafe) private static var cacheOrder: [String] = []
+
     /// Brand domain for a cleaned merchant name, or nil when unknown.
     ///
     /// Matching is word-bounded, not substring: "Granola Bar" must NOT match
     /// "ola", "Pineapple Stand" must not match "apple". Longest matcher wins
     /// so "uber eats" beats "uber".
     public static func domain(for merchant: String) -> String? {
-        match(for: merchant)?.domain
+        resolve(for: merchant)?.domain
     }
 
     /// Conservative default category for a known brand, or nil when the
     /// merchant is too ambiguous. User history still wins over this hint.
     public static func suggestedCategory(for merchant: String) -> String? {
-        guard let token = match(for: merchant)?.token else { return nil }
-        return categoryHints[token]
+        resolve(for: merchant)?.category
     }
 
     /// Clean display name for a known brand. Useful when the user types a
     /// close misspelling like "starbuck" and the app should save "Starbucks".
     public static func canonicalDisplayName(for merchant: String) -> String? {
-        guard let token = match(for: merchant)?.token else { return nil }
-        return displayNames[token] ?? titleCase(token)
+        resolve(for: merchant)?.displayName
     }
 
     /// Returns a correction only when the normalized brand differs from what
@@ -69,81 +120,137 @@ public enum MerchantLogoCatalog {
             .joined(separator: " ")
     }
 
-    /// Favicon URL for a merchant (64pt, scales fine to row sizes), or nil
-    /// when the merchant isn't in the catalog.
-    public static func logoURL(for merchant: String, size: Int = 128) -> URL? {
-        guard let domain = domain(for: merchant) else { return nil }
-        return URL(string: "https://www.google.com/s2/favicons?domain=\(domain)&sz=\(size)")
+    /// Where brand icons are fetched from.
+    ///
+    /// Set once at launch to the app's own backend so icon requests carry the
+    /// SERVER's IP rather than each user's. Left nil, no logo is shown at all
+    /// — deliberately: falling back to fetching Google directly would quietly
+    /// reintroduce the leak this indirection exists to close.
+    ///
+    /// The device used to call `google.com/s2/favicons` itself. The merchant
+    /// text never left the phone (only curated brand domains are ever asked
+    /// for), but the request still told Google, tied to that user's IP, which
+    /// brands this person transacts with and when they opened the app.
+    nonisolated(unsafe) public private(set) static var iconProxyBaseURL: URL?
+
+    public static func configureIconProxy(baseURL: URL?) {
+        iconProxyBaseURL = baseURL
     }
 
-    private static func match(for merchant: String) -> (token: String, domain: String)? {
-        let normalized = normalize(merchant)
-        guard !normalized.isEmpty else { return nil }
+    /// Icon URL for a merchant, or nil when the merchant isn't in the catalog
+    /// or no proxy has been configured.
+    public static func logoURL(for merchant: String, size: Int = 128) -> URL? {
+        guard let domain = domain(for: merchant),
+              let base = iconProxyBaseURL,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.path = components.path.hasSuffix("/") ? components.path + "icons" : components.path + "/icons"
+        components.queryItems = [
+            URLQueryItem(name: "domain", value: domain),
+            URLQueryItem(name: "sz", value: String(size)),
+        ]
+        return components.url
+    }
 
-        if let exact = domains[normalized] {
+    // MARK: - Prebuilt index (computed once, on first touch)
+
+    private struct IndexedEntry {
+        let token: String     // normalized
+        let domain: String
+    }
+
+    private static let indexedEntries: [IndexedEntry] =
+        domains.map { IndexedEntry(token: normalize($0.key), domain: $0.value) }
+
+    /// Normalized token → domain, for O(1) exact hits.
+    private static let exactByToken: [String: String] = Dictionary(
+        indexedEntries.map { ($0.token, $0.domain) },
+        uniquingKeysWith: { first, _ in first }
+    )
+
+    /// First word → entries. A word-bounded containment match requires the
+    /// token's first word to appear in the input, so candidates shrink from
+    /// the whole catalog to a handful.
+    private static let entriesByFirstWord: [String: [IndexedEntry]] = {
+        var buckets: [String: [IndexedEntry]] = [:]
+        for entry in indexedEntries {
+            let firstWord = entry.token.split(separator: " ").first.map(String.init) ?? entry.token
+            buckets[firstWord, default: []].append(entry)
+        }
+        return buckets
+    }()
+
+    /// First character → entries, for the typo pass. A correction with a
+    /// mistyped FIRST letter is rare enough to trade away for never scanning
+    /// 832 entries per keystroke.
+    private static let entriesByFirstChar: [Character: [IndexedEntry]] = {
+        var buckets: [Character: [IndexedEntry]] = [:]
+        for entry in indexedEntries {
+            guard let first = entry.token.first else { continue }
+            buckets[first, default: []].append(entry)
+        }
+        return buckets
+    }()
+
+    private static func computeMatch(normalized: String) -> (token: String, domain: String)? {
+        if let exact = exactByToken[normalized] {
             return (normalized, exact)
         }
 
+        // Word-bounded containment, candidates via first-word buckets.
         let padded = " \(normalized) "
+        let inputWords = normalized.split(separator: " ").map(String.init)
         var best: (token: String, domain: String)?
-        for (token, domain) in domains {
-            let normalizedToken = normalize(token)
-            let paddedToken = " \(normalizedToken) "
-            guard padded.contains(paddedToken) else { continue }
-            // Brands whose names are common English words ("Wise", "Discover",
-            // "Cox") only match at the start of the merchant string — real
-            // statements lead with the brand ("WISE US INC"), while incidental
-            // uses bury the word mid-name ("My Wise Friend Cafe").
-            if firstWordOnlyTokens.contains(normalizedToken),
-               !normalized.hasPrefix(normalizedToken) {
-                continue
-            }
-            if best == nil || normalizedToken.count > best!.token.count {
-                best = (normalizedToken, domain)
+        for word in inputWords {
+            guard let candidates = entriesByFirstWord[word] else { continue }
+            for entry in candidates {
+                guard padded.contains(" \(entry.token) ") else { continue }
+                // Brands whose names are common English words ("Wise",
+                // "Discover", "Cox") only match at the start — real
+                // statements lead with the brand ("WISE US INC").
+                if firstWordOnlyTokens.contains(entry.token),
+                   !normalized.hasPrefix(entry.token) {
+                    continue
+                }
+                if best == nil || entry.token.count > best!.token.count {
+                    best = (entry.token, entry.domain)
+                }
             }
         }
         if let best { return best }
 
-        guard normalized.count >= 5 else { return nil }
+        guard normalized.count >= 5, let firstChar = normalized.first else { return nil }
 
+        // Typo pass: same first character, length within ±2.
         var bestCorrection: (token: String, domain: String, score: Int)?
-        for (token, domain) in domains {
-            let normalizedToken = normalize(token)
-            guard shouldConsiderCorrection(input: normalized, token: normalizedToken) else {
+        for entry in entriesByFirstChar[firstChar] ?? [] {
+            let token = entry.token
+            guard abs(normalized.count - token.count) <= 2 else { continue }
+            if firstWordOnlyTokens.contains(token),
+               !normalized.hasPrefix(String(token.prefix(3))) {
                 continue
             }
 
             let score: Int?
             if normalized.count >= 7,
-               normalizedToken.hasPrefix(normalized),
-               normalizedToken.count - normalized.count <= 2 {
-                score = 92 - (normalizedToken.count - normalized.count)
+               token.hasPrefix(normalized),
+               token.count - normalized.count <= 2 {
+                score = 92 - (token.count - normalized.count)
             } else {
-                let limit = max(normalized.count, normalizedToken.count) >= 8 ? 2 : 1
-                let distance = editDistance(normalized, normalizedToken, maxDistance: limit)
+                let limit = max(normalized.count, token.count) >= 8 ? 2 : 1
+                let distance = editDistance(normalized, token, maxDistance: limit)
                 score = distance <= limit ? 88 - distance : nil
             }
 
             guard let score else { continue }
             if bestCorrection == nil
                 || score > bestCorrection!.score
-                || (score == bestCorrection!.score && normalizedToken.count > bestCorrection!.token.count) {
-                bestCorrection = (normalizedToken, domain, score)
+                || (score == bestCorrection!.score && token.count > bestCorrection!.token.count) {
+                bestCorrection = (token, entry.domain, score)
             }
         }
 
         return bestCorrection.map { ($0.token, $0.domain) }
-    }
-
-    private static func shouldConsiderCorrection(input: String, token: String) -> Bool {
-        let lengthGap = abs(input.count - token.count)
-        guard lengthGap <= 2 else { return false }
-
-        if firstWordOnlyTokens.contains(token) {
-            return input.hasPrefix(String(token.prefix(3)))
-        }
-
-        return true
     }
 
     private static func editDistance(_ lhs: String, _ rhs: String, maxDistance: Int) -> Int {

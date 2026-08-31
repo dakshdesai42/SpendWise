@@ -18,6 +18,9 @@ public struct CashflowVerdict: Equatable, Sendable {
     public let horizonDate: Date
     /// "until Jul 18" (payday) or "until month end".
     public let horizonIsPayday: Bool
+    /// Which income lands at the horizon ("Salary", "Freelance") — nil for
+    /// the month-end fallback. The verdict can finally say WHO pays next.
+    public let horizonLabel: String?
     public let daysToHorizon: Int
     // Receipts — every derived number carries its work.
     public let budgetRemaining: Decimal
@@ -59,6 +62,48 @@ public enum CashflowCalculator {
         return (monthEnd, false)
     }
 
+    /// The next occurrence of a single stream, strictly after today.
+    static func nextOccurrence(
+        of cadence: IncomeStream.Cadence,
+        after today: Date,
+        calendar: Calendar
+    ) -> Date? {
+        switch cadence {
+        case .monthly(let day):
+            if let thisMonth = clampedDate(day: day, sameMonthAs: today, calendar: calendar),
+               thisMonth > today {
+                return thisMonth
+            }
+            guard let nextMonth = calendar.date(byAdding: .month, value: 1, to: today) else { return nil }
+            return clampedDate(day: day, sameMonthAs: nextMonth, calendar: calendar)
+        case .weekly(let weekday):
+            let clamped = min(max(weekday, 1), 7)
+            return calendar.nextDate(
+                after: today,
+                matching: DateComponents(weekday: clamped),
+                matchingPolicy: .nextTime
+            )
+        }
+    }
+
+    /// The soonest next income event across every stream — the horizon a
+    /// freelancer's month actually has. nil when no streams exist.
+    public static func nextIncomeEvent(
+        streams: [IncomeStream],
+        from referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> (date: Date, name: String)? {
+        let today = calendar.startOfDay(for: referenceDate)
+        return streams
+            .compactMap { stream -> (date: Date, name: String)? in
+                guard let date = nextOccurrence(of: stream.cadence, after: today, calendar: calendar) else {
+                    return nil
+                }
+                return (date, stream.name)
+            }
+            .min { $0.date < $1.date }
+    }
+
     public static func verdict(
         profile: CashflowProfile,
         budgetRemaining: Decimal,
@@ -68,7 +113,16 @@ public enum CashflowCalculator {
         calendar: Calendar = .current
     ) -> CashflowVerdict {
         let today = calendar.startOfDay(for: referenceDate)
-        let horizon = nextHorizon(paydayDay: profile.paydayDay, from: referenceDate, calendar: calendar)
+        // MULTIPLE STREAMS: the horizon is the next income event of ANY
+        // kind — salary, weekly freelance, whichever lands first. No
+        // streams → month end, as before.
+        let horizon: (date: Date, isPayday: Bool, label: String?)
+        if let event = nextIncomeEvent(streams: profile.effectiveIncomeStreams, from: referenceDate, calendar: calendar) {
+            horizon = (event.date, true, event.name)
+        } else {
+            let fallback = nextHorizon(paydayDay: nil, from: referenceDate, calendar: calendar)
+            horizon = (fallback.date, false, nil)
+        }
         let days = max(
             1,
             calendar.dateComponents([.day], from: today, to: horizon.date).day ?? 1
@@ -98,6 +152,7 @@ public enum CashflowCalculator {
             safePerDay: safePerDay,
             horizonDate: horizon.date,
             horizonIsPayday: horizon.isPayday,
+            horizonLabel: horizon.label,
             daysToHorizon: days,
             budgetRemaining: budgetRemaining,
             expectedIncome: expectedIncome,

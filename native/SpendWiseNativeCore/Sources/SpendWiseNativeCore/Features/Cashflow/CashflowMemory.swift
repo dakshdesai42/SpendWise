@@ -42,11 +42,43 @@ public struct ExpectedCashflowItem: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+/// One way money arrives: a salary on the 1st, freelance every Friday.
+/// The amount is optional — a stream can shape the horizon ("until
+/// Freelance pays") even when its size varies too much to predict.
+public struct IncomeStream: Identifiable, Equatable, Codable, Sendable {
+    public enum Cadence: Equatable, Codable, Sendable {
+        /// Day of month (1–31, clamped to short months).
+        case monthly(day: Int)
+        /// Weekday, 1 = Sunday … 7 = Saturday (Calendar convention).
+        case weekly(weekday: Int)
+    }
+
+    public var id: String
+    public var name: String
+    public var amount: Decimal?
+    public var cadence: Cadence
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        amount: Decimal? = nil,
+        cadence: Cadence
+    ) {
+        self.id = id
+        self.name = name
+        self.amount = amount
+        self.cadence = cadence
+    }
+}
+
 public struct CashflowProfile: Equatable, Codable, Sendable {
     /// Day of month money arrives (1–31; clamped to short months). nil =
     /// no payday set — the horizon falls back to month end.
     public var paydayDay: Int?
     public var expectedItems: [ExpectedCashflowItem]
+    /// v2: several ways money arrives. Optional so v1 blobs decode; the
+    /// store materializes it from `paydayDay` on first load.
+    public var incomeStreams: [IncomeStream]?
     /// Last user edit — lets two copies of the profile (this device vs the
     /// cloud) agree on which one is the truth. Optional so profiles saved
     /// by older builds still decode.
@@ -55,15 +87,36 @@ public struct CashflowProfile: Equatable, Codable, Sendable {
     public init(
         paydayDay: Int? = nil,
         expectedItems: [ExpectedCashflowItem] = [],
+        incomeStreams: [IncomeStream]? = nil,
         updatedAt: Date? = nil
     ) {
         self.paydayDay = paydayDay
         self.expectedItems = expectedItems
+        self.incomeStreams = incomeStreams
         self.updatedAt = updatedAt
     }
 
+    /// The streams the calculators reason over: explicit v2 streams, or the
+    /// legacy single payday dressed as one.
+    public var effectiveIncomeStreams: [IncomeStream] {
+        if let incomeStreams { return incomeStreams }
+        if let paydayDay {
+            return [IncomeStream(id: "legacy-payday", name: "Payday", cadence: .monthly(day: paydayDay))]
+        }
+        return []
+    }
+
+    /// The single day the Budget prediction engine anchors on: the first
+    /// monthly stream (or the legacy payday).
+    public var primaryPaydayDay: Int? {
+        for stream in effectiveIncomeStreams {
+            if case .monthly(let day) = stream.cadence { return day }
+        }
+        return paydayDay
+    }
+
     public var isConfigured: Bool {
-        paydayDay != nil || !expectedItems.isEmpty
+        !effectiveIncomeStreams.isEmpty || !expectedItems.isEmpty
     }
 }
 
@@ -133,6 +186,7 @@ public final class CashflowMemoryStore {
         } else {
             profile = CashflowProfile()
         }
+        migrateLegacyPaydayIfNeeded()
         prunePastItems()
 
         // 2. Reconcile with the cloud — the newer edit wins, and whichever
@@ -158,6 +212,20 @@ public final class CashflowMemoryStore {
         let startOfToday = Calendar.current.startOfDay(for: now)
         guard profile.expectedItems.contains(where: { $0.date < startOfToday }) else { return }
         profile.expectedItems.removeAll { $0.date < startOfToday }
+        persistLocal()
+    }
+
+    /// v1 stored one payday; v2 stores streams. Materialize once so editors
+    /// always work with streams. Not an "edit" — no updatedAt bump.
+    private func migrateLegacyPaydayIfNeeded() {
+        guard profile.incomeStreams == nil else { return }
+        if let paydayDay = profile.paydayDay {
+            profile.incomeStreams = [
+                IncomeStream(id: "legacy-payday", name: "Payday", cadence: .monthly(day: paydayDay))
+            ]
+        } else {
+            profile.incomeStreams = []
+        }
         persistLocal()
     }
 

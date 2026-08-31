@@ -13,7 +13,7 @@ struct SplitBalanceCalculatorTests {
         SplitExpense(
             id: id, description: "test", amount: amount, currency: "USD",
             paidBy: paidBy, participants: participants,
-            splitAmounts: splits ?? SplitExpense.equalSplit(amount: amount, participants: participants, payer: paidBy),
+            splitAmounts: splits ?? SplitExpense.equalSplit(amount: amount, participants: participants, payer: paidBy, currencyCode: "USD"),
             createdBy: paidBy
         )
     }
@@ -21,7 +21,7 @@ struct SplitBalanceCalculatorTests {
     @Test
     func equalSplitSumsExactlyToTotalWithRemainderToPayer() {
         // 100 / 3 = 33.33 each, remainder 0.01 to the payer.
-        let splits = SplitExpense.equalSplit(amount: 100, participants: ["a", "b", "c"], payer: "a")
+        let splits = SplitExpense.equalSplit(amount: 100, participants: ["a", "b", "c"], payer: "a", currencyCode: "USD")
         #expect(splits.values.reduce(Decimal(0), +) == 100)
         #expect(splits["b"] == Decimal(string: "33.33"))
         #expect(splits["c"] == Decimal(string: "33.33"))

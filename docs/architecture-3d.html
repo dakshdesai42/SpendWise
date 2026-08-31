@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpendWise — how the app works, in 3D</title>
+<style>
+  :root{
+    --bg:#0E0E0C; --panel:#171714; --panel2:#1F1F1B;
+    --line:#33332E; --line2:#4A4A43;
+    --tx:#F1EFE8; --tx2:#B4B2A9; --tx3:#888780;
+    --phone:#AFA9EC; --phoneDim:#3C3489;
+    --cloud:#5DCAA5; --cloudDim:#085041;
+    --out:#F0997B; --outDim:#712B13;
+    --hot:#FAC775;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--tx);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+  #canvasWrap{position:fixed;inset:0;left:340px}
+  canvas{display:block}
+  #side{position:fixed;top:0;left:0;bottom:0;width:340px;background:var(--panel);
+    border-right:1px solid var(--line);display:flex;flex-direction:column}
+  #brand{padding:18px 20px 12px;border-bottom:1px solid var(--line)}
+  #brand h1{margin:0;font-size:17px;font-weight:500;letter-spacing:-0.01em}
+  #brand p{margin:4px 0 0;font-size:12px;color:var(--tx3);line-height:1.5}
+  #tabs{display:flex;border-bottom:1px solid var(--line)}
+  .tab{flex:1;padding:10px 4px;font-size:11px;font-weight:500;text-align:center;color:var(--tx3);
+    background:none;border:none;border-bottom:2px solid transparent;cursor:pointer;font-family:inherit}
+  .tab.on{color:var(--tx);border-bottom-color:var(--hot)}
+  #panelBody{flex:1;overflow-y:auto;padding:16px 20px 28px}
+  h2{font-size:14px;font-weight:500;margin:0 0 8px}
+  p{font-size:13px;line-height:1.65;color:var(--tx2);margin:0 0 12px}
+  .chip{display:inline-block;padding:3px 9px;border-radius:20px;font-size:11px;font-weight:500;
+    border:1px solid var(--line2);color:var(--tx2);margin:0 5px 6px 0;background:var(--panel2);cursor:pointer;
+    font-family:inherit}
+  .chip.on{border-color:var(--hot);color:var(--hot)}
+  .row{display:flex;gap:8px;margin-bottom:14px}
+  button.act{flex:1;padding:9px;font-size:12px;font-weight:500;font-family:inherit;color:var(--tx);
+    background:var(--panel2);border:1px solid var(--line2);border-radius:8px;cursor:pointer}
+  button.act:hover{border-color:var(--hot)}
+  .step{padding:11px 13px;border:1px solid var(--line);border-left:2px solid var(--line2);
+    background:var(--panel2);margin-bottom:7px;cursor:pointer}
+  .step.on{border-left-color:var(--hot);background:#252520}
+  .step b{display:block;font-size:12px;font-weight:500;color:var(--tx);margin-bottom:2px}
+  .step span{font-size:12px;line-height:1.55;color:var(--tx3)}
+  .files{margin-top:10px}
+  .file{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--tx2);
+    padding:6px 8px;background:var(--panel2);border:1px solid var(--line);margin-bottom:4px;
+    word-break:break-all;line-height:1.45}
+  .legend{position:fixed;left:360px;bottom:18px;font-size:11px;color:var(--tx3);z-index:5}
+  .legend i{display:inline-block;width:9px;height:9px;margin:0 5px 0 14px;vertical-align:middle}
+  .legend i:first-child{margin-left:0}
+  #hint{position:fixed;right:18px;bottom:18px;font-size:11px;color:var(--tx3);z-index:5;text-align:right}
+  #detail{position:fixed;right:18px;top:18px;width:300px;background:var(--panel);
+    border:1px solid var(--line2);padding:14px 16px;z-index:6;display:none;max-height:calc(100% - 60px);
+    overflow-y:auto}
+  #detail h3{margin:0 0 4px;font-size:14px;font-weight:500}
+  #detail .kind{font-size:11px;color:var(--tx3);margin-bottom:8px}
+  #detail p{font-size:12px;margin-bottom:10px}
+  #closeD{position:absolute;top:10px;right:12px;background:none;border:none;color:var(--tx3);
+    font-size:16px;cursor:pointer;line-height:1;font-family:inherit}
+  .idx{margin-bottom:16px}
+  .idx b{font-size:12px;font-weight:500;display:block;margin-bottom:5px;cursor:pointer}
+  .idx b:hover{color:var(--hot)}
+  @media (max-width:900px){
+    #side{width:100%;height:46%;bottom:auto;border-right:none;border-bottom:1px solid var(--line)}
+    #canvasWrap{left:0;top:46%}
+    .legend{left:18px}
+  }
+</style>
+</head>
+<body>
+
+<div id="side">
+  <div id="brand">
+    <h1>SpendWise, in 3D</h1>
+    <p>Six layers, from the button you tap down to your bank. Drag the scene to rotate, scroll to zoom, click any block.</p>
+  </div>
+  <div id="tabs">
+    <button class="tab on" data-mode="tour">Tour</button>
+    <button class="tab" data-mode="live">Real time</button>
+    <button class="tab" data-mode="feat">Features</button>
+    <button class="tab" data-mode="code">Code map</button>
+  </div>
+  <div id="panelBody"></div>
+</div>
+
+<div id="canvasWrap"></div>
+
+<div class="legend">
+  <i style="background:var(--phone)"></i>your phone
+  <i style="background:var(--cloud)"></i>the cloud
+  <i style="background:var(--out)"></i>outside services
+</div>
+<div id="hint">drag to rotate · scroll to zoom · click a block</div>
+
+<div id="detail">
+  <button id="closeD" aria-label="Close">&times;</button>
+  <h3 id="dTitle"></h3>
+  <div class="kind" id="dKind"></div>
+  <p id="dBody"></p>
+  <div class="files" id="dFiles"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+var TIERS = [
+  { key:'ui',   name:'What you touch',  y:24,  fam:'phone' },
+  { key:'brain',name:"Phone's brain",   y:17,  fam:'phone' },
+  { key:'trans',name:'Translators',     y:10,  fam:'phone' },
+  { key:'data', name:'Cloud data',      y:3,   fam:'cloud' },
+  { key:'code', name:'Cloud code',      y:-4,  fam:'cloud' },
+  { key:'out',  name:'Outside world',   y:-11, fam:'out'   }
+];
+
+var NODES = [
+  { id:'screens', tier:'ui', label:'Screens', sub:'SwiftUI views',
+    kind:'On your phone · user interface',
+    desc:'Every button, list and sheet you actually touch. Screens are deliberately dumb: they draw what they are given and report taps. They never call the network and never do math.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/UI/NativeDashboardView.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/UI/NativeExpensesView.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/UI/NativeSplitView.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/UI/EntryComposerSheet.swift']},
+  { id:'widget', tier:'ui', label:'Home widget', sub:'lock + home screen',
+    kind:'On your phone · read only',
+    desc:'A separate mini program. It cannot reach the database, so the app writes a tiny snapshot into shared storage and the widget just reads that. Cheap, instant, always slightly behind.',
+    files:['ios/App/SpendWiseWidget',
+           'native/SpendWiseNativeCore/Sources/SpendWiseShared/WidgetSnapshotData.swift']},
+  { id:'intents', tier:'ui', label:'Siri + shortcuts', sub:'App Intents',
+    kind:'On your phone · voice and automation',
+    desc:'"Hey Siri, log twelve dollars coffee." Siri runs in its own process, so it cannot touch your live data. It drops the request into a shared queue on disk that the app drains when it next runs.',
+    files:['ios/App/App/SpendWiseAppIntents.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/QuickEntry/SharedActionQueues.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/QuickEntry/QuickEntryParser.swift']},
+  { id:'live', tier:'ui', label:'Trip live activity', sub:'lock screen card',
+    kind:'On your phone · live display',
+    desc:'During a trip, a lock screen card shows the running group total. The app pushes updates to it whenever the trip ledger changes.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Split/TripLiveActivityController.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseShared/TripActivityAttributes.swift']},
+
+  { id:'vms', tier:'brain', label:'View models', sub:'one per feature',
+    kind:"Phone's brain · decision makers",
+    desc:'The real logic. Each one holds a slice of your data in memory, decides what the screens show, and is the only thing allowed to start a save. If you want to know why a number looks the way it does, it was decided here.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Dashboard/DashboardViewModel.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Expenses/ExpensesFeatureViewModel.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Budget/BudgetViewModel.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Split/SplitViewModel.swift']},
+  { id:'calc', tier:'brain', label:'Calculators', sub:'pure math, no network',
+    kind:"Phone's brain · pure functions",
+    desc:'Numbers in, numbers out, no database and no side effects: safe to spend, who owes who, upcoming bills, streaks. Because they are pure, they are the easiest part of the app to unit test.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Cashflow/CashflowCalculator.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Split/SplitBalanceCalculator.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Recurring/UpcomingBillsCalculator.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Streaks/StreakCalculator.swift']},
+  { id:'queues', tier:'brain', label:'Offline queues', sub:'written to disk',
+    kind:"Phone's brain · durability",
+    desc:'The reason the app works on a plane. A new expense is appended to a file on the phone before anything is sent anywhere, so the screen updates instantly. When signal returns the queue replays each change in order. Document ids are generated on the phone, so replaying twice is harmless.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Expenses/OfflineExpenseMutationQueue.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Split/SplitWriteQueue.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Expenses/ExpenseMutationCenter.swift']},
+  { id:'caches', tier:'brain', label:'Snapshot caches', sub:'fast cold launch',
+    kind:"Phone's brain · speed",
+    desc:'The last screen you saw, saved to disk. On launch the app draws the cached numbers immediately instead of showing a spinner, then quietly replaces them once the cloud answers.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Dashboard/DashboardSnapshotCache.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Split/SplitSnapshotCache.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Startup/StartupSnapshot.swift']},
+  { id:'state', tier:'brain', label:'App state', sub:'launch + wiring',
+    kind:"Phone's brain · plumbing",
+    desc:'Decides what happens at launch: are you signed in, which month are we in, which services get handed to which view model. This is where the whole object graph is assembled.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/App/AppStateStore.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Startup/AppBootstrapper.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Startup/StartupCoordinator.swift']},
+
+  { id:'protocols', tier:'trans', label:'Service protocols', sub:'the contract',
+    kind:'Translators · abstraction',
+    desc:'A list of promises: "something can fetch expenses for a month". The view models only ever see this contract, never Firebase. That is what makes the tests possible, because tests hand over fake implementations.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Services/ServiceProtocols.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Split/SplitService.swift']},
+  { id:'fbsvc', tier:'trans', label:'Firebase services', sub:'the real implementation',
+    kind:'Translators · Firestore adapters',
+    desc:'The only code in the app that knows Firestore exists. It turns Swift objects into documents and back, and quietly falls back to the on-disk cache if a read fails. Swap this layer out and the rest of the app never notices.',
+    files:['ios/App/App/Services/Firebase/FirebaseExpensesService.swift',
+           'ios/App/App/Services/Firebase/FirebaseBudgetService.swift',
+           'ios/App/App/Services/Firebase/FirebaseGoalsService.swift',
+           'ios/App/App/Services/Firebase/FirebaseRecurringService.swift',
+           'ios/App/App/Services/Firebase/FirestoreHelpers.swift']},
+  { id:'fnclient', tier:'trans', label:'Functions client', sub:'calls the server',
+    kind:'Translators · HTTPS client',
+    desc:'For anything the phone must not be trusted with, such as bank keys, the app calls the server over HTTPS instead of writing to the database itself.',
+    files:['ios/App/App/Services/Firebase/FirebaseFunctionsClient.swift',
+           'ios/App/App/PlaidBankConnectionsView.swift']},
+  { id:'pushmgr', tier:'trans', label:'Push manager', sub:'device tokens',
+    kind:'Translators · notifications',
+    desc:'Asks you for permission, registers with Apple, and saves the resulting device token into the cloud so the server knows where to send alerts. Also handles what happens when you tap one.',
+    files:['ios/App/App/Services/Firebase/PushNotificationManager.swift',
+           'ios/App/App/Services/Firebase/FirebasePushDeviceStore.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Notifications/PushNotificationHealth.swift']},
+  { id:'net', tier:'trans', label:'Network watch', sub:'online or not',
+    kind:'Translators · connectivity',
+    desc:'Watches the connection. When it comes back, it tells the offline queues to flush, and it drives the little "not synced yet" strip so the app never lies to you about freshness.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Services/NetworkMonitor.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Services/SyncStatusCenter.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/UI/OfflineBanner.swift']},
+
+  { id:'auth', tier:'data', label:'Auth', sub:'who you are',
+    kind:'Cloud · identity',
+    desc:'Signs you in and hands back a signed token that proves who you are. Every read and write carries it. Nothing else in the system has to manage passwords.',
+    files:['ios/App/App/Services/Firebase/FirebaseAuthService.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/Auth/AuthFlowViewModel.swift']},
+  { id:'fs', tier:'data', label:'Firestore', sub:'the live database',
+    kind:'Cloud · database',
+    desc:'Your data lives here, under users/{you}/expenses and shared collections like splitExpenses and settlements. The important part is that the app subscribes rather than polls: when a document changes, Firestore pushes it to every listening device in about a second.',
+    files:['backend/firestore.indexes.json',
+           'backend/firestore.rules']},
+  { id:'rules', tier:'data', label:'Security rules', sub:'the bouncer',
+    kind:'Cloud · authorisation',
+    desc:'Runs on the server for every single request. It reads your token and rejects anything that touches data you do not own, or a split expense whose shares do not add up. Even a tampered app cannot get past it.',
+    files:['backend/firestore.rules','backend/storage.rules']},
+  { id:'storage', tier:'data', label:'File storage', sub:'photos + receipts',
+    kind:'Cloud · files',
+    desc:'Images are too big for the database, so profile pictures, group photos and receipts go into object storage. The database only stores the link.',
+    files:['backend/storage.rules',
+           'ios/App/App/Services/Firebase/FirebaseGroupPhotoService.swift',
+           'ios/App/App/Services/Firebase/FirebaseProfilePhotoService.swift']},
+
+  { id:'api', tier:'code', label:'Express API', sub:'server endpoints',
+    kind:'Cloud code · request handling',
+    desc:'A small web server the app calls directly. Every request passes through checks first: is this a real signed-in user, is it a real copy of the app, and are they hammering us. Only then does the route run.',
+    files:['backend/functions/src/app.ts',
+           'backend/functions/src/routes/plaid.ts',
+           'backend/functions/src/routes/notifications.ts',
+           'backend/functions/src/routes/support.ts',
+           'backend/functions/src/middleware/auth.ts',
+           'backend/functions/src/middleware/appCheck.ts',
+           'backend/functions/src/middleware/rateLimit.ts']},
+  { id:'triggers', tier:'code', label:'Triggers', sub:'react to data changes',
+    kind:'Cloud code · event driven',
+    desc:'Nobody calls these. They fire on their own the moment a document is created, changed or deleted, and this is how the app stays consistent without trusting the phone. A new split expense notifies the group; a deleted group cleans up its ledger; a duplicate settlement is blocked.',
+    files:['backend/functions/src/splitNotifications.ts',
+           'backend/functions/src/splitIntegrity.ts',
+           'backend/functions/src/splitLedgerGuard.ts',
+           'backend/functions/src/splitEvents.ts',
+           'backend/functions/src/repairSplitLedger.ts']},
+  { id:'cron', tier:'code', label:'Scheduled jobs', sub:'runs on a clock',
+    kind:'Cloud code · timers',
+    desc:'Work nobody triggers. Every five minutes a job sweeps the notification queue and sends anything due; another runs daily to nudge people who have gone quiet.',
+    files:['backend/functions/src/index.ts',
+           'backend/functions/src/utils/pushNotifications.ts']},
+
+  { id:'plaid', tier:'out', label:'Plaid', sub:'your bank',
+    kind:'Outside · bank data',
+    desc:'Plaid holds the connection to your bank and pings the server when there are new transactions. The server pulls them, categorises them, writes them to Firestore, and they appear in the app like anything else. The bank keys never touch your phone.',
+    files:['backend/functions/src/plaidWebhook.ts',
+           'backend/functions/src/services/plaidSync.ts',
+           'backend/functions/src/config/plaid.ts']},
+  { id:'apns', tier:'out', label:'Apple push', sub:'notifications',
+    kind:'Outside · Apple',
+    desc:'The only route into a closed app. The server hands Apple a message plus your device token, and Apple wakes your phone. If the token is stale, Apple says so and the server drops it.',
+    files:['backend/functions/src/utils/pushNotifications.ts']},
+  { id:'wallet', tier:'out', label:'Apple Wallet', sub:'FinanceKit',
+    kind:'Outside · Apple',
+    desc:'With your permission, Apple Card and Apple Cash transactions can be read straight from the device. They land in an inbox for you to confirm rather than being trusted blindly.',
+    files:['native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/WalletImport/FinanceKitWalletImportService.swift',
+           'native/SpendWiseNativeCore/Sources/SpendWiseNativeCore/Features/WalletImport/WalletImportViewModel.swift',
+           'docs/FINANCEKIT_SETUP.md']}
+];
+
+var FLOWS = [
+  { id:'f1',  a:'screens', b:'vms',      l:'you tap save',
+    d:'You type twelve dollars, coffee, and tap save. The screen hands over plain values and stops there.'},
+  { id:'f2',  a:'vms',     b:'queues',   l:'park it on disk first',
+    d:'Before anything goes near the network, the change is appended to a file on the phone. This is why the list updates the instant you tap, even with no signal.'},
+  { id:'f3',  a:'vms',     b:'protocols',l:'ask the contract',
+    d:'The view model calls "add this expense" on a protocol. It has no idea whether the thing behind it is Firebase, a test fake, or something else entirely.'},
+  { id:'f4',  a:'protocols',b:'fbsvc',   l:'real implementation runs',
+    d:'At launch, the app plugged the Firebase implementation into that contract. Now it runs.'},
+  { id:'f5',  a:'fbsvc',   b:'fs',       l:'write the document',
+    d:'A document is written to users/you/expenses, with your identity token attached automatically.'},
+  { id:'f6',  a:'auth',    b:'rules',    l:'here is the token',
+    d:'The token proving who you are arrives with the write.'},
+  { id:'f7',  a:'rules',   b:'fs',       l:'allowed, or rejected',
+    d:'Rules check ownership and shape. Wrong user, or split shares that do not sum to the total, and the write is refused before it lands.'},
+  { id:'f8',  a:'fs',      b:'fbsvc',    l:'pushed back down',
+    d:'This is the real-time part. The app is subscribed, so Firestore pushes the new document to every device you own without anyone asking. No refresh, no polling.'},
+  { id:'f9',  a:'fbsvc',   b:'vms',      l:'typed objects',
+    d:'Raw fields become Swift Expense objects and reach the view models.'},
+  { id:'f10', a:'vms',     b:'calc',     l:'recompute',
+    d:'Budget left, safe to spend, streaks and balances are all recalculated from the new set of expenses.'},
+  { id:'f11', a:'calc',    b:'screens',  l:'redraw what changed',
+    d:'SwiftUI diffs the result and repaints only the affected rows. Tap to final number is usually under a second.'},
+  { id:'f12', a:'fnclient',b:'api',      l:'secure HTTPS call',
+    d:'Sensitive work goes through the server instead of the database.'},
+  { id:'f13', a:'api',     b:'plaid',    l:'link my bank',
+    d:'The server asks Plaid for a short-lived link token so you can log into your bank in a sheet the app never sees inside.'},
+  { id:'f14', a:'plaid',   b:'api',      l:'webhook: new transactions',
+    d:'Later, Plaid calls the server on its own to say there is new activity.'},
+  { id:'f15', a:'api',     b:'fs',       l:'import and categorise',
+    d:'The server pulls the transactions, guesses categories, and writes them into your expenses. From the app they look like any other entry.'},
+  { id:'f16', a:'fs',      b:'triggers', l:'a document changed',
+    d:'Any create, update or delete can wake a trigger. Nobody called it.'},
+  { id:'f17', a:'triggers',b:'apns',     l:'tell the group',
+    d:'A new split expense turns into a notification for everyone else in the group.'},
+  { id:'f18', a:'cron',    b:'apns',     l:'every five minutes',
+    d:'Scheduled jobs sweep the notification queue and send whatever is due.'},
+  { id:'f19', a:'apns',    b:'pushmgr',  l:'wake the phone',
+    d:'Apple delivers to your device using the token the app registered.'},
+  { id:'f20', a:'pushmgr', b:'vms',      l:'refresh on tap',
+    d:'Tapping the notification tells the right view model to open and reload.'},
+  { id:'f21', a:'caches',  b:'widget',   l:'shared snapshot',
+    d:'The app writes a small snapshot the widget can read without any network at all.'},
+  { id:'f22', a:'intents', b:'queues',   l:'Siri leaves a note',
+    d:'Siri cannot touch your live data, so it writes the request into a shared queue for the app to pick up.'},
+  { id:'f23', a:'net',     b:'queues',   l:'back online, flush',
+    d:'The moment the connection returns, everything parked on disk is replayed in order.'},
+  { id:'f24', a:'triggers',b:'fs',       l:'fix the ledger',
+    d:'Triggers write back too: cleaning up after a deleted group, blocking duplicate settlements, keeping balances honest.'},
+  { id:'f25', a:'wallet',  b:'vms',      l:'wallet inbox',
+    d:'Apple Card transactions arrive on the device and wait in an inbox for you to confirm.'},
+  { id:'f26', a:'vms',     b:'live',     l:'update trip card',
+    d:'While a trip is open, the running total is pushed to the lock screen card.'},
+  { id:'f27', a:'storage', b:'screens',  l:'photos',
+    d:'Group and profile images load from file storage, not the database.'},
+  { id:'f28', a:'state',   b:'caches',   l:'draw cache first',
+    d:'At launch the app paints last known numbers from disk immediately, then swaps in live data.'}
+];
+
+var CHAPTERS = [
+  { t:'The whole thing at once',
+    p:'Six layers. The top three run on your phone, the middle two run in the cloud, the bottom one is other companies. Nothing ever skips a layer, and that rule is what keeps the app testable.',
+    nodes:[], flows:[], cam:{ty:6,dist:112,ry:-0.45,rx:0.18} },
+  { t:'Layer 1 — what you touch',
+    p:'Screens, the home widget, Siri, and the trip card on your lock screen. Four separate ways in, and only the screens are inside the app proper. The widget and Siri run in their own sandboxes, which is why both talk through shared files instead of live data.',
+    nodes:['screens','widget','intents','live'], flows:['f21','f22'], cam:{ty:23,dist:62,ry:-0.35,rx:0.1} },
+  { t:"Layer 2 — the phone's brain",
+    p:'This is where the app actually thinks. View models hold your current month and decide what is shown. Calculators do pure math with no network. Queues and caches make the app fast and offline-proof.',
+    nodes:['vms','calc','queues','caches','state'], flows:['f10','f28'], cam:{ty:16,dist:66,ry:-0.4,rx:0.12} },
+  { t:'Offline is the default, not a fallback',
+    p:'A new expense is written to a file on your phone before anything is sent. The screen updates immediately, and the queue replays to the cloud later. Because the phone generates the document id, replaying the same change twice is harmless.',
+    nodes:['queues','net','vms'], flows:['f2','f23'], cam:{ty:14,dist:56,ry:-0.55,rx:0.2} },
+  { t:'Layer 3 — the translators',
+    p:'The clever bit of the design. View models only know a contract: "something can save an expense". A Firebase class fulfils it in the real app, a fake fulfils it in tests. Neither the screens nor the brain contain the word Firestore anywhere.',
+    nodes:['protocols','fbsvc','fnclient','pushmgr','net'], flows:['f3','f4'], cam:{ty:9,dist:66,ry:-0.4,rx:0.12} },
+  { t:'Layer 4 — your data in the cloud',
+    p:'Firestore holds your expenses, and the app subscribes instead of asking repeatedly. When a document changes, the change is pushed down to every device in about a second. That single fact is what makes the app feel live.',
+    nodes:['fs','auth','rules','storage'], flows:['f5','f8'], cam:{ty:2,dist:64,ry:-0.35,rx:0.1} },
+  { t:'The bouncer that never sleeps',
+    p:'Security rules run on the server for every request, using the token Auth handed out. They reject anything touching another person\'s data, and they check that split shares add up to the total. The phone is never trusted, only checked.',
+    nodes:['auth','rules','fs'], flows:['f6','f7'], cam:{ty:2,dist:50,ry:-0.5,rx:0.22} },
+  { t:'Layer 5 — code that runs without you',
+    p:'Three kinds of server code. An API the app calls on purpose. Triggers that fire by themselves when data changes, which is how a friend gets notified about a split. And scheduled jobs on a clock, sweeping the notification queue every five minutes.',
+    nodes:['api','triggers','cron'], flows:['f12','f16','f24','f18'], cam:{ty:-5,dist:62,ry:-0.42,rx:0.14} },
+  { t:'Layer 6 — the outside world',
+    p:'Plaid for your bank, Apple for notifications and Wallet. Notice the shape: outside services talk to the server, never to your phone. Bank keys live on the server, so a stolen phone gets you nothing.',
+    nodes:['plaid','apns','wallet','api'], flows:['f13','f14','f15','f17','f19'], cam:{ty:-9,dist:66,ry:-0.4,rx:0.16} },
+  { t:'One tap, one second, full circle',
+    p:'Follow the highlighted ring: screen, brain, contract, Firebase, Firestore, and straight back down to every device you own. Switch to the Real time tab to walk it step by step.',
+    nodes:['screens','vms','protocols','fbsvc','fs','calc'],
+    flows:['f1','f2','f3','f4','f5','f8','f9','f10','f11'], cam:{ty:12,dist:96,ry:-0.5,rx:0.2} }
+];
+
+var STORY = ['f1','f2','f3','f4','f5','f6','f7','f8','f9','f10','f11'];
+
+var FEATURES = [
+  { name:'Add an expense',
+    p:'The bread and butter path. Note that steps 1 and 2 finish before the network is even touched, which is why the app never feels like it is waiting on a server.',
+    flows:['f1','f2','f3','f4','f5','f7','f8','f9','f10','f11'],
+    nodes:['screens','vms','queues','protocols','fbsvc','fs','calc'] },
+  { name:'Split a bill with friends',
+    p:'The hard one, because two people can edit the same ledger. The phone writes the expense with shares; rules check the shares sum to the total; a trigger then notifies everyone else and a second trigger guards against duplicate settlements. Everyone\'s app sees the change through the same live listener.',
+    flows:['f1','f3','f5','f7','f16','f24','f17','f19'],
+    nodes:['screens','vms','fbsvc','fs','rules','triggers','apns','pushmgr'] },
+  { name:'Bank import via Plaid',
+    p:'Entirely server-driven. Your phone starts the link, then steps out of the way. Plaid calls the server later, the server writes the transactions, and your app finds out the same way it finds out about everything else: a live push from Firestore.',
+    flows:['f12','f13','f14','f15','f8','f9','f11'],
+    nodes:['fnclient','api','plaid','fs','fbsvc','vms','screens'] },
+  { name:'Budget alerts and reminders',
+    p:'Two different mechanisms. Local reminders are scheduled on the phone and need no server at all. Anything that must reach you when the app is closed goes into a queue in the cloud, and a job sweeps it every five minutes.',
+    flows:['f10','f18','f19','f20'],
+    nodes:['vms','calc','cron','apns','pushmgr'] },
+  { name:'Bills and recurring',
+    p:'Rules for repeating expenses are stored once, then the phone projects them forward into upcoming bills. The calendar is calculated locally, so scrolling ahead costs nothing.',
+    flows:['f5','f8','f9','f10','f11'],
+    nodes:['fbsvc','fs','vms','calc','screens'] },
+  { name:'Siri and the home widget',
+    p:'Both live outside the app process, so neither can read your live data. They communicate through files in a shared container: Siri writes a request in, the widget reads a snapshot out.',
+    flows:['f22','f2','f21','f28'],
+    nodes:['intents','widget','queues','caches','state'] },
+  { name:'Trip mode, fully offline',
+    p:'A week abroad with no signal. Bills are real the moment they are entered: they sit in the local ledger, park on disk, and drive the lock screen card. When you land, everything flushes in order.',
+    flows:['f1','f2','f26','f23','f5','f8'],
+    nodes:['screens','vms','queues','live','net','fs'] }
+];
+
+var FAM = { phone:0xAFA9EC, cloud:0x5DCAA5, out:0xF0997B };
+var PLATE = { phone:0x3C3489, cloud:0x085041, out:0x712B13 };
+var HOT = 0xFAC775;
+
+var wrap = document.getElementById('canvasWrap');
+var scene = new THREE.Scene();
+var camera = new THREE.PerspectiveCamera(42, 1, 1, 600);
+var renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+wrap.appendChild(renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+var dl = new THREE.DirectionalLight(0xffffff, 0.4); dl.position.set(25, 45, 35); scene.add(dl);
+var world = new THREE.Group(); scene.add(world);
+
+function label(main, sub, size, dim) {
+  var c = document.createElement('canvas');
+  c.width = 512; c.height = sub ? 176 : 120;
+  var x = c.getContext('2d');
+  x.textAlign = 'center';
+  x.fillStyle = dim ? '#8A8880' : '#F1EFE8';
+  x.font = '500 50px -apple-system, sans-serif';
+  x.fillText(main, 256, sub ? 60 : 74);
+  if (sub) { x.fillStyle = dim ? '#6A6862' : '#B4B2A9'; x.font = '400 36px -apple-system, sans-serif';
+    x.fillText(sub, 256, 118); }
+  var t = new THREE.CanvasTexture(c); t.anisotropy = 8;
+  var s = new THREE.Sprite(new THREE.SpriteMaterial({ map:t, transparent:true, depthTest:false }));
+  s.scale.set(size, size * (c.height / 512), 1);
+  return s;
+}
+
+var N = {}, picks = [];
+TIERS.forEach(function (tier) {
+  var mine = NODES.filter(function (n) { return n.tier === tier.key; });
+  var nw = mine.length > 4 ? 6.6 : (mine.length > 3 ? 7.4 : 8.6), gap = 1.5;
+  var total = mine.length * nw + (mine.length - 1) * gap;
+  var plate = new THREE.Mesh(new THREE.BoxGeometry(total + 5, 0.5, 12),
+    new THREE.MeshLambertMaterial({ color:PLATE[tier.fam], transparent:true, opacity:0.45 }));
+  plate.position.set(0, tier.y - 1.7, 0);
+  world.add(plate);
+  var tl = label(tier.name, '', 8);
+  tl.position.set(-(total / 2) - 11, tier.y - 0.9, 0);
+  world.add(tl);
+  mine.forEach(function (nd, i) {
+    var x = -total / 2 + nw / 2 + i * (nw + gap);
+    var mesh = new THREE.Mesh(new THREE.BoxGeometry(nw, 2.6, 6),
+      new THREE.MeshLambertMaterial({ color:FAM[tier.fam] }));
+    mesh.position.set(x, tier.y, 0);
+    mesh.userData = nd;
+    world.add(mesh); picks.push(mesh);
+    var lb = label(nd.label, nd.sub, nw * 1.02);
+    lb.position.set(x, tier.y + 0.4, 3.4);
+    world.add(lb);
+    N[nd.id] = { mesh:mesh, sprite:lb, base:FAM[tier.fam], pos:new THREE.Vector3(x, tier.y, 0) };
+  });
+});
+
+var F = {};
+FLOWS.forEach(function (f, i) {
+  var A = N[f.a].pos.clone(), B = N[f.b].pos.clone();
+  A.z += 1.2; B.z += 1.2;
+  var mid = A.clone().add(B).multiplyScalar(0.5);
+  mid.z += 6 + Math.abs(A.x - B.x) * 0.11;
+  var curve = new THREE.QuadraticBezierCurve3(A, mid, B);
+  var g = new THREE.BufferGeometry().setFromPoints(curve.getPoints(30));
+  var line = new THREE.Line(g, new THREE.LineBasicMaterial({ color:0x5F5E5A, transparent:true, opacity:0.35 }));
+  world.add(line);
+  var dot = new THREE.Mesh(new THREE.SphereGeometry(0.58, 12, 12),
+    new THREE.MeshBasicMaterial({ color:HOT }));
+  world.add(dot);
+  F[f.id] = { line:line, dot:dot, curve:curve, t:(i * 0.11) % 1, data:f };
+});
+
+var activeFlows = null, activeNodes = null;
+function apply(nodes, flows) {
+  activeNodes = (nodes && nodes.length) ? nodes : null;
+  activeFlows = (flows && flows.length) ? flows : null;
+  picks.forEach(function (m) {
+    var on = !activeNodes || activeNodes.indexOf(m.userData.id) > -1;
+    m.material.color.setHex(N[m.userData.id].base);
+    m.material.opacity = on ? 1 : 0.16;
+    m.material.transparent = !on;
+    m.scale.set(1, on ? 1 : 0.55, 1);
+    N[m.userData.id].sprite.material.opacity = on ? 1 : 0.22;
+  });
+  FLOWS.forEach(function (f) {
+    var on = !activeFlows || activeFlows.indexOf(f.id) > -1;
+    F[f.id].line.material.opacity = on ? (activeFlows ? 0.95 : 0.35) : 0.05;
+    F[f.id].dot.visible = on;
+  });
+}
+
+function focus(id) {
+  picks.forEach(function (m) { m.material.color.setHex(N[m.userData.id].base); m.scale.setY(m.scale.y === 0.55 ? 0.55 : 1); });
+  if (!id) return;
+  N[id].mesh.material.color.setHex(HOT);
+  N[id].mesh.scale.set(1.06, 1.3, 1.06);
+}
+
+var ry = -0.45, rx = 0.18, dist = 112, ty = 6;
+var tRy = ry, tRx = rx, tDist = dist, tTy = ty, drag = false, px = 0, py = 0;
+function moveCam(c) { tRy = c.ry; tRx = c.rx; tDist = c.dist; tTy = c.ty; }
+
+renderer.domElement.style.cursor = 'grab';
+renderer.domElement.addEventListener('pointerdown', function (e) { drag = true; px = e.clientX; py = e.clientY; });
+window.addEventListener('pointerup', function () { drag = false; });
+window.addEventListener('pointermove', function (e) {
+  if (!drag) return;
+  tRy += (e.clientX - px) * 0.006;
+  tRx = Math.max(-0.4, Math.min(0.9, tRx + (e.clientY - py) * 0.004));
+  px = e.clientX; py = e.clientY;
+});
+renderer.domElement.addEventListener('wheel', function (e) {
+  e.preventDefault(); tDist = Math.max(34, Math.min(170, tDist + e.deltaY * 0.09));
+}, { passive:false });
+
+var ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+var detail = document.getElementById('detail');
+document.getElementById('closeD').onclick = function () { detail.style.display = 'none'; focus(null); };
+function showNode(nd) {
+  document.getElementById('dTitle').textContent = nd.label;
+  document.getElementById('dKind').textContent = nd.kind;
+  document.getElementById('dBody').textContent = nd.desc;
+  document.getElementById('dFiles').innerHTML = nd.files.map(function (f) {
+    return '<div class="file">' + f + '</div>';
+  }).join('');
+  detail.style.display = 'block';
+  focus(nd.id);
+}
+renderer.domElement.addEventListener('click', function (e) {
+  var r = renderer.domElement.getBoundingClientRect();
+  mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+  mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+  ray.setFromCamera(mouse, camera);
+  var hit = ray.intersectObjects(picks.filter(function (m) { return m.material.opacity > 0.4; }))[0];
+  if (hit) showNode(hit.object.userData);
+});
+
+var body = document.getElementById('panelBody');
+var mode = 'tour', chapter = 0, step = -1, playing = false, acc = 0, feat = -1;
+
+function renderPanel() {
+  var h = '';
+  if (mode === 'tour') {
+    h += '<div class="row"><button class="act" id="prev">&larr; Back</button>' +
+         '<button class="act" id="next">Next &rarr;</button></div>';
+    h += '<h2>' + (chapter + 1) + ' / ' + CHAPTERS.length + ' &middot; ' + CHAPTERS[chapter].t + '</h2>';
+    h += '<p>' + CHAPTERS[chapter].p + '</p>';
+    h += '<div>' + CHAPTERS.map(function (c, i) {
+      return '<button class="chip' + (i === chapter ? ' on' : '') + '" data-ch="' + i + '">' + (i + 1) + '</button>';
+    }).join('') + '</div>';
+  } else if (mode === 'live') {
+    h += '<p>The full round trip when you add an expense. Eleven steps, about one second in real life.</p>';
+    h += '<div class="row"><button class="act" id="play">' + (playing ? 'Pause' : 'Play all') +
+         '</button><button class="act" id="allOff">Show everything</button></div>';
+    h += STORY.map(function (fid, i) {
+      var f = FLOWS.filter(function (x) { return x.id === fid; })[0];
+      return '<div class="step' + (i === step ? ' on' : '') + '" data-st="' + i + '"><b>' + (i + 1) + '. ' +
+        N[f.a].mesh.userData.label + ' &rarr; ' + N[f.b].mesh.userData.label + ' &middot; ' + f.l +
+        '</b><span>' + f.d + '</span></div>';
+    }).join('');
+  } else if (mode === 'feat') {
+    h += '<p>Pick a feature to light up only the parts it uses.</p>';
+    h += '<div>' + FEATURES.map(function (f, i) {
+      return '<button class="chip' + (i === feat ? ' on' : '') + '" data-ft="' + i + '">' + f.name + '</button>';
+    }).join('') + '</div>';
+    if (feat > -1) {
+      h += '<h2 style="margin-top:14px">' + FEATURES[feat].name + '</h2><p>' + FEATURES[feat].p + '</p>';
+      h += FEATURES[feat].flows.map(function (fid, i) {
+        var f = FLOWS.filter(function (x) { return x.id === fid; })[0];
+        return '<div class="step"><b>' + (i + 1) + '. ' + N[f.a].mesh.userData.label + ' &rarr; ' +
+          N[f.b].mesh.userData.label + '</b><span>' + f.d + '</span></div>';
+      }).join('');
+    }
+  } else {
+    h += '<p>Every block and the files behind it. Click a name to fly to it.</p>';
+    TIERS.forEach(function (t) {
+      h += '<h2 style="margin-top:14px;color:var(--tx3)">' + t.name + '</h2>';
+      NODES.filter(function (n) { return n.tier === t.key; }).forEach(function (n) {
+        h += '<div class="idx"><b data-go="' + n.id + '">' + n.label + '</b>' +
+          n.files.map(function (f) { return '<div class="file">' + f + '</div>'; }).join('') + '</div>';
+      });
+    });
+  }
+  body.innerHTML = h;
+  wire();
+}
+
+function wire() {
+  var q = function (s) { return body.querySelector(s); };
+  if (mode === 'tour') {
+    q('#prev').onclick = function () { chapter = (chapter + CHAPTERS.length - 1) % CHAPTERS.length; setChapter(); };
+    q('#next').onclick = function () { chapter = (chapter + 1) % CHAPTERS.length; setChapter(); };
+    body.querySelectorAll('[data-ch]').forEach(function (b) {
+      b.onclick = function () { chapter = +b.dataset.ch; setChapter(); };
+    });
+  }
+  if (mode === 'live') {
+    q('#play').onclick = function () { playing = !playing; if (playing && step < 0) { step = 0; setStep(); } renderPanel(); };
+    q('#allOff').onclick = function () { playing = false; step = -1; apply(null, null); renderPanel(); };
+    body.querySelectorAll('[data-st]').forEach(function (el) {
+      el.onclick = function () { playing = false; step = +el.dataset.st; setStep(); renderPanel(); };
+    });
+  }
+  if (mode === 'feat') {
+    body.querySelectorAll('[data-ft]').forEach(function (b) {
+      b.onclick = function () {
+        feat = +b.dataset.ft;
+        apply(FEATURES[feat].nodes, FEATURES[feat].flows);
+        moveCam({ ty:6, dist:104, ry:-0.48, rx:0.2 });
+        renderPanel();
+      };
+    });
+  }
+  if (mode === 'code') {
+    body.querySelectorAll('[data-go]').forEach(function (b) {
+      b.onclick = function () {
+        var nd = NODES.filter(function (n) { return n.id === b.dataset.go; })[0];
+        var tier = TIERS.filter(function (t) { return t.key === nd.tier; })[0];
+        apply([nd.id], []);
+        moveCam({ ty:tier.y - 2, dist:52, ry:-0.4, rx:0.14 });
+        showNode(nd);
+      };
+    });
+  }
+}
+
+function setChapter() {
+  var c = CHAPTERS[chapter];
+  apply(c.nodes, c.flows);
+  moveCam(c.cam);
+  detail.style.display = 'none';
+  renderPanel();
+}
+function setStep() {
+  var fid = STORY[step];
+  var f = FLOWS.filter(function (x) { return x.id === fid; })[0];
+  apply([f.a, f.b], [fid]);
+  F[fid].t = 0;
+}
+
+document.querySelectorAll('.tab').forEach(function (t) {
+  t.onclick = function () {
+    document.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('on'); });
+    t.classList.add('on');
+    mode = t.dataset.mode;
+    detail.style.display = 'none';
+    if (mode === 'tour') setChapter();
+    else if (mode === 'live') { step = -1; playing = false; apply(null, null);
+      moveCam({ ty:12, dist:100, ry:-0.5, rx:0.2 }); renderPanel(); }
+    else if (mode === 'feat') { feat = -1; apply(null, null);
+      moveCam({ ty:6, dist:112, ry:-0.45, rx:0.18 }); renderPanel(); }
+    else { apply(null, null); moveCam({ ty:6, dist:120, ry:-0.45, rx:0.18 }); renderPanel(); }
+  };
+});
+
+document.addEventListener('keydown', function (e) {
+  if (mode !== 'tour') return;
+  if (e.key === 'ArrowRight') { chapter = (chapter + 1) % CHAPTERS.length; setChapter(); }
+  if (e.key === 'ArrowLeft') { chapter = (chapter + CHAPTERS.length - 1) % CHAPTERS.length; setChapter(); }
+});
+
+function resize() {
+  var w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+var clock = new THREE.Clock();
+function loop() {
+  var dt = Math.min(clock.getDelta(), 0.05);
+  ry += (tRy - ry) * 0.08; rx += (tRx - rx) * 0.08;
+  dist += (tDist - dist) * 0.07; ty += (tTy - ty) * 0.07;
+  world.rotation.y = ry; world.rotation.x = rx;
+  camera.position.set(0, ty + dist * 0.1, dist);
+  camera.lookAt(0, ty, 0);
+  FLOWS.forEach(function (f) {
+    var o = F[f.id];
+    if (!o.dot.visible) return;
+    o.t = (o.t + dt * (activeFlows ? 0.42 : 0.18)) % 1;
+    o.dot.position.copy(o.curve.getPoint(o.t));
+  });
+  if (playing && mode === 'live') {
+    acc += dt;
+    if (acc > 3.4) {
+      acc = 0; step++;
+      if (step >= STORY.length) { step = -1; playing = false; apply(null, null); }
+      else setStep();
+      renderPanel();
+    }
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+setChapter();
+loop();
+</script>
+</body>
+</html>

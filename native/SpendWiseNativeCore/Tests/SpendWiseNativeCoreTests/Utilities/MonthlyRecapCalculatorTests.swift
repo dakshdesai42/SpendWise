@@ -59,4 +59,33 @@ struct MonthlyRecapCalculatorTests {
         #expect(recap?.biggestOneOffExpense?.id == "e3")
         #expect(recap?.topCategories.first?.category == "rent")
     }
+
+    @Test
+    func calculateUsesHomeCurrencyForForeignSpendingAndIncome() {
+        let date = Date(timeIntervalSince1970: 1_772_323_200)
+        let entries = [
+            Expense(
+                id: "income", userId: "u1", note: "Pay", category: "salary",
+                amount: 8_000, amountHome: 96, currency: "INR", date: date,
+                month: "2026-03", type: .income
+            ),
+            Expense(
+                id: "rent", userId: "u1", note: "Rent", category: "rent",
+                amount: 5_000, amountHome: 60, currency: "INR", date: date,
+                month: "2026-03", type: .expense, isRecurring: true
+            )
+        ]
+
+        let recap = MonthlyRecapCalculator.calculate(
+            month: "2026-03",
+            expenses: entries,
+            monthlyBudget: 100,
+            homeCurrency: "USD"
+        )
+
+        #expect(recap?.totalSpent == 60)
+        #expect(recap?.totalIncome == 96)
+        #expect(recap?.recurringTotal == 60)
+        #expect(recap?.topCategories.first?.amount == 60)
+    }
 }

@@ -94,7 +94,7 @@ struct PrimaryFillButtonStyle: ButtonStyle {
             )
             .contentShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(SpendWiseAnimation.press, value: configuration.isPressed)
     }
 }
 
@@ -213,13 +213,12 @@ public struct IconButton: View {
                         .foregroundStyle(.white)
                         .frame(width: size.diameter, height: size.diameter)
                         .background(Circle().fill(SpendWiseColors.buttonBlue))
-                        .shadow(color: SpendWiseColors.fabGlow, radius: 14, y: 6)
                 case .neutral:
                     Image(systemName: icon)
                         .font(SpendWiseFont.scaled(size: size.iconSize, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.textPrimary)
                         .frame(width: size.diameter, height: size.diameter)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .glassEffect(.regular, in: .circle)
                 }
             }
             // Make the entire circle tappable. Without this, an SF Symbol's hit
@@ -248,7 +247,7 @@ struct PressDarkenButtonStyle: ButtonStyle {
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .brightness(configuration.isPressed ? -0.08 : 0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(SpendWiseAnimation.press, value: configuration.isPressed)
     }
 }
 
@@ -269,7 +268,7 @@ public struct TappableButtonStyle: ButtonStyle {
             // makes every tappable surface feel physical and high-end.
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(SpendWiseAnimation.press, value: configuration.isPressed)
     }
 }
 

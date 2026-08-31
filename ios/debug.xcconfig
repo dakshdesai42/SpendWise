@@ -1,2 +1,13 @@
+#include "common.xcconfig"
+
 CAPACITOR_DEBUG = true
 SPENDWISE_BUILD_CHANNEL = development
+
+// Which APNs environment the build registers against. Substituted into
+// App.entitlements, which is shared by Debug and Release — it used to hardcode
+// `development`, so a TestFlight or App Store build registered against the APNs
+// SANDBOX and every production push (bill reminders, budget alerts, split
+// notifications, the weekly digest) was accepted by FCM and then dropped.
+// Nothing surfaces that failure on the device, so the whole notification
+// feature set was invisible in the only build that ships.
+APS_ENVIRONMENT = development

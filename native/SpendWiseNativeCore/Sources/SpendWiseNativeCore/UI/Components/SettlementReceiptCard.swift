@@ -94,15 +94,26 @@ struct SettlementReceiptCard: View {
     /// amount. A payment is a resolution — it should read as one calm,
     /// settled line, not a full receipt.
     private var feedBody: some View {
-        HStack(spacing: SpendWiseSpacing.md) {
+        HStack(alignment: .center, spacing: SpendWiseSpacing.md) {
             avatarPair
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(fromName) paid \(toName)")
-                    .font(SpendWiseFont.callout.weight(.semibold))
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                // THE WHOLE SENTENCE, never truncated: "Daksh paid Shreyank
+                // $1,333". The old layout gave a huge trailing amount the
+                // right half of the card, so the payee — the answer to "paid
+                // WHO?" — was the first thing cut ("Daksh paid S…"). Fold
+                // the amount into the sentence and let it wrap instead:
+                // names outrank typographic ceremony.
+                (
+                    Text("\(fromName) paid \(toName) ")
+                        .font(SpendWiseFont.callout.weight(.semibold))
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    + Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
+                        .font(SpendWiseFont.moneyCallout)
+                        .foregroundStyle(accentColor)
+                )
+                .lineLimit(2)
+                .minimumScaleFactor(0.9)
 
                 HStack(spacing: 4) {
                     Image(systemName: isPartial ? "hourglass" : "checkmark.seal.fill")
@@ -115,14 +126,9 @@ struct SettlementReceiptCard: View {
                 }
             }
 
-            Spacer(minLength: SpendWiseSpacing.md)
-
-            Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
-                .font(SpendWiseFont.amount)
-                .foregroundStyle(accentColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .contentTransition(.numericText())
+            // Reserved lane for the PAID stamp so a long first line never
+            // runs beneath it.
+            Spacer(minLength: 44)
         }
         .padding(.horizontal, SpendWiseSpacing.lg)
         .padding(.top, SpendWiseSpacing.md)
@@ -209,21 +215,87 @@ struct SettlementReceiptCard: View {
     }
 
     // MARK: - Receipt (confirmation overlay)
+    //
+    // The payment, printed: centered header, the two people joined by an
+    // arrow, the amount in lights, the outcome sealed, barcode + timestamp
+    // at the bottom of paper torn off the roll.
 
     private var receiptBody: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.lg) {
-            header
-            amountBlock
-            perforatedDivider
-            footer
+        VStack(spacing: SpendWiseSpacing.md) {
+            VStack(spacing: 6) {
+                Text("SPENDWISE")
+                    .font(SpendWiseFont.scaled(size: 10, weight: .black, design: .rounded))
+                    .tracking(3.4)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+
+                Text("Payment receipt")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+
+            heroAvatarPair
+                .padding(.top, 2)
+
+            VStack(spacing: 4) {
+                Text("\(fromName) paid \(toName)")
+                    .font(SpendWiseFont.scaled(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                if let context, !context.isEmpty {
+                    Text(context)
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
+                .font(SpendWiseFont.sectionAmount)
+                .foregroundStyle(accentColor)
+                .contentTransition(.numericText())
+
+            // The line that makes a receipt trustworthy: does this clear
+            // the debt, or is there still a balance?
+            if let outcome, !outcome.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: isPartial ? "hourglass" : "checkmark.seal.fill")
+                        .font(SpendWiseFont.scaled(size: 11, weight: .bold))
+                        .scaleEffect(animated && sparklePhase ? 1.12 : 1)
+                    Text(outcome)
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(accentColor)
+                .padding(.horizontal, SpendWiseSpacing.md)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(accentColor.opacity(0.1)))
+            }
+
+            ReceiptPerforation()
+                .padding(.top, 2)
+
+            VStack(spacing: 7) {
+                ReceiptBarcode()
+                Text(date.formatted(date: .abbreviated, time: .shortened))
+                    .font(SpendWiseFont.scaled(size: 10, weight: .medium))
+                    .tracking(0.4)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
         }
-        .padding(.horizontal, SpendWiseSpacing.lg)
-        .padding(.vertical, animated ? SpendWiseSpacing.xxl : SpendWiseSpacing.xl)
-        .frame(width: animated ? 276 : 248, alignment: .leading)
-        .frame(minHeight: animated ? 232 : 196, alignment: .leading)
-        .background(receiptBackground)
-        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-        .overlay(receiptBorder)
+        .padding(.horizontal, SpendWiseSpacing.xl)
+        .padding(.top, SpendWiseSpacing.xl)
+        .padding(.bottom, SpendWiseSpacing.lg + 6)
+        .frame(width: animated ? 300 : 268)
+        .background(receiptPaper)
+        .clipShape(ReceiptEdgeShape(cornerRadius: SpendWiseRadius.md, toothWidth: 11, toothHeight: 5))
+        .overlay(
+            ReceiptEdgeShape(cornerRadius: SpendWiseRadius.md, toothWidth: 11, toothHeight: 5)
+                .strokeBorder(SpendWiseColors.surfaceBorder, lineWidth: 0.7)
+        )
         .overlay(alignment: .topTrailing) { paidStamp }
         .shadow(color: SpendWiseColors.floatingShadow, radius: animated ? 22 : 10, y: animated ? 12 : 5)
         .scaleEffect(animated ? (isPresented ? 1 : 0.92) : 1)
@@ -256,139 +328,60 @@ struct SettlementReceiptCard: View {
         return parts.joined(separator: " ")
     }
 
-    // Both parties, face to face — who paid whom, at a glance.
-    private var header: some View {
-        HStack(alignment: .center, spacing: SpendWiseSpacing.sm) {
-            SplitAvatarView(name: fromName, photoURL: fromPhotoURL, size: 32)
+    /// The feed glyph, grown up for the ceremony: bigger faces, the arrow
+    /// badge carrying the money's direction.
+    private var heroAvatarPair: some View {
+        ZStack(alignment: .bottom) {
+            HStack(spacing: -12) {
+                SplitAvatarView(name: fromName, photoURL: fromPhotoURL, size: 44)
+                SplitAvatarView(name: toName, photoURL: toPhotoURL, size: 44)
+                    .overlay(Circle().strokeBorder(SpendWiseColors.surface, lineWidth: 2))
+            }
 
             Image(systemName: "arrow.right")
-                .font(SpendWiseFont.scaled(size: 11, weight: .bold))
-                .foregroundStyle(accentColor)
-                .scaleEffect(animated && sparklePhase ? 1.12 : 1)
-
-            SplitAvatarView(name: toName, photoURL: toPhotoURL, size: 32)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Payment receipt")
-                    .font(SpendWiseFont.label)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                    .textCase(.uppercase)
-                    .tracking(0.9)
-                Text("\(fromName) paid \(toName)")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
+                .font(SpendWiseFont.scaled(size: 10, weight: .black))
+                .foregroundStyle(Color.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(accentColor))
+                .overlay(Circle().strokeBorder(SpendWiseColors.surface, lineWidth: 2))
+                .offset(y: 6)
+                .scaleEffect(animated && sparklePhase ? 1.1 : 1)
         }
+        .accessibilityHidden(true)
     }
 
-    private var amountBlock: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            Text(CurrencyFormatter.format(amount, currencyCode: currencyCode))
-                .font(SpendWiseFont.sectionAmount)
-                .foregroundStyle(accentColor)
-                .contentTransition(.numericText())
-
-            // The outcome line — the part that makes a receipt trustworthy:
-            // does this clear the debt, or is there still a balance?
-            if let outcome, !outcome.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: isPartial ? "hourglass" : "checkmark.circle.fill")
-                        .font(SpendWiseFont.scaled(size: 11, weight: .bold))
-                    Text(outcome)
-                        .font(SpendWiseFont.caption.weight(.semibold))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .foregroundStyle(accentColor)
-            }
-
-            if let context, !context.isEmpty {
-                Text(context)
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var perforatedDivider: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<16, id: \.self) { _ in
-                Circle()
-                    .fill(SpendWiseColors.separator)
-                    .frame(width: 3, height: 3)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 2)
-    }
-
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Saved between friends", systemImage: "person.2.fill")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-
-            HStack {
-                Text(SplitActivityRow.relativeDate(date))
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-                Spacer(minLength: 0)
-                Image(systemName: isPartial ? "hourglass.circle.fill" : "checkmark.circle.fill")
-                    .font(SpendWiseFont.scaled(size: 12, weight: .bold))
-                    .foregroundStyle(accentColor)
-            }
-        }
-    }
-
-    private var receiptBackground: some ShapeStyle {
+    /// Clean thermal paper, matching the expense ticket.
+    private var receiptPaper: some ShapeStyle {
         AnyShapeStyle(
             LinearGradient(
-                colors: [
-                    SpendWiseColors.surfaceHover,
-                    SpendWiseColors.surface,
-                    SpendWiseColors.accentGreen.opacity(isMine ? 0.12 : 0.07)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                colors: [SpendWiseColors.surfaceHover, SpendWiseColors.surface],
+                startPoint: .top,
+                endPoint: .bottom
             )
         )
     }
 
-    private var receiptBorder: some View {
-        RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous)
-            .strokeBorder(
-                LinearGradient(
-                    colors: [
-                        SpendWiseColors.accentGreen.opacity(0.42),
-                        SpendWiseColors.surfaceBorder,
-                        SpendWiseColors.accentBlue.opacity(0.18)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.8
-            )
-    }
-
+    /// Rubber-stamped verdict: double ring, tilt, pops in after the paper.
     private var paidStamp: some View {
         Text(isPartial ? "PARTIAL" : "PAID")
-            .font(SpendWiseFont.scaled(size: 11, weight: .black, design: .rounded))
-            .tracking(1.4)
+            .font(SpendWiseFont.scaled(size: 10, weight: .black, design: .rounded))
+            .tracking(1.6)
             .foregroundStyle(accentColor)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(accentColor.opacity(0.11)))
-            .overlay(Capsule().strokeBorder(accentColor.opacity(0.45), lineWidth: 1))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(accentColor.opacity(0.55), lineWidth: 1.3)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(accentColor.opacity(0.2), lineWidth: 1)
+                    .padding(-3)
+            )
             .rotationEffect(.degrees(-8))
             .scaleEffect(animated ? stampScale : 1)
-            .padding(.top, 12)
-            .padding(.trailing, 12)
+            .padding(.top, 14)
+            .padding(.trailing, 16)
             .accessibilityHidden(true)
     }
 }

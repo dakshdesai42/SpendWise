@@ -91,8 +91,13 @@ struct SpendWiseNoticedCalculatorTests {
             bill("iCloud", daysAhead: 5, amount: 3),
             bill("Gym", daysAhead: 6, amount: 30)
         ])
-        #expect(many.first?.text.contains("and 2 more are due this week") == true)
-        #expect(many.first?.text.contains("$58") == true)
+        // NOT `.first`. A bill due tomorrow earns its own, more urgent notice
+        // ("Netflix ($15.00) is due tomorrow."), which correctly outranks the
+        // weekly roundup — so this test has to ask for the notice it is
+        // actually about rather than assume it leads.
+        let weekly = many.first { $0.text.contains("due this week") }
+        #expect(weekly?.text.contains("and 2 more are due this week") == true)
+        #expect(weekly?.text.contains("$58") == true)
     }
 
     @Test

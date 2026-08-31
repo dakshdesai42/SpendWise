@@ -26,6 +26,21 @@ enum SpendWisePublicLinks {
     }
 }
 
+// Base URL for the authenticated Cloud Functions API (the Express `api`
+// function). Override with the `SpendWiseApiBaseURL` Info.plist key when
+// pointing at an emulator or a non-default project/region.
+enum SpendWiseBackendAPI {
+    static var baseURL: URL? {
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "SpendWiseApiBaseURL") as? String {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let url = URL(string: trimmed) {
+                return url
+            }
+        }
+        return URL(string: "https://us-central1-spendwise-5f4ed.cloudfunctions.net/api")
+    }
+}
+
 struct PendingEntryToast {
     let message: String
     let style: ToastStyle

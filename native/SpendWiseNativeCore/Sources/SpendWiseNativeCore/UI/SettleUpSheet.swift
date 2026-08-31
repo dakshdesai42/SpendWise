@@ -20,6 +20,11 @@ struct SettleUpSheet: View {
     @State private var showKeypad = false
     @State private var isSubmitting = false
     @State private var settlementReceipt: SettlementReceiptPresentation?
+    /// A payment larger than the outstanding balance, waiting for the user to
+    /// confirm. Overpaying is real ("no change, take 500") — but a mistyped
+    /// 999 against a 20 debt used to record 999 silently and leave the other
+    /// person owing 979, so it now has to be said out loud.
+    @State private var pendingOverpayment: (amount: Decimal, owed: Decimal)?
 
     private var youOwe: Bool { balance.netBalance < 0 }
     private var owedAmount: Decimal {
@@ -30,6 +35,32 @@ struct SettleUpSheet: View {
     /// falling back to the screen currency for legacy balances.
     private var balanceCode: String {
         balance.currency.isEmpty ? currencyCode : balance.currency
+    }
+
+    /// The freshest net for this exact ledger slice. The `balance` prop is a
+    /// snapshot from when the sheet opened — the ledger may have moved since
+    /// (another device, another member). Writes must follow the live number.
+    private var liveNet: Decimal {
+        // PER-CURRENCY, both paths: this sheet settles ONE (friend, currency)
+        // balance. Matching by friend alone could hand back another
+        // currency's net — recording ฿ against a $ debt. If the exact
+        // currency row is gone, the answer is "settled" (0), not "some
+        // other row"; legacy rows with no stored currency keep the loose
+        // match so old data can still settle.
+        // EXACT (friend, currency) row or nothing. The old `rows.first`
+        // fallback for legacy no-currency balances could hand back a
+        // DIFFERENT currency's net — recording ฿ against a $ debt. A legacy
+        // balance only ever matches another legacy (empty-currency) row.
+        if let groupId {
+            guard let group = viewModel.groups.first(where: { $0.id == groupId }) else {
+                return balance.netBalance
+            }
+            let rows = viewModel.groupBalances(group, currentUid: userId)
+                .filter { $0.friendUid == balance.friendUid }
+            return rows.first { $0.currency == balance.currency }?.netBalance ?? 0
+        }
+        let rows = viewModel.friendBalances.filter { $0.friendUid == balance.friendUid }
+        return rows.first { $0.currency == balance.currency }?.netBalance ?? 0
     }
 
     /// What's actually being recorded — refreshed live as the amount changes.
@@ -139,7 +170,7 @@ struct SettleUpSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -148,15 +179,78 @@ struct SettleUpSheet: View {
                         .disabled(settlementReceipt != nil)
                 }
             }
+            .confirmationDialog(
+                overpaymentTitle,
+                isPresented: Binding(
+                    get: { pendingOverpayment != nil },
+                    set: { if !$0 { pendingOverpayment = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Record the full amount") {
+                    if let pending = pendingOverpayment {
+                        pendingOverpayment = nil
+                        submit(amount: pending.amount, allowingOverpayment: true)
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingOverpayment = nil }
+            } message: {
+                Text(overpaymentMessage)
+            }
         }
+    }
+
+    private var overpaymentTitle: String {
+        pendingOverpayment == nil ? "" : "That's more than is owed"
+    }
+
+    private var overpaymentMessage: String {
+        guard let pending = pendingOverpayment else { return "" }
+        let owedText = CurrencyFormatter.format(pending.owed, currencyCode: balanceCode)
+        let amountText = CurrencyFormatter.format(pending.amount, currencyCode: balanceCode)
+        let surplusText = CurrencyFormatter.format(pending.amount - pending.owed, currencyCode: balanceCode)
+        return youOwe
+            ? "You owe \(owedText). Recording \(amountText) will leave \(balance.displayName) owing you \(surplusText)."
+            : "\(balance.displayName) owes \(owedText). Recording \(amountText) will leave you owing them \(surplusText)."
     }
 
     private func submit() {
         engine.collapse()
-        // Empty keypad = settle in full. Anything above what's owed is capped:
-        // a payment can reduce a debt, never reverse it.
-        let amount = enteredAmount
         guard !isSubmitting else { return }
+
+        // Settle against the LIVE ledger, not the snapshot this sheet opened
+        // with. A vanished or flipped balance stops with words — recording a
+        // stale amount is exactly the kind of thing that breaks trust.
+        let net = liveNet
+        let liveOwed = net < 0 ? -net : net
+        let penny = Decimal(string: "0.01")!
+        guard liveOwed >= penny else {
+            viewModel.presentGuardMessage("Already settled — there's nothing left to record here.")
+            return
+        }
+        guard (net < 0) == youOwe else {
+            viewModel.presentGuardMessage("This balance changed direction since you opened the sheet — take a fresh look.")
+            return
+        }
+        // Empty keypad = settle in full, meaning the live full amount.
+        let amount = engine.isEmpty ? liveOwed : enteredAmount
+
+        // ASK BEFORE FLIPPING THE DEBT. The view model clamps to what is
+        // owed unless overpayment is explicitly allowed, so without this the
+        // surplus would simply be dropped. Confirming here keeps "no change,
+        // take 500" possible while making a mistyped amount impossible to
+        // record by accident.
+        if amount > liveOwed + penny {
+            pendingOverpayment = (amount: amount, owed: liveOwed)
+            return
+        }
+
+        submit(amount: amount, allowingOverpayment: false)
+    }
+
+    private func submit(amount: Decimal, allowingOverpayment: Bool) {
+        let net = liveNet
+        let effectiveOwed = net < 0 ? -net : net
         isSubmitting = true
         Task {
             let success: Bool
@@ -178,7 +272,8 @@ struct SettleUpSheet: View {
                     userId: userId,
                     friendUid: balance.friendUid,
                     amount: amount,
-                    currency: balanceCode
+                    currency: balanceCode,
+                    allowingOverpayment: allowingOverpayment
                 )
             }
             isSubmitting = false
@@ -186,7 +281,7 @@ struct SettleUpSheet: View {
                 HapticFeedback.success()
                 // Outcome: remainder, exact clear, or an overpay that flips
                 // the direction of the debt.
-                let remaining = owedAmount - amount
+                let remaining = effectiveOwed - amount
                 let partial = remaining >= Decimal(string: "0.01")!
                 let flipped = remaining <= Decimal(string: "-0.01")!
                 let outcome: String
@@ -209,7 +304,9 @@ struct SettleUpSheet: View {
                     amount: amount,
                     currencyCode: balanceCode,
                     date: Date(),
-                    context: receiptContext,
+                    context: viewModel.settlements.first.map { viewModel.isPendingSync($0.id) } == true
+                        ? "Saved on this device — will sync"
+                        : receiptContext,
                     outcome: outcome,
                     isPartial: partial
                 )

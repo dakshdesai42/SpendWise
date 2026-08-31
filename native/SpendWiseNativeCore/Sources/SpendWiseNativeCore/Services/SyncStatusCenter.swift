@@ -19,8 +19,19 @@ public final class SyncStatusCenter {
     /// Network writes currently in flight (optimistic writes confirming).
     public private(set) var inFlightWrites = 0
 
-    /// Mutations parked in the offline queue, waiting for a connection.
+    /// Mutations parked in offline queues, waiting for a connection.
+    /// Multiple features queue independently (personal expenses, split
+    /// writes) — the banner shows their SUM, so reporters use domains
+    /// instead of clobbering each other.
     public private(set) var pendingOfflineCount = 0
+
+    /// Pending mutations that exist only in process memory because the
+    /// queue could not reach disk. These must never be described as safely
+    /// saved: terminating the app before sync would lose them.
+    public private(set) var pendingMemoryOnlyCount = 0
+
+    private var pendingByDomain: [String: Int] = [:]
+    private var memoryOnlyByDomain: [String: Int] = [:]
 
     public init() {}
 
@@ -39,7 +50,15 @@ public final class SyncStatusCenter {
         return try await operation()
     }
 
-    public func reportPendingOffline(_ count: Int) {
-        pendingOfflineCount = max(0, count)
+    public func reportPendingOffline(
+        _ count: Int,
+        memoryOnlyCount: Int = 0,
+        domain: String = "expenses"
+    ) {
+        let pending = max(0, count)
+        pendingByDomain[domain] = pending
+        memoryOnlyByDomain[domain] = min(max(0, memoryOnlyCount), pending)
+        pendingOfflineCount = pendingByDomain.values.reduce(0, +)
+        pendingMemoryOnlyCount = memoryOnlyByDomain.values.reduce(0, +)
     }
 }

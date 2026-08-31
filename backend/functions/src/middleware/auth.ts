@@ -28,9 +28,14 @@ export async function authMiddleware(
     }
 
     res.locals.uid = decoded.uid;
+    // The verified address from the ID token. Routes that act on an email
+    // (support replies) must use this rather than anything in the body — see
+    // routes/support.ts.
+    res.locals.tokenEmail = typeof decoded.email === 'string' ? decoded.email : undefined;
     next();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Token verification failed';
-    res.status(401).json({ error: message });
+  } catch {
+    // Generic on the wire — a raw Firebase Auth message can hint at token
+    // internals. The detail isn't needed by the client (it just re-auths).
+    res.status(401).json({ error: 'Invalid or expired authentication token' });
   }
 }

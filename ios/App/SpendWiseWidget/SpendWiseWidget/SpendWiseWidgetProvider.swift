@@ -52,6 +52,11 @@ struct SpendWiseWidgetEntry: TimelineEntry {
     let quickAdds: [WidgetQuickAddItem]
     let pendingQueuedCount: Int
     let isPlaceholder: Bool
+    /// Mirrors the app's Face ID app-lock preference; drives
+    /// `.privacySensitive()` on the Lock Screen accessories.
+    let redactOnLockScreen: Bool
+    /// What this instance of the widget is configured to focus on.
+    var focus: WidgetFocus = .overview
 
     /// Smart Stack relevance: surface SpendWise when money needs attention —
     /// a bill due within a day, or the budget nearly gone.
@@ -107,23 +112,27 @@ struct SpendWiseWidgetEntry: TimelineEntry {
             WidgetQuickAddItem(merchant: "Metro", amount: 60, category: "transport")
         ],
         pendingQueuedCount: 0,
-        isPlaceholder: true
+        isPlaceholder: true,
+        redactOnLockScreen: false   // gallery preview: show the sample numbers
     )
 }
 
-struct SpendWiseWidgetProvider: TimelineProvider {
+struct SpendWiseWidgetProvider: AppIntentTimelineProvider {
+    typealias Entry = SpendWiseWidgetEntry
+    typealias Intent = SpendWiseWidgetConfigurationIntent
+
     func placeholder(in context: Context) -> SpendWiseWidgetEntry {
         .placeholder
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (SpendWiseWidgetEntry) -> Void) {
-        completion(loadEntry() ?? .placeholder)
+    func snapshot(for configuration: SpendWiseWidgetConfigurationIntent, in context: Context) async -> SpendWiseWidgetEntry {
+        loadEntry(focus: configuration.focus) ?? Self.placeholderEntry(focus: configuration.focus)
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SpendWiseWidgetEntry>) -> Void) {
+    func timeline(for configuration: SpendWiseWidgetConfigurationIntent, in context: Context) async -> Timeline<SpendWiseWidgetEntry> {
         let now = Date()
         let calendar = Calendar.current
-        let entry = loadEntry() ?? .placeholder
+        let entry = loadEntry(focus: configuration.focus) ?? Self.placeholderEntry(focus: configuration.focus)
 
         // Two entries: now, and one at the next midnight with the day-scoped
         // numbers rolled over — so "safe today" and the week strip never show
@@ -140,7 +149,14 @@ struct SpendWiseWidgetProvider: TimelineProvider {
         }
 
         let nextUpdate = calendar.date(byAdding: .hour, value: 1, to: now) ?? now
-        completion(Timeline(entries: entries, policy: .after(nextUpdate)))
+        return Timeline(entries: entries, policy: .after(nextUpdate))
+    }
+
+    /// The design-time placeholder, tagged with the chosen focus.
+    static func placeholderEntry(focus: WidgetFocus) -> SpendWiseWidgetEntry {
+        var entry = SpendWiseWidgetEntry.placeholder
+        entry.focus = focus
+        return entry
     }
 
     /// The entry as it should look just after midnight: nothing spent today
@@ -184,11 +200,13 @@ struct SpendWiseWidgetProvider: TimelineProvider {
             weekBars: shiftedBars,
             quickAdds: entry.quickAdds,
             pendingQueuedCount: entry.pendingQueuedCount,
-            isPlaceholder: false
+            isPlaceholder: false,
+            redactOnLockScreen: entry.redactOnLockScreen,
+            focus: entry.focus
         )
     }
 
-    private func loadEntry() -> SpendWiseWidgetEntry? {
+    private func loadEntry(focus: WidgetFocus) -> SpendWiseWidgetEntry? {
         guard let snapshot = WidgetSnapshotData.load() else { return nil }
 
         let bills = (snapshot.upcomingBills ?? []).map { bill in
@@ -229,7 +247,9 @@ struct SpendWiseWidgetProvider: TimelineProvider {
                 WidgetQuickAddItem(merchant: $0.merchant, amount: $0.amount, category: $0.category)
             },
             pendingQueuedCount: snapshot.pendingQueuedCount ?? 0,
-            isPlaceholder: false
+            isPlaceholder: false,
+            redactOnLockScreen: snapshot.shouldRedactOnLockScreen,
+            focus: focus
         )
     }
 }

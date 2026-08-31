@@ -17,26 +17,52 @@ service firebase.storage {
            firestore.get(/databases/(default)/documents/splitGroups/$(groupId)).data.memberUids;
     }
 
-    // A small, image-only upload (≤ 5 MB).
+    // A small, raster-image-only upload (≤ 5 MB).
+    //
+    // The content type is ALLOW-LISTED, not pattern-matched. `image/.*` also
+    // accepts `image/svg+xml`, and an SVG is a script-bearing document: served
+    // from a Firebase download URL it executes in whatever web context renders
+    // it (support tooling, an admin console, a future web build) with access to
+    // that origin. Avatars only ever need these four formats.
     function isValidImage() {
       return request.resource.size < 5 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+        && request.resource.contentType in [
+             'image/jpeg', 'image/png', 'image/heic', 'image/webp'
+           ];
     }
 
     // Profile photos: `profilePhotos/<uid>.<ext>`.
     // Any signed-in user can read; only the owner can write their own file.
+    //
+    // create/update and delete are separated deliberately: `write` covers all
+    // three, but on a DELETE `request.resource` is null, so folding the image
+    // check into `write` made "remove my profile photo" permanently fail.
+    // GET, NOT LIST. In Storage rules `read` grants BOTH `get` (fetch one
+    // named object) and `list` (enumerate the prefix). Filenames here are
+    // `<uid>.<ext>`, so `allow read` let any signed-in account call
+    // listAll() on this prefix and walk off with the uid of every user who
+    // has ever set a photo — a complete roster of the user base.
+    //
+    // That silently undid work done elsewhere: email was moved out of the
+    // profile documents and behind /split/lookup-email precisely so the
+    // user base could not be enumerated. Fetching a known avatar needs only
+    // `get`; nothing in the app lists this prefix.
     match /profilePhotos/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
+      allow get: if request.auth != null;
+      allow list: if false;
+      allow create, update: if request.auth != null
         && fileName.matches(request.auth.uid + '\\..*')
         && isValidImage();
+      allow delete: if request.auth != null
+        && fileName.matches(request.auth.uid + '\\..*');
     }
 
     // Group cover photos: `groupPhotos/<groupId>/cover.jpg`.
     // Only members of the group may read or write it.
     match /groupPhotos/{groupId}/{fileName} {
       allow read: if isGroupMember(groupId);
-      allow write: if isGroupMember(groupId) && isValidImage();
+      allow create, update: if isGroupMember(groupId) && isValidImage();
+      allow delete: if isGroupMember(groupId);
     }
   }
 }

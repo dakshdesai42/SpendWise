@@ -63,7 +63,10 @@ enum MerchantMigration {
                 let categoryLabel = CategoryIcon.info(for: category).label
                 guard merchantName != categoryLabel else { continue }
 
-                batch.updateData(["merchant": merchantName], forDocument: doc.reference)
+                batch.updateData([
+                    "merchant": merchantName,
+                    "revision": FieldValue.increment(Int64(1)),
+                ], forDocument: doc.reference)
                 batchCount += 1
                 updateCount += 1
 
@@ -142,6 +145,7 @@ enum MerchantMigration {
                     "merchantNormalizedKey": identity.normalizedKey,
                     "merchantIdentitySource": identity.source.rawValue,
                     "merchantIdentityConfidence": identity.confidence,
+                    "revision": FieldValue.increment(Int64(1)),
                 ]
                 update["merchantDomain"] = identity.domain ?? FieldValue.delete()
 

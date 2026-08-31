@@ -80,3 +80,105 @@ struct CashflowCalculatorTests {
         #expect(verdict.safePerDay == 900)
     }
 }
+
+// MARK: - Multiple income streams
+
+@Suite("Multiple income streams")
+struct MultiIncomeStreamTests {
+    private var calendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    private func date(_ y: Int, _ m: Int, _ d: Int) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d))!
+    }
+
+    @Test("Horizon is the SOONEST next event across all streams")
+    func soonestStreamWins() {
+        // Jul 10 2026 is a Friday. Salary lands the 25th; freelance every
+        // Monday — Monday Jul 13 must win.
+        let streams = [
+            IncomeStream(name: "Salary", cadence: .monthly(day: 25)),
+            IncomeStream(name: "Freelance", cadence: .weekly(weekday: 2)),
+        ]
+        let event = CashflowCalculator.nextIncomeEvent(
+            streams: streams, from: date(2026, 7, 10), calendar: calendar
+        )
+        #expect(event?.date == date(2026, 7, 13))
+        #expect(event?.name == "Freelance")
+    }
+
+    @Test("Weekly stream on today's weekday points to NEXT week")
+    func weeklyIsStrictlyFuture() {
+        // Jul 10 2026 is a Friday (weekday 6) — next Friday is the 17th.
+        let event = CashflowCalculator.nextIncomeEvent(
+            streams: [IncomeStream(name: "Payout", cadence: .weekly(weekday: 6))],
+            from: date(2026, 7, 10),
+            calendar: calendar
+        )
+        #expect(event?.date == date(2026, 7, 17))
+    }
+
+    @Test("Verdict horizon carries the stream's name")
+    func verdictNamesTheStream() {
+        let profile = CashflowProfile(
+            incomeStreams: [IncomeStream(name: "Freelance", cadence: .monthly(day: 20))]
+        )
+        let verdict = CashflowCalculator.verdict(
+            profile: profile,
+            budgetRemaining: 1000,
+            upcomingBills: [],
+            goalDailyReserve: 0,
+            referenceDate: date(2026, 7, 10),
+            calendar: calendar
+        )
+        #expect(verdict.horizonLabel == "Freelance")
+        #expect(verdict.horizonDate == date(2026, 7, 20))
+        #expect(verdict.horizonIsPayday)
+    }
+
+    @Test("No streams falls back to month end, unnamed")
+    func monthEndFallback() {
+        let verdict = CashflowCalculator.verdict(
+            profile: CashflowProfile(incomeStreams: []),
+            budgetRemaining: 1000,
+            upcomingBills: [],
+            goalDailyReserve: 0,
+            referenceDate: date(2026, 7, 10),
+            calendar: calendar
+        )
+        #expect(verdict.horizonLabel == nil)
+        #expect(!verdict.horizonIsPayday)
+        #expect(verdict.horizonDate == date(2026, 8, 1))
+    }
+
+    @Test("Legacy payday dresses as one stream until migrated")
+    func legacyPaydayBecomesStream() {
+        let profile = CashflowProfile(paydayDay: 15)
+        #expect(profile.effectiveIncomeStreams.count == 1)
+        #expect(profile.effectiveIncomeStreams.first?.name == "Payday")
+        #expect(profile.primaryPaydayDay == 15)
+
+        let verdict = CashflowCalculator.verdict(
+            profile: profile,
+            budgetRemaining: 500,
+            upcomingBills: [],
+            goalDailyReserve: 0,
+            referenceDate: date(2026, 7, 10),
+            calendar: calendar
+        )
+        #expect(verdict.horizonDate == date(2026, 7, 15))
+        #expect(verdict.horizonLabel == "Payday")
+    }
+
+    @Test("primaryPaydayDay anchors on the first MONTHLY stream")
+    func primaryAnchorSkipsWeekly() {
+        let profile = CashflowProfile(incomeStreams: [
+            IncomeStream(name: "Freelance", cadence: .weekly(weekday: 2)),
+            IncomeStream(name: "Salary", cadence: .monthly(day: 1)),
+        ])
+        #expect(profile.primaryPaydayDay == 1)
+    }
+}

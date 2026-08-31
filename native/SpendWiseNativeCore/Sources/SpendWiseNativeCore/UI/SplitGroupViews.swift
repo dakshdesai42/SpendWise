@@ -167,7 +167,7 @@ struct CreateGroupSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -261,6 +261,7 @@ struct SplitFriendChips: View {
 
 struct SplitGroupDetailView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @Bindable var viewModel: SplitViewModel
     let group: SplitGroup
@@ -272,11 +273,9 @@ struct SplitGroupDetailView: View {
     var onUploadGroupPhoto: ((String, Data) async throws -> String)? = nil
 
     @State private var showAddExpense = false
-    @State private var composerGhostIndex = 0
     @State private var expandedMemberUid: String?
     /// HIERARCHY: members are metadata — the roster appears on demand.
     @State private var showMembersSection = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Set to open the split composer in edit mode for this expense.
     @State private var editingSplitExpense: SplitExpense? = nil
     @State private var showGroupSettings = false
@@ -292,7 +291,34 @@ struct SplitGroupDetailView: View {
     /// Non-nil → the "Settle up first" alert explaining why delete/leave
     /// is blocked while balances are open.
     @State private var settleFirstMessage: String?
+    /// Debt between two OTHER members awaiting "mark as paid" confirmation.
+    @State private var confirmingOthersDebt: SplitViewModel.OpenGroupDebt?
+    /// How much of the story is rendered; grows as the reader scrolls so
+    /// imported multi-month histories are fully reachable.
+    @State private var visibleActivityCount = 40
+    /// Hardened button contract for this screen's fallible mutations.
+    @State private var actions = SplitActionRunner()
     @State private var showCloseTrip = false
+    // The all-square moment plays its entrance exactly once per appearance.
+    @State private var squareSealIn = false
+    @State private var squareBurst = false
+    @State private var squareFacesIn = false
+    /// Receipt push for feed rows — owned here, outside the lazy stack.
+    @State private var feedReceiptExpense: SplitExpense?
+    /// Planned cost being turned into a real expense (prefills the composer).
+    @State private var loggingPlannedCost: GroupPlannedCost?
+    @State private var showPlannedForm = false
+    @State private var plannedName = ""
+    @State private var plannedAmount = ""
+    @State private var plannedHasDue = false
+    @State private var plannedDue = Date()
+    /// The group's derived truths, rebuilt once per ledger mutation
+    /// (`.task(id: viewModel.ledgerRevision)`) — never during body passes.
+    @State private var cachedLedger: SplitViewModel.GroupLedgerSnapshot?
+    /// Fingerprint of THIS group's ledger slice at last rebuild. Lets a
+    /// global ledgerRevision bump (a change in another group) skip the
+    /// rebuild when our own slice is untouched.
+    @State private var cachedLedgerFingerprint: Int?
 
     /// Everything inside the group renders in the group's currency;
     /// legacy groups (no stored currency) fall back to the viewer's.
@@ -313,22 +339,34 @@ struct SplitGroupDetailView: View {
                     VStack(alignment: .leading, spacing: SpendWiseLayout.sectionGap) {
                         hero
 
+                        // Failed writes (settle, mark-as-paid) surface HERE,
+                        // on the screen where the tap happened — the toast is
+                        // a courtesy, this banner is the guarantee.
+                        if let error = viewModel.errorMessage {
+                            ScreenErrorBanner(error)
+                        }
+
+                        // PERFORMANCE LAW: everything below renders ONE
+                        // prepared snapshot. Derivations (pulse, balances,
+                        // activity, debts, statement) run once per ledger
+                        // mutation via .task(id: ledgerRevision) — never
+                        // inside body evaluation. First pass computes inline
+                        // so there is no empty flash.
+                        let ledger = cachedLedger ?? viewModel.groupLedgerSnapshot(
+                            for: liveGroup, currentUid: userId, fallbackCurrency: currencyCode
+                        )
+
                         // Kind-aware vital signs: a trip shows per-day burn,
                         // a home shows the monthly cycle. Empty groups show
                         // the roster instead.
-                        let pulse = GroupPulseCalculator.pulse(
-                            group: liveGroup,
-                            expenses: viewModel.expenses,
-                            fallbackCurrency: currencyCode
-                        )
-                        if pulse.isEmpty {
+                        if ledger.pulse.isEmpty {
                             memberAvatarRow
                         } else {
-                            pulseSection(pulse)
+                            pulseSection(ledger.pulse)
                         }
 
-                        let balances = viewModel.groupBalances(liveGroup, currentUid: userId)
-                        let activity = viewModel.groupActivity(liveGroup)
+                        let balances = ledger.balances
+                        let activity = ledger.activity
                         if balances.count == 1, let only = balances.first {
                             // DE-DUP: with one counterpart the hero above IS
                             // the balance — repeating "THB 197.50" in a card
@@ -338,13 +376,23 @@ struct SplitGroupDetailView: View {
                             // One card answers "who owes who, and what do I do
                             // about it" — balances and settle actions together.
                             whoOwesWhoSection(balances)
-                        } else if !activity.isEmpty {
+                        } else if !activity.isEmpty, ledger.isSettled {
                             // Splitwise moment: history exists and nothing is
-                            // owed — say so instead of just hiding sections.
+                            // owed by ANYONE — only then is "all square" true.
                             allSettledBanner
                         }
 
-                        groupSummarySection
+                        // Debts the viewer's own list can't show: between two
+                        // OTHER members. Without these on screen, the group
+                        // reads "square" while delete/close stay blocked.
+                        if !ledger.othersDebts.isEmpty {
+                            othersOweSection(ledger.othersDebts, viewerIsSquare: balances.isEmpty)
+                        }
+
+                        groupStatementSection(ledger.statement)
+                        plannedCostsSection
+
+                        groupSummarySection(ledger.summary)
 
                         if !activity.isEmpty {
                             activitySection(activity)
@@ -364,6 +412,17 @@ struct SplitGroupDetailView: View {
                     .padding(.top, SpendWiseSpacing.lg)
                 }
                 .spendWiseScreenBackground()
+                // Rebuild the cached snapshot on appear and after every
+                // ledger mutation (revision bumps on any array change).
+                .task(id: viewModel.ledgerRevision) {
+                    // Per-group guard: only rebuild when OUR slice moved.
+                    let fingerprint = viewModel.groupLedgerFingerprint(for: liveGroup.id)
+                    guard fingerprint != cachedLedgerFingerprint || cachedLedger == nil else { return }
+                    cachedLedgerFingerprint = fingerprint
+                    cachedLedger = viewModel.groupLedgerSnapshot(
+                        for: liveGroup, currentUid: userId, fallbackCurrency: currencyCode
+                    )
+                }
                 // Chat-style composer bar: always within thumb's reach, reads
                 // like a message input — because adding an expense IS the way
                 // you "say something" in this group.
@@ -374,11 +433,29 @@ struct SplitGroupDetailView: View {
                         composerBar
                     }
                 }
+                .navigationDestination(item: $feedReceiptExpense) { expense in
+                    SplitActivityRow.receiptDestination(
+                        for: expense,
+                        userId: userId,
+                        viewModel: viewModel,
+                        onEditExpense: { editingSplitExpense = $0 },
+                        onDeleteExpense: { expense in
+                            actions.run(
+                                key: "delete-expense-\(expense.id)",
+                                toast: toastManager,
+                                successToast: "Bill deleted",
+                                failureFallback: "Couldn't delete that bill — try again.",
+                                work: { await viewModel.deleteExpense(userId: userId, expenseId: expense.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        }
+                    )
+                }
                 .navigationTitle(liveGroup.name)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.visible, for: .navigationBar)
-                .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+                .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .destructiveAction) {
@@ -396,6 +473,33 @@ struct SplitGroupDetailView: View {
                                         Label(liveGroup.kind == .trip ? "Close Trip" : "Close Group", systemImage: "flag.checkered")
                                     }
                                 }
+                                if liveGroup.kind == .trip, !liveGroup.isClosed {
+                                    Button {
+                                        toggleTripMode()
+                                    } label: {
+                                        Label(
+                                            TripModeStore.shared.isActive(liveGroup.id)
+                                                ? "End Trip Mode"
+                                                : "Start Trip Mode",
+                                            systemImage: TripModeStore.shared.isActive(liveGroup.id)
+                                                ? "airplane.arrival" : "airplane.departure"
+                                        )
+                                    }
+                                }
+                                #if os(iOS)
+                                if liveGroup.kind == .trip, !liveGroup.isClosed, TripLiveActivityController.isSupported {
+                                    Button {
+                                        toggleTripLiveActivity()
+                                    } label: {
+                                        Label(
+                                            TripLiveActivityController.isActive(groupId: liveGroup.id)
+                                                ? "Remove from Lock Screen"
+                                                : "Show on Lock Screen",
+                                            systemImage: "lock.iphone"
+                                        )
+                                    }
+                                }
+                                #endif
                                 Button(role: .destructive) {
                                     // Deleting the group destroys its ledger —
                                     // every balance must be zero first.
@@ -455,6 +559,25 @@ struct SplitGroupDetailView: View {
                     )
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
+                }
+                .sheet(item: $loggingPlannedCost) { cost in
+                    AddSplitExpenseSheet(
+                        viewModel: viewModel,
+                        userId: userId,
+                        currencyCode: groupCurrency,
+                        group: liveGroup,
+                        prefill: SplitPrefill(
+                            description: cost.name,
+                            amount: cost.amount,
+                            currency: groupCurrency
+                        )
+                    ) {
+                        // Logged for real — the plan item retires.
+                        Task { _ = await viewModel.removePlannedCost(groupId: liveGroup.id, costId: cost.id) }
+                        toastManager?.show("Added to \(liveGroup.name)", style: .success)
+                    }
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.hidden)
                 }
                 .sheet(isPresented: $showAddExpense) {
                     AddSplitExpenseSheet(
@@ -519,15 +642,41 @@ struct SplitGroupDetailView: View {
                     async let settlements: Void = viewModel.refreshGroupSettlements(userId: userId, group: liveGroup)
                     async let profiles: Void = viewModel.loadMemberProfiles(for: liveGroup)
                     _ = await (settlements, profiles)
+                    // Self-heal: a group whose history shows net-wise
+                    // settling (square by nets, open by pairs) adopts
+                    // simplification on its own — after the settlement
+                    // fetch above, so the check sees the whole history.
+                    await viewModel.adoptNetSettlementIfSquare(userId: userId, groupId: liveGroup.id)
                 }
                 .onDisappear {
                     viewModel.stopObservingGroup(groupId: liveGroup.id)
+                }
+                // Detach the live Firestore listener when the app backgrounds —
+                // a backgrounded screen holding an open listener burns quota
+                // and battery for updates nobody's watching. Re-attach (and
+                // catch up via refresh) on return to the foreground.
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background:
+                        viewModel.stopObservingGroup(groupId: liveGroup.id)
+                    case .active:
+                        viewModel.startObservingGroup(userId: userId, group: liveGroup)
+                        Task { await viewModel.refreshGroupSettlements(userId: userId, group: liveGroup) }
+                    default:
+                        break
+                    }
                 }
                 .onAppear {
                     seedActivityMotionStateIfNeeded()
                 }
                 .onChange(of: groupActivityIDs) { _, ids in
                     handleActivityIDsChanged(ids)
+                    #if os(iOS)
+                    TripLiveActivityController.syncIfActive(
+                        groupId: liveGroup.id,
+                        snapshot: tripActivitySnapshot()
+                    )
+                    #endif
                 }
             }
 
@@ -671,34 +820,43 @@ struct SplitGroupDetailView: View {
     /// variants. `showsIdentity` is false when the cover photo already
     /// carries the group's name and member count.
     private func heroContent(onPhoto: Bool, showsIdentity: Bool = true) -> some View {
-        let net = viewModel.groupNet(liveGroup, currentUid: userId)
-        let headline = net > 0 ? "You're owed" : (net < 0 ? "You owe" : "All settled")
-        let tint: Color = net > 0
-            ? SpendWiseColors.accentGreen
-            : (net < 0
-               ? SpendWiseColors.accentOrange
-               : (onPhoto ? .white : SpendWiseColors.textPrimary))
+        // ONE ENGINE, PER CURRENCY: the viewer's nets from the same debt
+        // view the rows and the settled badge use. The old cross-currency
+        // `groupNet` sum added ฿ and $ into one number stamped with the
+        // group's currency — and judged simplified groups pairwise.
+        let nets = viewModel.groupNetsByCurrency(liveGroup, currentUid: userId)
 
         return VStack(spacing: 6) {
-            Text(headline)
-                .font(SpendWiseFont.label)
-                .foregroundStyle(onPhoto ? .white.opacity(0.78) : SpendWiseColors.textTertiary)
+            if nets.isEmpty {
+                Text("All settled")
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(onPhoto ? .white.opacity(0.78) : SpendWiseColors.textTertiary)
 
-            Text(net == 0 ? "✓" : CurrencyFormatter.format(abs(net), currencyCode: groupCurrency))
-                .font(SpendWiseFont.heroAmountCompact)
-                .foregroundStyle(tint)
-                // Midnight Blue signature: money glows on the navy night
-                // (clear in light mode; the settled ✓ stays quiet).
-                .spendWiseAccentGlow(
-                    net > 0
-                        ? SpendWiseColors.moneyGlowPositive
-                        : (net < 0 ? SpendWiseColors.moneyGlowNegative : Color.clear),
-                    radius: 18,
-                    opacity: 1
-                )
-                .contentTransition(.numericText())
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
+                Text("✓")
+                    .font(SpendWiseFont.heroAmountCompact)
+                    .foregroundStyle(onPhoto ? .white : SpendWiseColors.textPrimary)
+                    .contentTransition(.numericText())
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+            } else {
+                // Every currency gets equal hero treatment — never summed.
+                ForEach(nets, id: \.currency) { entry in
+                    let owed = entry.net > 0
+                    let tint: Color = owed ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
+                    let code = entry.currency.isEmpty ? groupCurrency : entry.currency
+
+                    Text(owed ? "You're owed" : "You owe")
+                        .font(SpendWiseFont.label)
+                        .foregroundStyle(onPhoto ? .white.opacity(0.78) : SpendWiseColors.textTertiary)
+
+                    Text(CurrencyFormatter.format(abs(entry.net), currencyCode: code))
+                        .font(SpendWiseFont.heroAmountCompact)
+                        .foregroundStyle(tint)
+                        .contentTransition(.numericText())
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                }
+            }
 
             if showsIdentity {
                 // The group's identity line: what kind of group, how many
@@ -747,6 +905,7 @@ struct SplitGroupDetailView: View {
                 .font(SpendWiseFont.moneyCallout.monospacedDigit().weight(.bold))
                 .foregroundStyle(SpendWiseColors.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .contentTransition(.numericText())
 
             if let caption = stat.caption {
@@ -769,10 +928,7 @@ struct SplitGroupDetailView: View {
     /// headline total lives in the Pulse now, so this card is purely the
     /// people view of the money.
     @ViewBuilder
-    private var groupSummarySection: some View {
-        let summary = GroupSummaryCalculator.summarize(
-            group: liveGroup, expenses: viewModel.expenses, fallbackCurrency: currencyCode
-        )
+    private func groupSummarySection(_ summary: GroupSummary) -> some View {
         if !summary.isEmpty, summary.perMember.count > 2 {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
                 // HIERARCHY: metadata, on demand — and only when it adds
@@ -820,7 +976,7 @@ struct SplitGroupDetailView: View {
     }
 
     private func groupBudgetBar(progress: Double, budget: Decimal, spent: Decimal) -> some View {
-        let clamped = min(1.0, max(0, progress))
+        let clamped = progress.sanitizedFraction
         let over = progress > 1.0
         let tint: Color = over
             ? SpendWiseColors.accentOrange
@@ -996,6 +1152,8 @@ struct SplitGroupDetailView: View {
         let theyOwe = balance.netBalance > 0
         let color = theyOwe ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
         let amount = balance.netBalance > 0 ? balance.netBalance : -balance.netBalance
+        // The row's OWN currency — a ฿ balance in a $ group must render as ฿.
+        let rowCode = balance.currency.isEmpty ? groupCurrency : balance.currency
 
         // TWO targets, two jobs: the person/amount answers "why?", the one
         // visible Settle button acts. No duplicate settle path, no extra
@@ -1019,7 +1177,7 @@ struct SplitGroupDetailView: View {
                     MoneyStatusColumn(
                         label: theyOwe ? "owes you" : "you owe",
                         amount: amount,
-                        currencyCode: groupCurrency,
+                        currencyCode: rowCode,
                         tint: color
                     )
                 }
@@ -1055,6 +1213,32 @@ struct SplitGroupDetailView: View {
         let question = balance.netBalance > 0
             ? "Why does \(friendName) owe you \(amount) in \(liveGroup.name)?"
             : "Why do you owe \(friendName) \(amount) in \(liveGroup.name)?"
+
+        // SIMPLIFIED GROUPS EXPLAIN THE NET. The row is an edge of the net
+        // graph — "you owe \(friendName)" can exist purely because you owe
+        // someone ELSE pairwise — so listing the docs between just you two
+        // produces lines that don't sum to the number on screen: math that
+        // reads as a bug. The honest explanation is your net position in
+        // the room, which these lines reconcile to exactly.
+        if liveGroup.simplifyDebts == true {
+            let lines = viewModel.groupNetExplanation(
+                in: liveGroup, currentUid: userId, currency: code
+            )
+            let net = lines.reduce(Decimal(0)) { $0 + $1.amount }
+            explanationTarget = BalanceExplanationPresentation(
+                friendName: friendName,
+                question: question,
+                subtitle: net >= 0
+                    ? "Your net — the group owes you"
+                    : "Your net — you owe the group",
+                total: net,
+                currencyCode: code,
+                lines: lines,
+                note: "This group simplifies debts: everyone settles their overall net with the fewest payments, so you pay (or are paid by) whoever clears the room fastest — here, \(friendName). + moves your net toward being owed; - toward owing."
+            )
+            return
+        }
+
         let subtitle = balance.netBalance > 0
             ? "\(friendName) owes you"
             : "You owe \(friendName)"
@@ -1079,6 +1263,10 @@ struct SplitGroupDetailView: View {
         let youPay = transfer.fromUid == userId
         let counterpart = youPay ? transfer.toUid : transfer.fromUid
         let name = groupMemberName(counterpart)
+        // Settle in the TRANSFER's currency: suggestions are per-currency
+        // rows now, and a ฿ suggestion recorded as $ would clear the wrong
+        // ledger (or none) while inventing a new debt.
+        let transferCode = transfer.currency.isEmpty ? groupCurrency : transfer.currency
 
         return HStack(spacing: SpendWiseSpacing.md) {
             Image(systemName: youPay ? "arrow.up.right.circle.fill" : "arrow.down.left.circle.fill")
@@ -1091,7 +1279,7 @@ struct SplitGroupDetailView: View {
 
             Spacer()
 
-            Text(CurrencyFormatter.format(transfer.amount, currencyCode: groupCurrency))
+            Text(CurrencyFormatter.format(transfer.amount, currencyCode: transferCode))
                 .font(SpendWiseFont.amount)
                 .foregroundStyle(SpendWiseColors.textPrimary)
 
@@ -1106,21 +1294,51 @@ struct SplitGroupDetailView: View {
                         fromUid: transfer.fromUid,
                         toUid: transfer.toUid,
                         amount: transfer.amount,
-                        currency: groupCurrency,
+                        currency: transferCode,
                         groupId: liveGroup.id
                     )
                     settlingUid = nil
                     if success {
                         HapticFeedback.success()
+                        // POST-WRITE TRUTH: read what's still open between
+                        // these two from the recomputed ledger — the balance
+                        // may have shifted (live listener, concurrent bill)
+                        // between tap and write, so "settled up" must be
+                        // observed, never asserted. Same-currency only: an
+                        // open ฿ line must not veto "settled up" for the $
+                        // payment that just cleared.
+                        let residual = viewModel.openDebts(in: liveGroup).first {
+                            $0.currency == transferCode
+                                && (($0.fromUid == transfer.fromUid && $0.toUid == transfer.toUid)
+                                    || ($0.fromUid == transfer.toUid && $0.toUid == transfer.fromUid))
+                        }
+                        let outcome: String
+                        if let residual {
+                            let residualText = CurrencyFormatter.format(residual.amount, currencyCode: residual.currency)
+                            outcome = residual.fromUid == userId
+                                ? "You still owe \(residualText)"
+                                : "\(name) still owes you \(residualText)"
+                        } else {
+                            outcome = "You're now settled up"
+                        }
                         presentSettlementReceipt(
                             fromName: youPay ? "You" : name,
                             toName: youPay ? name : "you",
                             fromPhotoURL: viewModel.photoURL(for: transfer.fromUid),
                             toPhotoURL: viewModel.photoURL(for: transfer.toUid),
                             amount: transfer.amount,
-                            currencyCode: groupCurrency,
+                            currencyCode: transferCode,
                             context: "Cleared in \(liveGroup.name)",
-                            outcome: "You're now settled up"
+                            outcome: outcome,
+                            isPartial: residual != nil
+                        )
+                    } else {
+                        // SILENCE IS A LIE: a failed settle must say so where
+                        // the tap happened, not vanish into a spinner reset.
+                        HapticFeedback.error()
+                        toastManager?.show(
+                            viewModel.errorMessage ?? "Couldn't record that payment. Try again.",
+                            style: .error
                         )
                     }
                 }
@@ -1179,18 +1397,10 @@ struct SplitGroupDetailView: View {
                     .font(SpendWiseFont.scaled(size: 24, weight: .semibold))
                     .foregroundStyle(SpendWiseColors.accentBlue)
 
-                HStack(spacing: 6) {
-                    Image(systemName: liveGroup.kind.symbol)
-                        .font(SpendWiseFont.scaled(size: 11, weight: .semibold))
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    Text(composerGhost)
-                        .font(SpendWiseFont.callout)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                        .id(composerGhostIndex)
-                        .transition(.opacity)
-                }
+                // Isolated ticker: only this tiny view re-renders on each
+                // rotation — the 3.4s timer used to invalidate the WHOLE
+                // group screen (all 40 feed cards + the balance math).
+                ComposerGhostText(kind: liveGroup.kind)
 
                 Spacer(minLength: 0)
 
@@ -1204,7 +1414,7 @@ struct SplitGroupDetailView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffect(.regular, in: .capsule)
             .contentShape(Capsule())
         }
         .buttonStyle(.spendWiseTappable)
@@ -1225,32 +1435,6 @@ struct SplitGroupDetailView: View {
             .ignoresSafeArea(edges: .bottom)
         )
         .accessibilityLabel("Add an expense to \(liveGroup.name)")
-        .task(id: liveGroup.kind) {
-            // Rotate the ghost example while the screen is visible.
-            guard !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_400_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(SpendWiseAnimation.standard) {
-                    composerGhostIndex += 1
-                }
-            }
-        }
-    }
-
-    private var composerGhost: String {
-        let examples = Self.composerExamples(for: liveGroup.kind)
-        return "\(examples[composerGhostIndex % examples.count])…"
-    }
-
-    private static func composerExamples(for kind: SplitGroupKind) -> [String] {
-        switch kind {
-        case .trip: return ["Dinner 1,200", "Taxi 350", "Hotel 4,500"]
-        case .home: return ["Groceries 800", "Wifi 999", "Electricity 1,450"]
-        case .couple: return ["Dinner 1,200", "Movie 500", "Groceries 700"]
-        case .event: return ["Tickets 750", "Decorations 900", "Cake 450"]
-        case .other: return ["Dinner 1,200", "Cab 300", "Snacks 250"]
-        }
     }
 
     // MARK: - Members
@@ -1310,29 +1494,64 @@ struct SplitGroupDetailView: View {
             }
             .accessibilityElement(children: .combine)
 
-            VStack(spacing: SpendWiseSpacing.md) {
-                ForEach(SplitActivityRow.groupByDay(Array(items.prefix(40)))) { day in
-                    SplitActivityDaySeparator(label: day.label)
-                    ForEach(day.items) { item in
-                        SplitActivityRow(
-                            item: item,
-                            userId: userId,
-                            viewModel: viewModel,
-                            showGroupContext: false,
-                            onDeleteExpense: { expense in
-                                Task {
-                                    _ = await viewModel.deleteExpense(userId: userId, expenseId: expense.id)
-                                }
-                            },
-                            onEditExpense: { expense in
-                                editingSplitExpense = expense
-                            },
-                            isLanding: landingActivityID == item.id
-                        )
-                        .id(item.id)
-                        // Motion grammar: bills FOLD in, settlements STAMP in.
-                        .transition(NativeSplitView.momentTransition(for: item))
-                    }
+            // LAZY: 40 paper cards built up-front was the stutter — now
+            // each card renders only as it scrolls into view.
+            LazyVStack(spacing: SpendWiseSpacing.md) {
+                // One date voice: every card wears its own date leaf, so the
+                // old day-chip separators had become the same date said twice.
+                ForEach(Array(items.prefix(visibleActivityCount))) { item in
+                    SplitActivityRow(
+                        item: item,
+                        userId: userId,
+                        viewModel: viewModel,
+                        showGroupContext: false,
+                        onDeleteExpense: { expense in
+                            actions.run(
+                                key: "delete-expense-\(expense.id)",
+                                toast: toastManager,
+                                successToast: "Bill deleted",
+                                failureFallback: "Couldn't delete that bill — try again.",
+                                work: { await viewModel.deleteExpense(userId: userId, expenseId: expense.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        },
+                        onEditExpense: { expense in
+                            editingSplitExpense = expense
+                        },
+                        isLanding: landingActivityID == item.id,
+                        onOpenReceipt: { feedReceiptExpense = $0 },
+                        onDeletePayment: { payment in
+                            actions.run(
+                                key: "delete-payment-\(payment.id)",
+                                toast: toastManager,
+                                successToast: "Payment removed",
+                                failureFallback: "Couldn't remove that payment — try again.",
+                                work: { await viewModel.deleteSettlement(userId: userId, settlementId: payment.id) },
+                                viewModelError: { viewModel.errorMessage }
+                            )
+                        }
+                    )
+                    .id(item.id)
+                    // Motion grammar: bills FOLD in, settlements STAMP in.
+                    .transition(NativeSplitView.momentTransition(for: item))
+                }
+
+                // THE WHOLE STORY, not the first chapter: an imported trip
+                // carries months of history, and a hard cap of 40 made it
+                // look like the import stopped at a certain date. Reaching
+                // the last rendered card quietly unlocks the next page —
+                // still lazy, so long histories never cost a slow first frame.
+                if items.count > visibleActivityCount {
+                    Color.clear
+                        .frame(height: 1)
+                        .onAppear {
+                            visibleActivityCount = min(items.count, visibleActivityCount + 40)
+                        }
+                    Text("Loading earlier…")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, SpendWiseSpacing.sm)
                 }
             }
             // The spine: one faint thread down the middle; day chips sit on
@@ -1401,24 +1620,137 @@ struct SplitGroupDetailView: View {
     /// The finish line, treated like one: everyone square, everyone's faces
     /// together on the card. This is the emotional payoff of the whole
     /// feature — it should feel like a group photo, not a status row.
+    /// Open debts between two OTHER members — with a scribe's "mark paid"
+    /// so anyone can record the cash that changed hands and finish the group.
+    private func othersOweSection(
+        _ debts: [SplitViewModel.OpenGroupDebt],
+        viewerIsSquare: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            Text("Between others")
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .padding(.leading, 4)
+
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(spacing: 0) {
+                    ForEach(debts) { debt in
+                        HStack(spacing: SpendWiseSpacing.md) {
+                            SplitAvatarView(
+                                name: viewModel.displayName(for: debt.fromUid, currentUserId: userId),
+                                photoURL: viewModel.photoURL(for: debt.fromUid),
+                                size: 30
+                            )
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(firstName(viewModel.displayName(for: debt.fromUid, currentUserId: userId))) owes \(firstName(viewModel.displayName(for: debt.toUid, currentUserId: userId)))")
+                                    .font(SpendWiseFont.callout)
+                                    .foregroundStyle(SpendWiseColors.textPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(CurrencyFormatter.format(debt.amount, currencyCode: debt.currency))
+                                    .font(SpendWiseFont.moneyCaption)
+                                    .foregroundStyle(SpendWiseColors.accentOrange)
+                            }
+                            Spacer(minLength: SpendWiseSpacing.md)
+                            Button("Mark paid") {
+                                HapticFeedback.light()
+                                confirmingOthersDebt = debt
+                            }
+                            .font(SpendWiseFont.caption.weight(.semibold))
+                            .foregroundStyle(SpendWiseColors.accentBlue)
+                            .buttonStyle(.spendWiseTappable)
+                        }
+                        .padding(.vertical, SpendWiseSpacing.sm)
+                        if debt.id != debts.last?.id {
+                            Divider().overlay(SpendWiseColors.separator).padding(.leading, 42)
+                        }
+                    }
+                }
+            }
+
+            Text(viewerIsSquare
+                ? "Your side is square — the group can close once these hit zero."
+                : "The group can close once every line hits zero.")
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+        }
+        .alert(
+            "Record this payment?",
+            isPresented: Binding(
+                get: { confirmingOthersDebt != nil },
+                set: { if !$0 { confirmingOthersDebt = nil } }
+            ),
+            presenting: confirmingOthersDebt
+        ) { debt in
+            Button("Mark as paid") {
+                let recorded = debt
+                confirmingOthersDebt = nil
+                Task {
+                    // Re-derive at record time: another member may have
+                    // settled (or partially settled) this while the alert
+                    // was up. Record the CURRENT amount, or nothing.
+                    guard let fresh = viewModel.openDebts(in: liveGroup)
+                        .first(where: { $0.id == recorded.id }) else {
+                        viewModel.presentGuardMessage("That balance is already settled.")
+                        return
+                    }
+                    let success = await viewModel.recordSettlement(
+                        userId: userId,
+                        fromUid: fresh.fromUid,
+                        toUid: fresh.toUid,
+                        amount: fresh.amount,
+                        currency: fresh.currency,
+                        groupId: liveGroup.id
+                    )
+                    // SILENCE IS A LIE: a rejected "mark as paid" must say
+                    // so — otherwise the row just sits there, still owed.
+                    if !success {
+                        HapticFeedback.error()
+                        toastManager?.show(
+                            viewModel.errorMessage ?? "Couldn't record that payment. Try again.",
+                            style: .error
+                        )
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmingOthersDebt = nil }
+        } message: { debt in
+            Text("This records that \(firstName(viewModel.displayName(for: debt.fromUid, currentUserId: userId))) paid \(firstName(viewModel.displayName(for: debt.toUid, currentUserId: userId))) \(CurrencyFormatter.format(debt.amount, currencyCode: debt.currency)) outside the app. Both will see it in the feed.")
+        }
+    }
+
     private var allSettledBanner: some View {
         GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.xl) {
             VStack(spacing: SpendWiseSpacing.md) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(SpendWiseFont.scaled(size: 30, weight: .semibold))
-                    .foregroundStyle(SpendWiseColors.accentGreen)
-                    .shadow(color: SpendWiseColors.accentGreen.opacity(0.35), radius: 10)
+                // The seal, stamped: a single soft burst blooms behind it as
+                // it springs in — the emotional payoff, played once, calmly.
+                ZStack {
+                    Circle()
+                        .fill(SpendWiseColors.accentGreen.opacity(0.18))
+                        .frame(width: 64, height: 64)
+                        .scaleEffect(squareBurst ? 1.9 : 0.5)
+                        .opacity(squareBurst ? 0 : 0.9)
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(SpendWiseFont.scaled(size: 34, weight: .semibold))
+                        .foregroundStyle(SpendWiseColors.accentGreen)
+                        .shadow(color: SpendWiseColors.accentGreen.opacity(0.35), radius: 10)
+                        .scaleEffect(squareSealIn ? 1 : 0.4)
+                        .rotationEffect(.degrees(squareSealIn ? 0 : -18))
+                }
 
                 Text("All square")
                     .font(SpendWiseFont.subheadline)
                     .foregroundStyle(SpendWiseColors.textPrimary)
+                    .opacity(squareSealIn ? 1 : 0)
 
                 Text("Nobody owes anything in \(liveGroup.name).")
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textSecondary)
                     .multilineTextAlignment(.center)
+                    .opacity(squareSealIn ? 1 : 0)
 
-                // The group photo: everyone who's square with each other.
+                // The group photo: everyone who's square with each other,
+                // sliding together as the moment lands.
                 HStack(spacing: -8) {
                     ForEach(Array(liveGroup.memberUids.prefix(6)), id: \.self) { uid in
                         SplitAvatarView(
@@ -1438,6 +1770,8 @@ struct SplitGroupDetailView: View {
                     }
                 }
                 .padding(.top, 2)
+                .scaleEffect(squareFacesIn ? 1 : 0.85)
+                .opacity(squareFacesIn ? 1 : 0)
 
                 // The finish line earns a finish: the creator can close the
                 // story right where it resolves.
@@ -1464,8 +1798,380 @@ struct SplitGroupDetailView: View {
             }
             .frame(maxWidth: .infinity)
         }
+        .onAppear { playSquareCelebration() }
+        .onDisappear {
+            squareSealIn = false; squareBurst = false; squareFacesIn = false
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("All square. Nobody owes anything in \(liveGroup.name).")
+    }
+
+    /// The finish-line entrance: seal springs, a single burst blooms, faces
+    /// slide together, one success haptic. Respects Reduce Motion (shows the
+    /// end state instantly). Plays once per appearance.
+    private func playSquareCelebration() {
+        guard !squareSealIn else { return }
+        #if canImport(UIKit)
+        if UIAccessibility.isReduceMotionEnabled {
+            squareSealIn = true; squareFacesIn = true
+            return
+        }
+        #endif
+        HapticFeedback.success()
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
+            squareSealIn = true
+        }
+        withAnimation(.easeOut(duration: 0.7)) {
+            squareBurst = true
+        }
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.7).delay(0.12)) {
+            squareFacesIn = true
+        }
+    }
+
+    // MARK: - Trip Mode
+
+    /// One switch, the whole experience: Home grows the trip pulse, the add
+    /// flow offers this group first, and the Lock Screen card starts
+    /// automatically. Ending reverses all of it.
+    private func toggleTripMode() {
+        HapticFeedback.medium()
+        if TripModeStore.shared.isActive(liveGroup.id) {
+            TripModeStore.shared.setActive(nil)
+            #if os(iOS)
+            TripLiveActivityController.end(groupId: liveGroup.id)
+            #endif
+            toastManager?.show("Trip Mode ended", style: .info)
+        } else {
+            TripModeStore.shared.setActive(liveGroup.id)
+            #if os(iOS)
+            if TripLiveActivityController.isSupported {
+                TripLiveActivityController.start(
+                    groupId: liveGroup.id,
+                    groupName: liveGroup.name,
+                    coverEmoji: liveGroup.coverEmoji,
+                    kindSymbol: liveGroup.kind.symbol,
+                    snapshot: tripActivitySnapshot()
+                )
+            }
+            #endif
+            toastManager?.show("Trip Mode on — \(liveGroup.name) is front and center", style: .success)
+        }
+    }
+
+    // MARK: - Trip Live Activity
+
+    #if os(iOS)
+    private func tripActivitySnapshot() -> TripLiveActivityController.Snapshot {
+        let summary = GroupSummaryCalculator.summarize(
+            group: liveGroup, expenses: viewModel.expenses, fallbackCurrency: currencyCode
+        )
+        // The Lock Screen card speaks ONE currency (the group's). Your net
+        // is that currency's bucket from the ONE engine — never a
+        // cross-currency sum beside a group-currency total.
+        let yourNet = viewModel.groupNetsByCurrency(liveGroup, currentUid: userId)
+            .first { $0.currency == summary.currencyCode }?.net ?? 0
+        return TripLiveActivityController.Snapshot(
+            totalSpent: summary.totalSpent,
+            yourNet: yourNet,
+            currencyCode: summary.currencyCode,
+            billCount: viewModel.groupExpenses(liveGroup).count
+        )
+    }
+
+    private func toggleTripLiveActivity() {
+        HapticFeedback.light()
+        if TripLiveActivityController.isActive(groupId: liveGroup.id) {
+            TripLiveActivityController.end(groupId: liveGroup.id)
+            toastManager?.show("Removed from Lock Screen", style: .info)
+        } else {
+            TripLiveActivityController.start(
+                groupId: liveGroup.id,
+                groupName: liveGroup.name,
+                coverEmoji: liveGroup.coverEmoji,
+                kindSymbol: liveGroup.kind.symbol,
+                snapshot: tripActivitySnapshot()
+            )
+            toastManager?.show("Trip pinned to your Lock Screen", style: .success)
+        }
+    }
+    #endif
+
+    // MARK: - The statement (operating picture)
+
+    /// Five ledger lines that tell the group where it stands: budget,
+    /// committed, paid, still expected, unsettled. Receipt language —
+    /// dotted leaders, money right — because this IS the group's receipt.
+    @ViewBuilder
+    private func groupStatementSection(_ statement: GroupStatement) -> some View {
+        if statement.paid > 0 || statement.stillExpected > 0 || statement.budget != nil {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                SectionHeader("The Statement")
+
+                GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                    VStack(spacing: SpendWiseSpacing.sm) {
+                        if let budget = statement.budget {
+                            statementLine("Budget", amount: budget, code: statement.currencyCode)
+                        }
+                        if statement.stillExpected > 0 {
+                            statementLine("Committed", amount: statement.committed, code: statement.currencyCode,
+                                          tint: statementCommittedTint(statement))
+                        }
+                        statementLine("Paid", amount: statement.paid, code: statement.currencyCode)
+                        if statement.stillExpected > 0 {
+                            statementLine("Still expected", amount: statement.stillExpected, code: statement.currencyCode,
+                                          tint: SpendWiseColors.textSecondary)
+                        }
+                        if statement.unsettled > 0 {
+                            Divider().overlay(SpendWiseColors.separator)
+                            statementLine("Unsettled between members", amount: statement.unsettled,
+                                          code: statement.currencyCode, tint: SpendWiseColors.accentOrange)
+                        }
+                        if let headroom = statement.budgetHeadroom {
+                            Divider().overlay(SpendWiseColors.separator)
+                            statementLine(
+                                headroom >= 0 ? "Headroom" : "Over plan",
+                                amount: abs(headroom),
+                                code: statement.currencyCode,
+                                tint: headroom >= 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func statementLine(
+        _ label: String,
+        amount: Decimal,
+        code: String,
+        tint: Color = SpendWiseColors.textPrimary
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: SpendWiseSpacing.sm) {
+            Text(label)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            DottedLeader()
+            Text(CurrencyFormatter.format(amount, currencyCode: code))
+                .font(SpendWiseFont.moneyCallout)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .contentTransition(.numericText())
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func statementCommittedTint(_ statement: GroupStatement) -> Color {
+        guard let budget = statement.budget else { return SpendWiseColors.textPrimary }
+        return statement.committed > budget ? SpendWiseColors.accentOrange : SpendWiseColors.textPrimary
+    }
+
+    // MARK: - Planned costs
+
+    /// Costs the group knows are coming. "Log" converts one into a real
+    /// shared expense with the composer prefilled; the plan item retires
+    /// when it saves.
+    @ViewBuilder
+    private var plannedCostsSection: some View {
+        let costs = (liveGroup.plannedCosts ?? []).sorted {
+            ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture)
+        }
+        if !costs.isEmpty || showPlannedForm || !liveGroup.isClosed {
+            VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+                HStack(spacing: SpendWiseSpacing.sm) {
+                    Text("Planned")
+                        .font(SpendWiseFont.label)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                    if !costs.isEmpty {
+                        Text("\(costs.count)")
+                            .font(SpendWiseFont.label)
+                            .foregroundStyle(SpendWiseColors.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                    if !liveGroup.isClosed {
+                        Button {
+                            HapticFeedback.light()
+                            withAnimation(SpendWiseAnimation.snappy) { showPlannedForm.toggle() }
+                        } label: {
+                            Image(systemName: showPlannedForm ? "xmark.circle.fill" : "plus.circle.fill")
+                                .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
+                                .foregroundStyle(SpendWiseColors.accentBlue)
+                                .minTouchTarget()
+                        }
+                        .buttonStyle(.spendWiseTappable)
+                        .accessibilityLabel(showPlannedForm ? "Close planned cost form" : "Add planned cost")
+                    }
+                }
+
+                if costs.isEmpty, !showPlannedForm {
+                    Text("Hotel balance, the boat day — costs you know are coming shape the statement before they're paid.")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(costs.enumerated()), id: \.element.id) { index, cost in
+                            if index > 0 {
+                                Divider().overlay(SpendWiseColors.separator)
+                            }
+                            plannedRow(cost)
+                        }
+                    }
+                }
+
+                if showPlannedForm {
+                    plannedForm
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+        }
+    }
+
+    private func plannedRow(_ cost: GroupPlannedCost) -> some View {
+        let overdue = cost.dueDate.map { $0 < Calendar.current.startOfDay(for: Date()) } ?? false
+        return HStack(spacing: SpendWiseSpacing.md) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(cost.name)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .lineLimit(1)
+                if let due = cost.dueDate {
+                    Text(overdue ? "was due \(due.formatted(.dateTime.month(.abbreviated).day()))"
+                                 : "due \(due.formatted(.dateTime.month(.abbreviated).day()))")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(overdue ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
+                }
+            }
+
+            Spacer(minLength: SpendWiseSpacing.md)
+
+            Text(CurrencyFormatter.format(cost.amount, currencyCode: groupCurrency))
+                .font(SpendWiseFont.moneyCaption)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+
+            if !liveGroup.isClosed {
+                Button {
+                    HapticFeedback.light()
+                    loggingPlannedCost = cost
+                } label: {
+                    Text("Log")
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                        .foregroundStyle(SpendWiseColors.accentBlue)
+                        .padding(.horizontal, SpendWiseSpacing.md)
+                        .padding(.vertical, 5)
+                        .background(SpendWiseColors.blueSelectedSurface)
+                        .clipShape(Capsule())
+                        .minTouchTarget()
+                }
+                .buttonStyle(.spendWiseTappable)
+                .accessibilityLabel("Log \(cost.name) as an expense")
+
+                Button {
+                    HapticFeedback.light()
+                    actions.run(
+                        key: "remove-planned-\(cost.id)",
+                        toast: toastManager,
+                        successToast: "Planned cost removed",
+                        failureFallback: "Couldn't remove that planned cost — try again.",
+                        work: { await viewModel.removePlannedCost(groupId: liveGroup.id, costId: cost.id) },
+                        viewModelError: { viewModel.errorMessage }
+                    )
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(SpendWiseFont.scaled(size: 15))
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                        .minTouchTarget()
+                }
+                .buttonStyle(.spendWiseTappable)
+                .accessibilityLabel("Remove \(cost.name)")
+            }
+        }
+        .padding(.vertical, SpendWiseSpacing.sm)
+    }
+
+    private var plannedForm: some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            HStack(spacing: SpendWiseSpacing.md) {
+                TextField("Name — e.g. Hotel balance", text: $plannedName)
+                    .font(SpendWiseFont.body)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .tint(SpendWiseColors.accentBlue)
+
+                TextField("0", text: $plannedAmount)
+                    .font(SpendWiseFont.moneyCallout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                    .multilineTextAlignment(.trailing)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+                    .tint(SpendWiseColors.accentBlue)
+                    .frame(width: 92)
+            }
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, 12)
+            .background(SpendWiseColors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+
+            HStack(spacing: SpendWiseSpacing.md) {
+                Toggle(isOn: $plannedHasDue.animation(SpendWiseAnimation.snappy)) {
+                    Text("Due date")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+                .toggleStyle(.switch)
+                .tint(SpendWiseColors.buttonBlue)
+                .fixedSize()
+
+                if plannedHasDue {
+                    DatePicker("", selection: $plannedDue, in: Date()..., displayedComponents: .date)
+                        .datePickerStyle(.compact)
+                        .labelsHidden()
+                        .tint(SpendWiseColors.accentBlue)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    addPlannedDraft()
+                } label: {
+                    Text("Add")
+                        .font(SpendWiseFont.caption.weight(.semibold))
+                        .foregroundStyle(canAddPlanned ? .white : SpendWiseColors.textTertiary)
+                        .padding(.horizontal, SpendWiseSpacing.lg)
+                        .padding(.vertical, 8)
+                        .background(canAddPlanned ? SpendWiseColors.buttonBlue : SpendWiseColors.surfaceActive)
+                        .clipShape(Capsule())
+                        .minTouchTarget()
+                }
+                .buttonStyle(.spendWiseTappable)
+                .disabled(!canAddPlanned)
+                .accessibilityLabel("Add planned cost")
+            }
+        }
+    }
+
+    private var canAddPlanned: Bool {
+        !plannedName.trimmingCharacters(in: .whitespaces).isEmpty
+            && (Decimal(moneyInput: plannedAmount) ?? 0) > 0
+    }
+
+    private func addPlannedDraft() {
+        guard let amount = Decimal(moneyInput: plannedAmount), amount > 0 else { return }
+        HapticFeedback.success()
+        let due = plannedHasDue ? plannedDue : nil
+        Task {
+            _ = await viewModel.addPlannedCost(
+                userId: userId, groupId: liveGroup.id,
+                name: plannedName, amount: amount, dueDate: due
+            )
+        }
+        plannedName = ""
+        plannedAmount = ""
+        plannedHasDue = false
+        withAnimation(SpendWiseAnimation.snappy) { showPlannedForm = false }
     }
 
     // MARK: - Closed state
@@ -1494,11 +2200,16 @@ struct SplitGroupDetailView: View {
             if liveGroup.createdBy == userId {
                 Button {
                     HapticFeedback.light()
-                    Task {
-                        _ = await viewModel.reopenGroup(userId: userId, groupId: liveGroup.id)
-                    }
+                    actions.run(
+                        key: "reopen-\(liveGroup.id)",
+                        toast: toastManager,
+                        successToast: "Trip reopened",
+                        failureFallback: "Couldn't reopen the trip — try again.",
+                        work: { await viewModel.reopenGroup(userId: userId, groupId: liveGroup.id) },
+                        viewModelError: { viewModel.errorMessage }
+                    )
                 } label: {
-                    Text("Reopen")
+                    Text(actions.isRunning("reopen-\(liveGroup.id)") ? "Reopening…" : "Reopen")
                         .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
                         .foregroundStyle(SpendWiseColors.accentBlue)
                         .padding(.horizontal, SpendWiseSpacing.lg)
@@ -1507,6 +2218,9 @@ struct SplitGroupDetailView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.spendWiseTappable)
+                // The runner already blocks re-entry; disabling makes it
+                // visible so the button reads as "working", not dead.
+                .disabled(actions.isRunning("reopen-\(liveGroup.id)"))
             }
         }
         .padding(.horizontal, 14)
@@ -1532,6 +2246,56 @@ struct SplitGroupDetailView: View {
 
 }
 
+// MARK: - Composer ghost ticker
+//
+// The rotating "Dinner 1,200…" example, isolated so its timer invalidates
+// ONLY this label — never the group screen around it.
+private struct ComposerGhostText: View {
+    let kind: SplitGroupKind
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var index = 0
+
+    private var examples: [String] {
+        switch kind {
+        case .trip: return ["Dinner 1,200", "Taxi 350", "Hotel 4,500"]
+        case .home: return ["Groceries 800", "Wifi 999", "Electricity 1,450"]
+        case .couple: return ["Dinner 1,200", "Movie 500", "Groceries 700"]
+        case .event: return ["Tickets 750", "Decorations 900", "Cake 450"]
+        case .other: return ["Dinner 1,200", "Cab 300", "Snacks 250"]
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: kind.symbol)
+                .font(SpendWiseFont.scaled(size: 11, weight: .semibold))
+                .foregroundStyle(SpendWiseColors.textTertiary)
+            Text("\(examples[index % examples.count])…")
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .lineLimit(1)
+                .id(index)
+                .transition(.opacity)
+        }
+        .task(id: kind) {
+            guard !reduceMotion,
+                  !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+            // A placeholder hint doesn't need to cycle forever — a few
+            // rotations shows the idea, then it rests. An infinite idle
+            // timer is pure background heat for a decorative touch.
+            var cycles = 0
+            while !Task.isCancelled, cycles < examples.count * 2 {
+                try? await Task.sleep(nanoseconds: 3_400_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(SpendWiseAnimation.standard) {
+                    index += 1
+                }
+                cycles += 1
+            }
+        }
+    }
+}
+
 // MARK: - Group Settings sheet
 
 /// Rename, set an emoji + budget, and manage the roster. Removing a member is
@@ -1539,7 +2303,12 @@ struct SplitGroupDetailView: View {
 struct GroupSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
-    @Bindable var viewModel: SplitViewModel
+    // Plain `let`, not `@Bindable`: this sheet never uses `$viewModel.x`
+    // (all bindings are manual Binding(get:set:)). @Observable still drives
+    // re-renders on read. Dropping @Bindable also removes the dynamicMember
+    // subscript whose ambiguity was collapsing the type-checker across the
+    // whole sheet ("unable to type-check in reasonable time").
+    let viewModel: SplitViewModel
     let group: SplitGroup
     let userId: String
     let currencyCode: String
@@ -1548,6 +2317,9 @@ struct GroupSettingsSheet: View {
     @State private var name = ""
     @State private var emoji = ""
     @State private var budgetText = ""
+    @State private var hasTripDates = false
+    @State private var tripStart = Date()
+    @State private var tripEnd = Date()
     @State private var isSaving = false
     @State private var busyMemberUid: String?
     @State private var photoItem: PhotosPickerItem?
@@ -1571,19 +2343,26 @@ struct GroupSettingsSheet: View {
         return viewModel.acceptedFriends.filter { !members.contains($0.friendUid) }
     }
 
+    // Inline editors fold open beneath their rows.
+    @State private var editingBudget = false
+    @State private var editingDates = false
+    @FocusState private var nameFocused: Bool
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: SpendWiseSpacing.xl) {
-                    identitySection
-                    kindSection
-                    budgetSection
+                VStack(spacing: SpendWiseLayout.sectionGap) {
+                    identityHero
+                    planCard
+                    preferencesCard
                     membersSection
                     if let error = viewModel.errorMessage {
                         ScreenErrorBanner(error)
                     }
                 }
-                .padding(SpendWiseSpacing.xl)
+                .padding(.horizontal, SpendWiseSpacing.xl)
+                .padding(.top, SpendWiseSpacing.md)
+                .padding(.bottom, SpendWiseSpacing.xxl)
             }
             .scrollDismissesKeyboard(.interactively)
             .spendWiseScreenBackground()
@@ -1591,180 +2370,447 @@ struct GroupSettingsSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(SpendWiseColors.textSecondary)
-                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Saving…" : "Save") { saveIdentity() }
-                        .foregroundStyle(SpendWiseColors.accentBlue)
-                        .disabled(isSaving)
+                    Button(isSaving ? "Saving…" : "Done") {
+                        saveIdentity()
+                    }
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+                    .disabled(isSaving)
                 }
             }
             .onAppear {
                 name = liveGroup.name
                 emoji = liveGroup.coverEmoji ?? ""
                 budgetText = liveGroup.budget.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+                hasTripDates = liveGroup.startDate != nil
+                tripStart = liveGroup.startDate ?? Date()
+                tripEnd = liveGroup.endDate ?? liveGroup.startDate ?? Date()
             }
         }
     }
 
-    private var identitySection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
-            SheetSectionLabel("Name & Icon")
+    // MARK: - Identity hero
+    //
+    // The group as a person would appear: its face, its name, what it is.
+    // One edit menu on the face; the name edits in place.
 
-            HStack(spacing: SpendWiseSpacing.md) {
-                // Live preview of the resolved icon (photo > emoji > name).
-                GroupIconView(group: previewGroup, size: 56)
-
-                VStack(spacing: SpendWiseSpacing.sm) {
-                    TextField("Group name", text: $name)
-                        .font(SpendWiseFont.body)
-                        .foregroundStyle(SpendWiseColors.textPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(SpendWiseColors.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
-
-                    HStack(spacing: SpendWiseSpacing.sm) {
-                        TextField("🏝️", text: $emoji)
-                            .multilineTextAlignment(.center)
-                            .font(SpendWiseFont.scaled(size: 22))
-                            .frame(width: 48, height: 40)
-                            .background(SpendWiseColors.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
-                            .onChange(of: emoji) { _, newValue in
-                                if newValue.count > 1, let first = newValue.first { emoji = String(first) }
-                            }
-
-                        Button {
-                            let basis = name.isEmpty ? liveGroup.name : name
-                            if let suggested = GroupIconSuggester.suggestedEmoji(for: basis) {
-                                emoji = suggested
-                            }
-                        } label: {
-                            Label("Suggest", systemImage: "wand.and.stars")
-                                .font(SpendWiseFont.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.spendWiseTappable)
-                        .foregroundStyle(SpendWiseColors.accentBlue)
-                    }
-                }
-            }
-
-            // Photo controls — only when an uploader is wired in.
-            if onUploadGroupPhoto != nil {
-                HStack(spacing: SpendWiseSpacing.md) {
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Label(isUploadingPhoto ? "Uploading…" : "Choose photo", systemImage: "photo")
-                            .font(SpendWiseFont.caption.weight(.semibold))
-                            .foregroundStyle(SpendWiseColors.accentBlue)
-                    }
-                    .disabled(isUploadingPhoto)
-
-                    if liveGroup.coverPhotoURL != nil {
-                        Button("Remove photo", role: .destructive) {
-                            Task { _ = await viewModel.setGroupPhotoURL(groupId: group.id, url: nil) }
-                        }
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.accentOrange)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
+    // Split into typed sub-views: one 126-line VStack overwhelmed the
+    // Swift type-checker ("unable to type-check in reasonable time").
+    private var identityHero: some View {
+        VStack(spacing: SpendWiseSpacing.md) {
+            heroIconMenu
+            heroPhotoPicker
+            heroNameBlock
+            heroKindChips
         }
+        .frame(maxWidth: .infinity)
         .onChange(of: photoItem) { _, item in
-            guard let item, let onUploadGroupPhoto else { return }
-            Task {
-                isUploadingPhoto = true
-                defer { isUploadingPhoto = false }
-                guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-                #if canImport(UIKit)
-                let prepared = UIImage(data: data)?
-                    .spendWiseDownsampled(maxPixel: 512)
-                    .jpegData(compressionQuality: 0.7) ?? data
-                #else
-                let prepared = data
-                #endif
-                if let url = try? await onUploadGroupPhoto(group.id, prepared) {
-                    _ = await viewModel.setGroupPhotoURL(groupId: group.id, url: url)
-                }
-            }
+            handlePickedPhoto(item)
         }
     }
 
-    /// What the group is for — changing it re-tailors the Pulse instantly.
-    /// Applies immediately (no Save needed): it's a classification, not a
-    /// draft edit.
-    private var kindSection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            SheetSectionLabel("Group Type")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: SpendWiseSpacing.sm) {
-                    ForEach(SplitGroupKind.allCases) { kind in
-                        let isOn = liveGroup.kind == kind
-                        Button {
-                            HapticFeedback.selection()
-                            Task { await viewModel.setGroupKind(groupId: group.id, kind: kind) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: kind.symbol)
-                                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
-                                Text(kind.label)
-                                    .font(SpendWiseFont.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(isOn ? SpendWiseColors.accentBlue : SpendWiseColors.textSecondary)
-                            .padding(.horizontal, SpendWiseSpacing.md)
-                            .padding(.vertical, 8)
-                            .background(isOn ? SpendWiseColors.accentBlue.opacity(0.12) : SpendWiseColors.surface)
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    isOn ? SpendWiseColors.accentBlue.opacity(0.5) : SpendWiseColors.surfaceBorder,
-                                    lineWidth: isOn ? 1.2 : 0.5
-                                )
-                            )
-                        }
-                        .buttonStyle(.spendWiseTappable)
-                        .accessibilityLabel("\(kind.label)\(isOn ? ", selected" : "")")
-                        .accessibilityAddTraits(isOn ? [.isSelected, .isButton] : .isButton)
+    private var heroIconMenu: some View {
+        Menu {
+            Button {
+                let basis = name.isEmpty ? liveGroup.name : name
+                if let suggested = GroupIconSuggester.suggestedEmoji(for: basis) {
+                    emoji = suggested
+                    HapticFeedback.selection()
+                }
+            } label: {
+                Label("Suggest an emoji", systemImage: "wand.and.stars")
+            }
+            if liveGroup.coverPhotoURL != nil {
+                Button(role: .destructive) {
+                    Task { _ = await viewModel.setGroupPhotoURL(groupId: group.id, url: nil) }
+                } label: {
+                    Label("Remove photo", systemImage: "trash")
+                }
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                GroupIconView(group: previewGroup, size: 84)
+                    .shadow(color: .black.opacity(0.25), radius: 12, y: 5)
+
+                // The edit badge — the universal "this is changeable".
+                Image(systemName: "pencil")
+                    .font(SpendWiseFont.scaled(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(SpendWiseColors.buttonBlue))
+                    .overlay(Circle().strokeBorder(SpendWiseColors.background, lineWidth: 2))
+                    .offset(x: 4, y: 4)
+            }
+        }
+        .accessibilityLabel("Change group icon")
+    }
+
+    @ViewBuilder
+    private var heroPhotoPicker: some View {
+        // Photo picking rides the same hero (no separate row).
+        if onUploadGroupPhoto != nil {
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                Text(isUploadingPhoto ? "Uploading…" : "Choose photo")
+                    .font(SpendWiseFont.caption.weight(.semibold))
+                    .foregroundStyle(SpendWiseColors.accentBlue)
+            }
+            .disabled(isUploadingPhoto)
+        }
+    }
+
+    private var heroNameBlock: some View {
+        VStack(spacing: 4) {
+            TextField("Group name", text: $name)
+                .font(SpendWiseFont.title2)
+                .foregroundStyle(SpendWiseColors.textPrimary)
+                .multilineTextAlignment(.center)
+                .focused($nameFocused)
+                .submitLabel(.done)
+                .onSubmit { saveIdentity(stayOpen: true) }
+                .tint(SpendWiseColors.accentBlue)
+
+            HStack(spacing: 5) {
+                TextField("emoji", text: $emoji, prompt: Text("＋ emoji").font(SpendWiseFont.label))
+                    .multilineTextAlignment(.center)
+                    .font(SpendWiseFont.scaled(size: 16))
+                    .frame(width: 64)
+                    .onChange(of: emoji) { _, newValue in
+                        if newValue.count > 1, let first = newValue.first { emoji = String(first) }
                     }
-                }
-                .padding(.vertical, 2)
+                Text("·")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                Text(heroMetaLine)
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
             }
-            Text("Tailors the group's stats — trips get per-day burn, homes get the monthly rhythm.")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var budgetSection: some View {
-        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            SheetSectionLabel("Budget (optional)")
+    private var heroMetaLine: String {
+        let count = liveGroup.memberUids.count
+        let since = liveGroup.createdAt.formatted(.dateTime.month(.abbreviated).year())
+        return "\(count) members · since \(since)"
+    }
+
+    private var heroKindChips: some View {
+        // Kind chips — centered, part of identity ("what this group IS").
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: SpendWiseSpacing.sm) {
+                ForEach(SplitGroupKind.allCases) { kind in
+                    heroKindChip(kind)
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func heroKindChip(_ kind: SplitGroupKind) -> some View {
+        let isOn = liveGroup.kind == kind
+        return Button {
+            HapticFeedback.selection()
+            Task { await viewModel.setGroupKind(groupId: group.id, kind: kind) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: kind.symbol)
+                    .font(SpendWiseFont.scaled(size: 12, weight: .semibold))
+                Text(kind.label)
+                    .font(SpendWiseFont.caption.weight(.semibold))
+            }
+            .foregroundStyle(isOn ? Color.white : SpendWiseColors.textSecondary)
+            .padding(.horizontal, SpendWiseSpacing.md)
+            .padding(.vertical, 8)
+            .background(isOn ? SpendWiseColors.buttonBlue : SpendWiseColors.surface)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityLabel("\(kind.label)\(isOn ? ", selected" : "")")
+        .accessibilityAddTraits(isOn ? [.isSelected, .isButton] : .isButton)
+    }
+
+    private func handlePickedPhoto(_ item: PhotosPickerItem?) {
+        guard let item, let onUploadGroupPhoto else { return }
+        Task {
+            isUploadingPhoto = true
+            defer { isUploadingPhoto = false }
+            guard let data = try? await item.loadTransferable(type: Data.self) else { return }
+            #if canImport(UIKit)
+            let prepared = UIImage(data: data)?
+                .spendWiseDownsampled(maxPixel: 512)
+                .jpegData(compressionQuality: 0.7) ?? data
+            #else
+            let prepared = data
+            #endif
+            if let url = try? await onUploadGroupPhoto(group.id, prepared) {
+                _ = await viewModel.setGroupPhotoURL(groupId: group.id, url: url)
+            }
+        }
+    }
+
+    // MARK: - Plan card (budget + dates as rows)
+
+    // Rows extracted into typed helpers: the generic settingsCard closure +
+    // inline Binding(get:set:) + conditional editors together blew the Swift
+    // type-checker's budget. Each piece now type-checks on its own.
+    private var planCard: some View {
+        settingsCard("Plan") {
+            budgetRow
+            budgetEditor
+            Divider().overlay(SpendWiseColors.separator).padding(.leading, 44)
+            datesRow
+            datesEditor
+        }
+    }
+
+    private var budgetValue: String {
+        liveGroup.budget.map { CurrencyFormatter.format($0, currencyCode: currencyCode) } ?? "None"
+    }
+
+    private var budgetRow: some View {
+        settingRow(
+            icon: "chart.pie.fill",
+            tint: SpendWiseColors.accentBlue,
+            title: "Budget",
+            value: budgetValue,
+            isExpanded: editingBudget
+        ) {
+            withAnimation(SpendWiseAnimation.snappy) {
+                if editingBudget { saveIdentity(stayOpen: true) }
+                editingBudget.toggle()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var budgetEditor: some View {
+        if editingBudget {
             HStack(spacing: SpendWiseSpacing.sm) {
                 Text(currencyCode)
-                    .font(SpendWiseFont.callout)
+                    .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textTertiary)
                 TextField("No budget", text: $budgetText)
                     #if os(iOS)
                     .keyboardType(.decimalPad)
                     #endif
-                    .font(SpendWiseFont.body)
+                    .font(SpendWiseFont.moneyCallout)
                     .foregroundStyle(SpendWiseColors.textPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(SpendWiseColors.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.md, style: .continuous))
+                    .tint(SpendWiseColors.accentBlue)
             }
-            Text("Track the group's spend against a target, like a trip budget. Leave blank for none.")
-                .font(SpendWiseFont.caption)
-                .foregroundStyle(SpendWiseColors.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, SpendWiseSpacing.lg)
+            .padding(.vertical, 10)
+            .background(SpendWiseColors.surfaceHover)
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+            .padding(.leading, 44)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
+    }
+
+    private var datesValue: String {
+        guard hasTripDates else { return "None" }
+        let start = tripStart.formatted(.dateTime.month(.abbreviated).day())
+        let end = tripEnd.formatted(.dateTime.month(.abbreviated).day())
+        return "\(start) – \(end)"
+    }
+
+    private var datesRow: some View {
+        settingRow(
+            icon: "calendar",
+            tint: SpendWiseColors.accentCyan,
+            title: "Dates",
+            value: datesValue,
+            isExpanded: editingDates
+        ) {
+            withAnimation(SpendWiseAnimation.snappy) {
+                if editingDates { saveIdentity(stayOpen: true) }
+                editingDates.toggle()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var datesEditor: some View {
+        if editingDates {
+            VStack(spacing: SpendWiseSpacing.sm) {
+                Toggle(isOn: $hasTripDates.animation(SpendWiseAnimation.snappy)) {
+                    Text("Set a start and end")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                }
+                .tint(SpendWiseColors.buttonBlue)
+
+                if hasTripDates {
+                    DatePicker("Start", selection: $tripStart, displayedComponents: .date)
+                        .font(SpendWiseFont.caption)
+                    DatePicker("End", selection: $tripEnd, in: tripStart..., displayedComponents: .date)
+                        .font(SpendWiseFont.caption)
+                }
+            }
+            .tint(SpendWiseColors.accentBlue)
+            .padding(.leading, 44)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    // MARK: - Preferences card
+
+    private var preferencesCard: some View {
+        settingsCard("Preferences") {
+            simplifyRow
+            Divider().overlay(SpendWiseColors.separator).padding(.leading, 44)
+            muteRow
+            Divider().overlay(SpendWiseColors.separator).padding(.leading, 44)
+            inviteRow
+        }
+    }
+
+    private var simplifyBinding: Binding<Bool> {
+        Binding(
+            get: { liveGroup.simplifyDebts == true },
+            set: { enabled in
+                HapticFeedback.selection()
+                Task { _ = await viewModel.setSimplifyDebts(groupId: group.id, enabled: enabled) }
+            }
+        )
+    }
+
+    private var simplifyRow: some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            settingIcon("arrow.triangle.branch", tint: SpendWiseColors.accentCyan)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Simplify group debts")
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text("Fewest payments settle everyone")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            Spacer(minLength: SpendWiseSpacing.md)
+            Toggle("", isOn: simplifyBinding)
+                .labelsHidden()
+                .tint(SpendWiseColors.buttonBlue)
+        }
+        .padding(.vertical, SpendWiseSpacing.sm)
+    }
+
+    private var muteBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.isGroupMuted(group.id) },
+            set: { muted in
+                HapticFeedback.selection()
+                Task { await viewModel.setGroupMuted(userId: userId, groupId: group.id, muted: muted) }
+            }
+        )
+    }
+
+    private var muteRow: some View {
+        HStack(spacing: SpendWiseSpacing.md) {
+            settingIcon("bell.slash.fill", tint: SpendWiseColors.accentOrange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Mute notifications")
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text("No pushes from this group")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            Spacer(minLength: SpendWiseSpacing.md)
+            Toggle("", isOn: muteBinding)
+                .labelsHidden()
+                .tint(SpendWiseColors.buttonBlue)
+        }
+        .padding(.vertical, SpendWiseSpacing.sm)
+    }
+
+    private var inviteRow: some View {
+        ShareLink(
+            item: URL(string: "spendwise://add-friend/\(userId)")!,
+            message: Text("Join me on SpendWise so we can split \(liveGroup.name) — tap the link with the app installed.")
+        ) {
+            HStack(spacing: SpendWiseSpacing.md) {
+                settingIcon("link", tint: SpendWiseColors.accentGreen)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Invite via link")
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                    Text("Sends you a friend request first")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+                Spacer(minLength: SpendWiseSpacing.md)
+                Image(systemName: "square.and.arrow.up")
+                    .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .contentShape(Rectangle())
+        }
+        .simultaneousGesture(TapGesture().onEnded { HapticFeedback.light() })
+    }
+
+    // MARK: - Card scaffolding (the mature settings grammar)
+
+    private func settingsCard<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
+            Text(title)
+                .font(SpendWiseFont.label)
+                .foregroundStyle(SpendWiseColors.textTertiary)
+                .padding(.leading, 4)
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: 0) {
+                    content()
+                }
+            }
+        }
+    }
+
+    private func settingIcon(_ symbol: String, tint: Color) -> some View {
+        Image(systemName: symbol)
+            .font(SpendWiseFont.scaled(size: 13, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 32, height: 32)
+            .background(tint.opacity(0.13))
+            .clipShape(Circle())
+    }
+
+    /// Value row that folds an editor open beneath it.
+    private func settingRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        value: String,
+        isExpanded: Bool,
+        onTap: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticFeedback.light()
+            onTap()
+        } label: {
+            HStack(spacing: SpendWiseSpacing.md) {
+                settingIcon(icon, tint: tint)
+                Text(title)
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Spacer(minLength: SpendWiseSpacing.md)
+                Text(value)
+                    .font(SpendWiseFont.moneyCaption)
+                    .foregroundStyle(value == "None" ? SpendWiseColors.textTertiary : SpendWiseColors.textPrimary)
+                Image(systemName: "chevron.down")
+                    .font(SpendWiseFont.scaled(size: 10, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
+            }
+            .padding(.vertical, SpendWiseSpacing.sm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityHint(isExpanded ? "Closes the editor" : "Opens the editor")
     }
 
     private var membersSection: some View {
@@ -1850,18 +2896,21 @@ struct GroupSettingsSheet: View {
         .padding(.vertical, SpendWiseSpacing.sm)
     }
 
-    private func saveIdentity() {
+    private func saveIdentity(stayOpen: Bool = false) {
         guard !isSaving else { return }
         isSaving = true
         Task {
             _ = await viewModel.renameGroup(groupId: group.id, name: name)
             _ = await viewModel.setGroupEmoji(groupId: group.id, emoji: emoji)
-            let cleaned = budgetText
-                .replacingOccurrences(of: ",", with: "")
-                .trimmingCharacters(in: .whitespaces)
-            _ = await viewModel.setGroupBudget(groupId: group.id, budget: Decimal(string: cleaned))
+            // Locale-aware: "12,50" is a decimal, not 1250.
+            _ = await viewModel.setGroupBudget(groupId: group.id, budget: Decimal(moneyInput: budgetText))
+            _ = await viewModel.updateTripDates(
+                groupId: group.id,
+                start: hasTripDates ? tripStart : nil,
+                end: hasTripDates ? tripEnd : nil
+            )
             isSaving = false
-            if viewModel.errorMessage == nil { dismiss() }
+            if viewModel.errorMessage == nil, !stayOpen { dismiss() }
         }
     }
 }

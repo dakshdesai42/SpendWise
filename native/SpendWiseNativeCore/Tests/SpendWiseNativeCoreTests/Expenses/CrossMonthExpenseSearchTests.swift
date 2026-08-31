@@ -78,9 +78,11 @@ struct CrossMonthExpenseSearchTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
             calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ),
             maxCrossMonthLookback: lookback,
-            maxCrossMonthLookahead: lookahead
-        )
+            maxCrossMonthLookahead: lookahead)
     }
 
     /// Lets the scheduled main-actor cross-month fetch run to completion.

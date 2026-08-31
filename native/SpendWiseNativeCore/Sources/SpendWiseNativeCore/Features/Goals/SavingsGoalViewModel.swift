@@ -81,17 +81,23 @@ public final class SavingsGoalViewModel {
         lastUpdatedAt = Date()
         AnalyticsTracker.shared.track(.goalCreated)
 
-        Task { [goalsService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await goalsService.addGoal(goal)
-                }
-            } catch {
-                goals.removeAll { $0.id == goal.id }
-                errorMessage = error.localizedDescription
+        // AWAITED, NOT DETACHED. The optimistic change above is what
+        // makes the UI feel instant; this is what makes the RESULT
+        // honest. Firing the write into an unawaited Task and
+        // returning true unconditionally meant callers — which read
+        // this Bool as "saved" — played a success haptic and
+        // dismissed, and the rollback then happened silently behind
+        // a screen the user had already left.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await goalsService.addGoal(goal)
             }
+            return true
+        } catch {
+            goals.removeAll { $0.id == goal.id }
+            errorMessage = Self.writeFailureMessage(for: error)
+            return false
         }
-        return true
     }
 
     public func addSavings(userId: String, goalId: String, amount: Decimal) async -> Bool {
@@ -118,19 +124,25 @@ public final class SavingsGoalViewModel {
         lastUpdatedAt = Date()
         AnalyticsTracker.shared.track(.goalContribution(goalId: goalId))
 
-        Task { [goalsService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await goalsService.addSavings(userId: userId, goalId: goalId, amount: amount)
-                }
-            } catch {
-                if let currentIndex = goals.firstIndex(where: { $0.id == goalId }) {
-                    goals[currentIndex].currentSaved -= amount
-                }
-                errorMessage = error.localizedDescription
+        // AWAITED, NOT DETACHED. The optimistic change above is what
+        // makes the UI feel instant; this is what makes the RESULT
+        // honest. Firing the write into an unawaited Task and
+        // returning true unconditionally meant callers — which read
+        // this Bool as "saved" — played a success haptic and
+        // dismissed, and the rollback then happened silently behind
+        // a screen the user had already left.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await goalsService.addSavings(userId: userId, goalId: goalId, amount: amount)
             }
+            return true
+        } catch {
+            if let currentIndex = goals.firstIndex(where: { $0.id == goalId }) {
+                goals[currentIndex].currentSaved -= amount
+            }
+            errorMessage = Self.writeFailureMessage(for: error)
+            return false
         }
-        return true
     }
 
     public func updateGoal(goalId: String, name: String, targetAmount: Decimal, deadline: Date?, icon: String) async -> Bool {
@@ -169,19 +181,25 @@ public final class SavingsGoalViewModel {
         goals[index] = updated
         lastUpdatedAt = Date()
 
-        Task { [goalsService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await goalsService.updateGoal(updated)
-                }
-            } catch {
-                if let currentIndex = goals.firstIndex(where: { $0.id == goalId }) {
-                    goals[currentIndex] = previous
-                }
-                errorMessage = error.localizedDescription
+        // AWAITED, NOT DETACHED. The optimistic change above is what
+        // makes the UI feel instant; this is what makes the RESULT
+        // honest. Firing the write into an unawaited Task and
+        // returning true unconditionally meant callers — which read
+        // this Bool as "saved" — played a success haptic and
+        // dismissed, and the rollback then happened silently behind
+        // a screen the user had already left.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await goalsService.updateGoal(updated)
             }
+            return true
+        } catch {
+            if let currentIndex = goals.firstIndex(where: { $0.id == goalId }) {
+                goals[currentIndex] = previous
+            }
+            errorMessage = Self.writeFailureMessage(for: error)
+            return false
         }
-        return true
     }
 
     public func deleteGoal(userId: String, goalId: String) async -> Bool {
@@ -197,17 +215,37 @@ public final class SavingsGoalViewModel {
         lastUpdatedAt = Date()
         AnalyticsTracker.shared.track(.goalDeleted(goalId: goalId))
 
-        Task { [goalsService] in
-            do {
-                try await SyncStatusCenter.shared.track {
-                    try await goalsService.deleteGoal(userId: userId, goalId: goalId)
-                }
-            } catch {
-                let insertAt = min(index, goals.count)
-                goals.insert(removed, at: insertAt)
-                errorMessage = error.localizedDescription
+        // AWAITED, NOT DETACHED. The optimistic change above is what
+        // makes the UI feel instant; this is what makes the RESULT
+        // honest. Firing the write into an unawaited Task and
+        // returning true unconditionally meant callers — which read
+        // this Bool as "saved" — played a success haptic and
+        // dismissed, and the rollback then happened silently behind
+        // a screen the user had already left.
+        do {
+            try await SyncStatusCenter.shared.track {
+                try await goalsService.deleteGoal(userId: userId, goalId: goalId)
             }
+            return true
+        } catch {
+            let insertAt = min(index, goals.count)
+            goals.insert(removed, at: insertAt)
+            errorMessage = Self.writeFailureMessage(for: error)
+            return false
         }
-        return true
+    }
+
+    /// What to tell the user when a write did not land.
+    ///
+    /// A connectivity failure and a server rejection are different problems
+    /// and deserve different words; `BackendFailureClassifier` already knows
+    /// which is which, from status codes rather than localized text.
+    static func writeFailureMessage(for error: Error) -> String {
+        switch BackendFailureClassifier.classify(error) {
+        case .transient:
+            return "Couldn't reach the server. Check your connection and try again."
+        case .permanent:
+            return error.localizedDescription
+        }
     }
 }

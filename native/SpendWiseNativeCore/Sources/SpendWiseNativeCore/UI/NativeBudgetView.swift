@@ -263,8 +263,11 @@ public struct NativeBudgetView: View {
             }
 
             heroCard(budget)
-            budgetPulse
-            surplusToGoalCard
+            unconvertedBudgetNotice
+            if viewModel.unconvertedSpendByCurrency.isEmpty {
+                budgetPulse
+                surplusToGoalCard
+            }
 
             if let error = viewModel.errorMessage {
                 errorBanner(error)
@@ -276,6 +279,22 @@ public struct NativeBudgetView: View {
 
             editBudgetButton
             deleteBudgetButton
+        }
+    }
+
+    @ViewBuilder
+    private var unconvertedBudgetNotice: some View {
+        if !viewModel.unconvertedSpendByCurrency.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(viewModel.unconvertedSpendByCurrency.keys.sorted(), id: \.self) { code in
+                    Text("Plus \(CurrencyFormatter.format(viewModel.unconvertedSpendByCurrency[code] ?? .zero, currencyCode: code)) not converted")
+                }
+                Text("Safe-to-spend and projections are paused until those entries have a conversion.")
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+            }
+            .font(SpendWiseFont.caption)
+            .foregroundStyle(SpendWiseColors.accentOrange)
+            .padding(.horizontal, SpendWiseSpacing.xs)
         }
     }
 
@@ -297,11 +316,6 @@ public struct NativeBudgetView: View {
                 Text(CurrencyFormatter.format(isOver ? -remaining : remaining, currencyCode: currencyCode))
                     .font(SpendWiseFont.heroAmountCompact)
                     .foregroundStyle(isOver ? SpendWiseColors.accentRed : SpendWiseColors.textPrimary)
-                    .spendWiseAccentGlow(
-                        isOver ? SpendWiseColors.moneyGlowNegative : Color.clear,
-                        radius: 18,
-                        opacity: 1
-                    )
                     .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
@@ -577,7 +591,7 @@ public struct NativeBudgetView: View {
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: SpendWiseRadius.md))
+            .glassEffect(.regular, in: .rect(cornerRadius: SpendWiseRadius.md))
         }
         .buttonStyle(.spendWiseTappable)
     }

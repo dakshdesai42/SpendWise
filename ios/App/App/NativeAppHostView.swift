@@ -15,10 +15,15 @@ struct SpendWiseNativePrototypeHostView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var selectedTab = 0
     @State private var activeUserId: String?
     @State private var activeProfile: UserProfile?
     @State private var activeProfilePhotoData: Data?
+    /// The composition root. The view models below are its properties, held
+    /// as `@State` too so the existing body keeps referring to them by name.
+    @State private var container: AppContainer
+    /// One value for "which sheet is up", replacing a row of independent
+    /// booleans that could all be true at once.
+    @State private var router = AppRouter()
     @State private var stateStore: AppStateStore
     @State private var bootstrapper: AppBootstrapper
     @State private var startupCoordinator: StartupCoordinator
@@ -29,11 +34,9 @@ struct SpendWiseNativePrototypeHostView: View {
     @State private var goalsViewModel: SavingsGoalViewModel
     @State private var recurringCenterViewModel: RecurringCenterViewModel
     @State private var categoryViewModel: CategoryViewModel?
-    @State private var showEntryComposer = false
     /// THE SIGNATURE: cold-launch opening. The host is created once per
     /// process, so foregrounding never replays it.
     @State private var showSignatureLaunch = true
-    @State private var showWalletImportInbox = false
     @State private var merchantDetailTarget: MerchantDetailTarget?
     @State private var merchantDetailViewModel: MerchantDetailViewModel?
     /// Splitwise-style shared expenses. Nil outside Firebase builds (the
@@ -56,22 +59,29 @@ struct SpendWiseNativePrototypeHostView: View {
     /// mode's light sweeps down the screen.
     @State private var showThemeWash = false
     /// Nil = the Plan hub (three status cards); a value = drilled-in section.
-    @State private var planSegment: NativePlanView.Segment? = nil
     /// Notification/deep-link request to open a specific Split group.
-    @State private var pendingSplitGroupId: String?
-    @State private var showCategoriesSheet = false
     @State private var toastManager = ToastManager()
     @State private var budgetAlertPreferences = BudgetAlertPreferencesStore()
     @State private var billReminderPreferences = BillReminderPreferencesStore()
     @State private var endOfDayReviewPreferences = EndOfDayReviewPreferencesStore()
     @State private var safeToSpendNudgePreferences = SafeToSpendNudgePreferencesStore()
     @State private var weeklyDigestPreferences = WeeklyDigestPreferencesStore()
+    @AppStorage("spendwise.push.nudges.enabled") private var inactivityNudgesEnabled = true
     @State private var appLockEnabled = UserDefaults.standard.bool(forKey: SpendWiseNativeSecuritySettings.appLockEnabledDefaultsKey)
     @State private var isAppLocked = false
     @State private var shouldRequireUnlockOnActive = false
     @State private var isAuthenticatingAppLock = false
     @State private var appLockErrorMessage: String?
+    /// One-shot: the app auto-locks the first time it reaches a ready, signed-in
+    /// state this launch (cold start / restored session). Without this the lock
+    /// only ever engaged on background→foreground, so a fresh launch showed the
+    /// user's finances with no Face ID prompt. Reset on sign-out.
+    @State private var hasEngagedLaunchLock = false
     @State private var pendingEntryToast: PendingEntryToast?
+    /// A friend-invite deep link (spendwise://add-friend/<uid>) awaiting the
+    /// user's confirmation. Set from the deep-link handler; cleared when the
+    /// user confirms or dismisses. We never act on such a link automatically —
+    /// a crafted link must not silently make you request a stranger.
     @State private var isPreparingInitialExperience = false
     @State private var startupHydrationTask: Task<Void, Never>?
     @State private var billReminderSyncTask: Task<Void, Never>?
@@ -80,11 +90,54 @@ struct SpendWiseNativePrototypeHostView: View {
     /// fire (this fires alongside `startBootstrap`) and rapid foreground flaps
     /// don't re-run the full network sweep back-to-back.
     @State private var lastActiveSweepAt: Date?
-    @State private var showFirstLaunchOnboarding = false
     @State private var settingsCurrencyPickerToken = 0
     @State private var budgetEditPresentationToken = 0
     @State private var addBillPresentationToken = 0
     @AppStorage(AppAppearancePreference.storageKey) private var appAppearanceRawValue = AppAppearancePreference.system.rawValue
+
+    // MARK: - Navigation state (owned by AppRouter)
+    //
+    // These four used to be `@State` on this view, DUPLICATING properties
+    // AppRouter already owned. The router's copies were the ones covered by
+    // AppRouterTests; these were the ones the app actually read. So
+    // `router.reset()` on sign-out — which the tests proved clears all four —
+    // cleared nothing the UI was looking at, and a second account signed in
+    // onto the previous user's tab and drilled-in Plan section, with their
+    // pending deep-link group id still queued.
+    //
+    // Now there is one copy. These accessors forward to it so the ~60 call
+    // sites below read and assign exactly as they did before; `nonmutating`
+    // because they mutate the router object, not this struct.
+
+    private var selectedTab: Int {
+        get { router.selectedTab }
+        nonmutating set { router.selectedTab = newValue }
+    }
+
+    /// The router stores the raw value so the core package stays free of view
+    /// types; `NativePlanView.Segment` is `String`-backed, so this round-trips.
+    private var planSegment: NativePlanView.Segment? {
+        get { router.planSegmentRawValue.flatMap(NativePlanView.Segment.init(rawValue:)) }
+        nonmutating set { router.planSegmentRawValue = newValue?.rawValue }
+    }
+
+    private var planSegmentBinding: Binding<NativePlanView.Segment?> {
+        Binding(get: { planSegment }, set: { planSegment = $0 })
+    }
+
+    private var pendingSplitGroupId: String? {
+        get { router.pendingSplitGroupId }
+        nonmutating set { router.requestSplitGroup(newValue) }
+    }
+
+    private var pendingSplitGroupIdBinding: Binding<String?> {
+        Binding(get: { pendingSplitGroupId }, set: { pendingSplitGroupId = $0 })
+    }
+
+    private var pendingFriendInviteUid: String? {
+        get { router.pendingFriendInviteUid }
+        nonmutating set { router.requestFriendInvite(newValue) }
+    }
 
     private let monthKey: String
     private let authService: any AuthActionService
@@ -102,101 +155,67 @@ struct SpendWiseNativePrototypeHostView: View {
         AppAppearancePreference.value(for: appAppearanceRawValue)
     }
 
-    init() {
-        let useFirebase = FirebaseApp.app() != nil
-
-        let authService: any AuthActionService
-        let expensesService: any ExpensesService
-        let recurringService: any RecurringService & RecurringSkipService
-        let budgetService: any BudgetDataService
-        let goalsService: any GoalsDataService
-        var categoryService: (any CategoryService)?
-
-        var profilePhotoService: (any ProfilePhotoService)?
-        var groupPhotoService: (any GroupPhotoService)?
-
-        if useFirebase {
-            let fbAuth = FirebaseAuthService()
-            let fbExpenses = FirebaseExpensesService()
-            let fbRecurring = FirebaseRecurringService()
-            let fbBudget = FirebaseBudgetService()
-            let fbGoals = FirebaseGoalsService()
-            let fbCategories = FirebaseCategoryService()
-            authService = fbAuth
-            expensesService = fbExpenses
-            recurringService = fbRecurring
-            budgetService = fbBudget
-            goalsService = fbGoals
-            categoryService = fbCategories
-            categoryMigration = CategoryMigrationService()
-            profilePhotoService = FirebaseProfilePhotoService()
-            groupPhotoService = FirebaseGroupPhotoService()
-        } else {
+    /// Builds the service bundle for this build. The ONLY place the app
+    /// decides between the real Firebase backends and the on-device
+    /// prototype store — everything downstream sees protocols.
+    @MainActor
+    private static func makeServices() -> (services: AppServices, categoryMigration: CategoryMigrationService?) {
+        guard FirebaseApp.app() != nil else {
             let store = NativePrototypeDataStore()
-            let stubAuth = NativePrototypeAuthService(store: store)
-            let stubExpenses = NativePrototypeExpensesService(store: store)
-            let stubRecurring = NativePrototypeRecurringService(store: store)
-            let stubBudget = NativePrototypeBudgetService(store: store)
-            let stubGoals = NativePrototypeGoalsService(store: store)
-            authService = stubAuth
-            expensesService = stubExpenses
-            recurringService = stubRecurring
-            budgetService = stubBudget
-            goalsService = stubGoals
-            categoryService = nil
-            categoryMigration = nil
-            profilePhotoService = nil
-            groupPhotoService = nil
+            return (
+                AppServices(
+                    auth: NativePrototypeAuthService(store: store),
+                    expenses: NativePrototypeExpensesService(store: store),
+                    recurring: NativePrototypeRecurringService(store: store),
+                    budget: NativePrototypeBudgetService(store: store),
+                    goals: NativePrototypeGoalsService(store: store)
+                ),
+                nil
+            )
         }
 
-        let initialMonth = MonthKeyFormatter.monthKey(for: Date())
-        let state = AppStateStore(initialPhase: .authLoading)
-        let bootstrapper = AppBootstrapper(
-            stateStore: state,
-            authService: authService,
-            expensesService: expensesService,
-            recurringService: recurringService,
-            budgetService: budgetService,
-            goalsService: goalsService
+        return (
+            AppServices(
+                auth: FirebaseAuthService(),
+                expenses: FirebaseExpensesService(),
+                recurring: FirebaseRecurringService(),
+                budget: FirebaseBudgetService(),
+                goals: FirebaseGoalsService(),
+                categories: FirebaseCategoryService(),
+                profilePhotos: FirebaseProfilePhotoService(),
+                groupPhotos: FirebaseGroupPhotoService(),
+                split: FirebaseSplitService()
+            ),
+            CategoryMigrationService()
         )
+    }
 
-        _stateStore = State(initialValue: state)
-        _bootstrapper = State(initialValue: bootstrapper)
-        _startupCoordinator = State(initialValue: StartupCoordinator(bootstrapper: bootstrapper))
-        _authViewModel = State(initialValue: AuthFlowViewModel(authService: authService))
-        _dashboardViewModel = State(initialValue: DashboardViewModel(
-            expensesService: expensesService,
-            recurringService: recurringService,
-            budgetService: budgetService,
-            goalsService: goalsService
-        ))
-        _expensesViewModel = State(initialValue: ExpensesFeatureViewModel(
-            month: initialMonth,
-            expensesService: expensesService,
-            recurringService: recurringService
-        ))
-        _budgetViewModel = State(initialValue: BudgetViewModel(
-            month: initialMonth,
-            budgetService: budgetService,
-            expensesService: expensesService
-        ))
-        _goalsViewModel = State(initialValue: SavingsGoalViewModel(goalsService: goalsService))
-        _recurringCenterViewModel = State(initialValue: RecurringCenterViewModel(recurringService: recurringService))
-        if let catService = categoryService {
-            _categoryViewModel = State(initialValue: CategoryViewModel(categoryService: catService))
-        }
-        if useFirebase {
-            _splitViewModel = State(initialValue: SplitViewModel(service: FirebaseSplitService()))
-        }
+    init() {
+        let (services, migration) = Self.makeServices()
+        let container = AppContainer(services: services)
 
-        monthKey = initialMonth
-        self.authService = authService
-        self.expensesService = expensesService
-        self.recurringService = recurringService
-        self.goalsService = goalsService
-        self.categoryService = categoryService
-        self.profilePhotoService = profilePhotoService
-        self.groupPhotoService = groupPhotoService
+        _container = State(initialValue: container)
+        _stateStore = State(initialValue: container.stateStore)
+        _bootstrapper = State(initialValue: container.bootstrapper)
+        _startupCoordinator = State(initialValue: container.startupCoordinator)
+        _authViewModel = State(initialValue: container.authViewModel)
+        _dashboardViewModel = State(initialValue: container.dashboardViewModel)
+        _expensesViewModel = State(initialValue: container.expensesViewModel)
+        _budgetViewModel = State(initialValue: container.budgetViewModel)
+        _goalsViewModel = State(initialValue: container.goalsViewModel)
+        _recurringCenterViewModel = State(initialValue: container.recurringCenterViewModel)
+        _categoryViewModel = State(initialValue: container.categoryViewModel)
+        _splitViewModel = State(initialValue: container.splitViewModel)
+
+        monthKey = container.monthKey
+        categoryMigration = migration
+        authService = services.auth
+        expensesService = services.expenses
+        recurringService = services.recurring
+        goalsService = services.goals
+        categoryService = services.categories
+        profilePhotoService = services.profilePhotos
+        groupPhotoService = services.groupPhotos
     }
 
     // The body was one ~300-line expression (ZStack + 12 onChange +
@@ -204,6 +223,16 @@ struct SpendWiseNativePrototypeHostView: View {
     // into three units so each chain checks independently.
     var body: some View {
         hostSheets(observing(rootStack))
+    }
+
+    /// Bridges `.sheet(isPresented:)` to the router's single presentation
+    /// slot. Setting false only dismisses when this sheet is the one on
+    /// screen, so a sheet's dismissal can't close its successor.
+    private func sheetBinding(_ sheet: AppRouter.Sheet) -> Binding<Bool> {
+        Binding(
+            get: { router.isPresenting(sheet) },
+            set: { router.setPresented(sheet, $0) }
+        )
     }
 
     private var rootStack: some View {
@@ -226,6 +255,7 @@ struct SpendWiseNativePrototypeHostView: View {
             }
             if isAppLocked {
                 appLockOverlay
+                    .zIndex(80)
             }
         }
         .onChange(of: appAppearancePreference) { _, _ in
@@ -251,13 +281,22 @@ struct SpendWiseNativePrototypeHostView: View {
         }
         .onAppear {
             SpendWiseUIKitAppearance.apply(appAppearancePreference)
-            configureTabBarAppearance()
         }
     }
 
     /// App-level observers: appearance, auth, preferences, lifecycle.
     private func observing<Content: View>(_ base: Content) -> some View {
         base
+        // MULTICURRENCY: the expenses and budget view models need to know
+        // which currency their totals are denominated in, so a month holding
+        // two currencies converts into the right one instead of adding them
+        // together. Watched in one place rather than assigned at each of the
+        // seven sites that set `activeProfile`.
+        .onChange(of: activeProfile?.currency) { _, nextCurrency in
+            let currency = nextCurrency ?? "USD"
+            expensesViewModel.homeCurrency = currency
+            budgetViewModel.homeCurrency = currency
+        }
         .onChange(of: authViewModel.signedInUserId) { _, nextUserId in
             Task {
                 await handleAuthChange(nextUserId)
@@ -294,10 +333,6 @@ struct SpendWiseNativePrototypeHostView: View {
         }
         .onChange(of: appAppearanceRawValue) { _, _ in
             SpendWiseUIKitAppearance.apply(appAppearancePreference)
-            configureTabBarAppearance()
-        }
-        .onChange(of: colorScheme) { _, _ in
-            configureTabBarAppearance()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             // Coalesce: skip if we just ran the sweep (e.g. the launch double
@@ -328,19 +363,51 @@ struct SpendWiseNativePrototypeHostView: View {
                 await syncEndOfDayReviewNotification()
             }
         }
+        .confirmationDialog(
+            "Send a friend request?",
+            isPresented: Binding(
+                get: { pendingFriendInviteUid != nil },
+                set: { if !$0 { pendingFriendInviteUid = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Send request") {
+                if let uid = pendingFriendInviteUid {
+                    pendingFriendInviteUid = nil
+                    sendFriendInvite(to: uid)
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingFriendInviteUid = nil }
+        } message: {
+            Text("This invite link wants to send a friend request on your behalf. Only continue if you trust where it came from.")
+        }
+    }
+
+    /// Sends a friend request created from a confirmed invite deep link.
+    private func sendFriendInvite(to inviterUid: String) {
+        guard let vm = splitViewModel, let userId = activeUserId, inviterUid != userId else { return }
+        Task {
+            let sent = await vm.sendFriendRequest(
+                userId: userId,
+                friend: SplitFriend(friendUid: inviterUid, displayName: "Friend", email: "", status: .outgoing)
+            )
+            toastManager.show(
+                sent ? "Friend request sent — once accepted, they can add you to the group"
+                     : (vm.errorMessage ?? "Couldn't send the request"),
+                style: sent ? .success : .error
+            )
+        }
     }
 
     /// The host's sheet family (onboarding, composer, split bridge, …).
     private func hostSheets<Content: View>(_ base: Content) -> some View {
         base
-        .sheet(isPresented: $showFirstLaunchOnboarding) {
+        .sheet(isPresented: sheetBinding(.firstLaunchOnboarding)) {
             NativeFirstLaunchOnboardingView(
                 state: firstLaunchOnboardingState,
-                onSelectStep: { step in
-                    handleFirstLaunchOnboardingStep(step)
-                },
-                onFinish: {
-                    completeFirstLaunchOnboarding(skipped: false)
+                initialPersonalization: firstLaunchOnboardingPersonalization,
+                onFinish: { personalization in
+                    finishFirstLaunchOnboarding(personalization)
                 },
                 onSkip: {
                     completeFirstLaunchOnboarding(skipped: true)
@@ -349,7 +416,7 @@ struct SpendWiseNativePrototypeHostView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showEntryComposer) {
+        .sheet(isPresented: sheetBinding(.entryComposer)) {
             if let userId = activeUserId {
                 let isEditing = editingExpense != nil
                 let type = editingExpense?.type ?? composerEntryType
@@ -411,6 +478,12 @@ struct SpendWiseNativePrototypeHostView: View {
                     },
                     onSuggestCategory: { merchant in
                         Self.merchantLearner.suggestion(for: merchant, userId: userId)
+                    },
+                    tripSuggestion: activeTripPulse.map { pulse in
+                        (name: pulse.name, onSwitch: {
+                            router.dismiss(.entryComposer)
+                            router.present(.tripComposer)
+                        })
                     }
                 )
                 .presentationDetents([.large])
@@ -418,6 +491,24 @@ struct SpendWiseNativePrototypeHostView: View {
                 .onDisappear {
                     editingExpense = nil
                 }
+            }
+        }
+        .sheet(isPresented: sheetBinding(.tripComposer)) {
+            if let vm = splitViewModel,
+               let userId = activeUserId,
+               let groupId = TripModeStore.shared.activeGroupId,
+               let group = vm.groups.first(where: { $0.id == groupId }),
+               !group.isClosed {
+                GroupExpenseComposerSheet(
+                    viewModel: vm,
+                    userId: userId,
+                    currencyCode: group.currency ?? (activeProfile?.currency ?? "USD"),
+                    group: group
+                ) {
+                    toastManager.show("Added to \(group.name)", style: .success)
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
             }
         }
         .sheet(item: $splittingExpense) { expense in
@@ -465,7 +556,7 @@ struct SpendWiseNativePrototypeHostView: View {
                 .presentationDragIndicator(.visible)
             }
         }
-        .sheet(isPresented: $showWalletImportInbox) {
+        .sheet(isPresented: sheetBinding(.walletImportInbox)) {
             if let userId = activeUserId {
                 WalletImportInboxView(
                     viewModel: walletImportViewModel,
@@ -488,6 +579,28 @@ struct SpendWiseNativePrototypeHostView: View {
                 )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: sheetBinding(.bankConnections)) {
+            if let userId = activeUserId {
+                PlaidBankConnectionsView(userId: userId) {
+                    Task { await refreshLoadedData() }
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+            }
+        }
+        .sheet(isPresented: sheetBinding(.splitwiseImport)) {
+            if let userId = activeUserId, let splitViewModel {
+                SplitwiseImportSheet(
+                    viewModel: splitViewModel,
+                    userId: userId,
+                    onImported: { name in
+                        toastManager.show("\(name) imported from Splitwise", style: .success)
+                    }
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
             }
         }
     }
@@ -523,9 +636,47 @@ struct SpendWiseNativePrototypeHostView: View {
         return nil
     }
 
+    /// TRIP MODE: the active trip's vitals for Home — nil when no trip is
+    /// active (or its group vanished), which switches every surface off.
+    private var activeTripPulse: TripPulseData? {
+        guard let userId = activeUserId,
+              let vm = splitViewModel,
+              let groupId = TripModeStore.shared.activeGroupId,
+              let group = vm.groups.first(where: { $0.id == groupId }),
+              !group.isClosed else { return nil }
+        let summary = GroupSummaryCalculator.summarize(
+            group: group,
+            expenses: vm.expenses,
+            fallbackCurrency: activeProfile?.currency ?? "USD"
+        )
+        // The pulse speaks ONE currency (the group's). Your net is that
+        // currency's bucket from the ONE debt engine — never a
+        // cross-currency sum beside a group-currency total.
+        let yourNet = vm.groupNetsByCurrency(group, currentUid: userId)
+            .first { $0.currency == summary.currencyCode }?.net ?? 0
+        return TripPulseData(
+            groupId: group.id,
+            name: group.name,
+            totalSpent: summary.totalSpent,
+            yourNet: yourNet,
+            currencyCode: summary.currencyCode,
+            billCount: vm.groupExpenses(group).count
+        )
+    }
+
     private func refreshWalletImport() async {
         guard let userId = activeUserId else { return }
         await walletImportViewModel.refresh(userId: userId)
+        // One quiet receipt for the invisible work.
+        let filed = walletImportViewModel.lastAutoFiledCount
+        if filed > 0 {
+            toastManager.show(
+                filed == 1
+                    ? "1 Wallet purchase added automatically"
+                    : "\(filed) Wallet purchases added automatically",
+                style: .success
+            )
+        }
     }
 
     // MARK: - Merchant Detail
@@ -601,11 +752,16 @@ struct SpendWiseNativePrototypeHostView: View {
         guard let userId = activeUserId else { return }
 
         // Quick entries from Siri / Shortcuts
+        // TWO-PHASE: the queue keeps every entry until we say what happened to
+        // it, so a crash between here and Firestore re-offers the entry rather
+        // than destroying a quick-entry the user watched themselves record.
         let quickQueue = SharedActionQueues.quickEntries()
         let entries = quickQueue.drain()
         var addedCount = 0
-        for payload in entries {
-            var draft = payload.draft()
+        var quickCommitted: [String] = []
+        var quickFailed: [String] = []
+        for claim in entries {
+            var draft = claim.payload.draft()
             if draft.currency.isEmpty {
                 draft.currency = activeProfile?.currency ?? "USD"
             }
@@ -618,10 +774,21 @@ struct SpendWiseNativePrototypeHostView: View {
             let success = await submitNewEntry(userId: userId, draft: draft, entryType: draft.type)
             if success {
                 addedCount += 1
+                quickCommitted.append(claim.id)
+                // ACKNOWLEDGE IMMEDIATELY, NOT AT THE END OF THE LOOP.
+                // Two-phase draining means an entry that is saved but not yet
+                // acknowledged is re-offered later — which is what rescues it
+                // from a crash. Batching the acknowledgement until after every
+                // entry was processed meant a kill part-way through re-applied
+                // ALL the earlier successes, turning one recovered entry into
+                // several duplicates. Acknowledging as we go narrows that
+                // window to the single entry in flight.
+                quickQueue.acknowledge([claim.id])
             } else {
-                quickQueue.enqueue(payload)
+                quickFailed.append(claim.id)
             }
         }
+        quickQueue.release(quickFailed)
         if addedCount > 0 {
             toastManager.show(
                 addedCount == 1 ? "Added 1 entry from Siri" : "Added \(addedCount) entries from Siri",
@@ -633,7 +800,10 @@ struct SpendWiseNativePrototypeHostView: View {
         let billQueue = SharedActionQueues.billActions()
         let actions = billQueue.drain()
         var paidCount = 0
-        for action in actions {
+        var billCommitted: [String] = []
+        var billRetry: [String] = []
+        for claim in actions {
+            let action = claim.payload
             let bill = UpcomingBill(
                 recurringRuleId: action.ruleId,
                 dueDate: action.dueDate,
@@ -645,15 +815,27 @@ struct SpendWiseNativePrototypeHostView: View {
             do {
                 try await recurringService.markOccurrencePaid(userId: userId, bill: bill, customAmount: nil)
                 paidCount += 1
+                billCommitted.append(claim.id)
+                // Acknowledged per-entry for the same reason as quick entries:
+                // batching until the end of the loop turns one interrupted
+                // drain into several re-applied payments.
+                billQueue.acknowledge([claim.id])
             } catch {
                 if isLikelyOfflineError(error) {
-                    billQueue.enqueue(action)
+                    // Transient — hand it back for the next activation.
+                    billRetry.append(claim.id)
                 } else {
+                    // A real rejection, not a connectivity blip. Retrying it
+                    // forever would surface the same error on every launch, so
+                    // it is acknowledged (dropped) after being reported.
                     CrashReporter.shared.record(error, context: "widget.mark_bill_paid")
                     toastManager.show("Couldn't mark \(action.name) as paid", style: .error)
+                    billCommitted.append(claim.id)
+                    billQueue.acknowledge([claim.id])
                 }
             }
         }
+        billQueue.release(billRetry)
         if paidCount > 0 {
             toastManager.show(
                 paidCount == 1 ? "Marked 1 bill paid from the widget" : "Marked \(paidCount) bills paid from the widget",
@@ -687,7 +869,7 @@ struct SpendWiseNativePrototypeHostView: View {
             } else {
                 VStack(spacing: 0) {
                 SyncStatusStrip()
-                TabView(selection: $selectedTab) {
+                TabView(selection: $router.selectedTab) {
                     NativeDashboardView(
                         viewModel: dashboardViewModel,
                         profile: activeProfile,
@@ -697,7 +879,7 @@ struct SpendWiseNativePrototypeHostView: View {
                         onAddExpense: { type in
                             editingExpense = nil
                             composerEntryType = type
-                            showEntryComposer = true
+                            router.present(.entryComposer)
                         },
                         onProfileTap: {
                             withAnimation { selectedTab = 3 }
@@ -716,7 +898,7 @@ struct SpendWiseNativePrototypeHostView: View {
                         },
                         walletImportCount: walletImportViewModel.pendingCount,
                         onWalletImportTap: {
-                            showWalletImportInbox = true
+                            router.present(.walletImportInbox)
                         },
                         onMerchantTap: { merchant in
                             presentMerchantDetail(merchant)
@@ -734,6 +916,16 @@ struct SpendWiseNativePrototypeHostView: View {
                         } ?? [],
                         onOpenSplit: {
                             withAnimation { selectedTab = 4 }
+                        },
+                        tripPulse: activeTripPulse,
+                        onTripTap: {
+                            if let groupId = TripModeStore.shared.activeGroupId {
+                                pendingSplitGroupId = groupId
+                                withAnimation { selectedTab = 4 }
+                            }
+                        },
+                        onTripQuickAdd: {
+                            router.present(.tripComposer)
                         }
                     )
                     .onAppear {
@@ -789,11 +981,11 @@ struct SpendWiseNativePrototypeHostView: View {
                         onAddExpense: {
                             editingExpense = nil
                             composerEntryType = .expense
-                            showEntryComposer = true
+                            router.present(.entryComposer)
                         },
                         onEditExpense: { expense in
                             editingExpense = expense
-                            showEntryComposer = true
+                            router.present(.entryComposer)
                         },
                         // "What IS this expense?" — Budget's voice in the
                         // detail sheet, plus doors to Split and Bills.
@@ -840,7 +1032,7 @@ struct SpendWiseNativePrototypeHostView: View {
                             userId: activeUserId ?? "",
                             currencyCode: activeProfile?.currency ?? "USD",
                             toastManager: toastManager,
-                            openGroupIdRequest: $pendingSplitGroupId,
+                            openGroupIdRequest: pendingSplitGroupIdBinding,
                             onUploadGroupPhoto: groupPhotoService != nil ? { [groupPhotoService] groupId, jpegData in
                                 guard let service = groupPhotoService else {
                                     throw URLError(.unknown)
@@ -855,7 +1047,7 @@ struct SpendWiseNativePrototypeHostView: View {
                     }
 
                     NativePlanView(
-                        selectedSegment: $planSegment,
+                        selectedSegment: planSegmentBinding,
                         status: dashboardViewModel,
                         currencyCode: activeProfile?.currency ?? "USD"
                     ) {
@@ -1014,11 +1206,20 @@ struct SpendWiseNativePrototypeHostView: View {
                             activeProfilePhotoData = jpegData
                         },
                         onManageCategories: categoryViewModel != nil ? {
-                            showCategoriesSheet = true
+                            router.present(.categories)
                         } : nil,
                         onShowWalletImport: Self.walletImportFeatureCanBeOffered ? {
-                            showWalletImportInbox = true
+                            router.present(.walletImportInbox)
                         } : nil,
+                        onShowSplitwiseImport: splitViewModel != nil ? {
+                            router.present(.splitwiseImport)
+                        } : nil,
+                        onShowBankConnections: {
+                            router.present(.bankConnections)
+                        },
+                        onShowOnboarding: {
+                            router.present(.firstLaunchOnboarding)
+                        },
                         onEndOfDayReviewChange: { _ in
                             Task { await handleEndOfDayReviewPreferenceChange() }
                         },
@@ -1028,6 +1229,13 @@ struct SpendWiseNativePrototypeHostView: View {
                         onWeeklyDigestChange: { _ in
                             Task { await handleWeeklyDigestPreferenceChange() }
                         },
+                        inactivityNudgesEnabled: inactivityNudgesEnabled,
+                        onInactivityNudgesChange: { enabled in
+                            inactivityNudgesEnabled = enabled
+                            Task {
+                                await PushNotificationManager.shared.setInactivityNudgesEnabled(enabled)
+                            }
+                        },
                         pushHealthProvider: {
                             await PushNotificationManager.shared.healthSnapshot()
                         },
@@ -1035,7 +1243,7 @@ struct SpendWiseNativePrototypeHostView: View {
                             await PushNotificationManager.shared.sendTestPush()
                         }
                     )
-                    .sheet(isPresented: $showCategoriesSheet, onDismiss: {
+                    .sheet(isPresented: sheetBinding(.categories), onDismiss: {
                         // Propagate category edits to Dashboard and Budget caches
                         Task {
                             if let cats = categoryViewModel?.activeExpenseCategories {
@@ -1064,12 +1272,11 @@ struct SpendWiseNativePrototypeHostView: View {
                     }
                     .tag(3)
                 }
+                // iOS 26: let the system render its floating Liquid Glass
+                // tab bar. We only tint the selected item to the brand color;
+                // no opaque override, no forced background — content scrolls
+                // under the glass the way the platform intends.
                 .tint(SpendWiseColors.accentPrimary)
-                .toolbarBackground(SpendWiseColors.background, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
-                .onAppear {
-                    configureTabBarAppearance()
-                }
                 // Tab swipe gesture removed — standard iOS tab app behavior
                 } // end VStack
             }
@@ -1107,28 +1314,6 @@ struct SpendWiseNativePrototypeHostView: View {
         return (false, "App Lock")
     }
 
-    private func configureTabBarAppearance() {
-        let appearance = UITabBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor(SpendWiseColors.background)
-
-        let normalColor = UIColor(SpendWiseColors.textTertiary)
-        let selectedColor = UIColor(SpendWiseColors.accentPrimary)
-        for itemAppearance in [
-            appearance.stackedLayoutAppearance,
-            appearance.inlineLayoutAppearance,
-            appearance.compactInlineLayoutAppearance
-        ] {
-            itemAppearance.normal.iconColor = normalColor
-            itemAppearance.normal.titleTextAttributes = [.foregroundColor: normalColor]
-            itemAppearance.selected.iconColor = selectedColor
-            itemAppearance.selected.titleTextAttributes = [.foregroundColor: selectedColor]
-        }
-
-        UITabBar.appearance().standardAppearance = appearance
-        UITabBar.appearance().scrollEdgeAppearance = appearance
-    }
-
     private var firstLaunchOnboardingState: FirstLaunchOnboardingState {
         let snapshot = bootstrapper.snapshot
         let snapshotBudgetAmount = snapshot?.monthlyBudget ?? 0
@@ -1145,6 +1330,13 @@ struct SpendWiseNativePrototypeHostView: View {
         return "spendwise.onboarding.completed.\(userId)"
     }
 
+    private var firstLaunchOnboardingPersonalization: OnboardingPersonalization {
+        guard let userId = activeUserId ?? bootstrapper.snapshot?.userId else {
+            return OnboardingPersonalization()
+        }
+        return OnboardingPersonalizationStore().load(userId: userId) ?? OnboardingPersonalization()
+    }
+
     private func presentFirstLaunchOnboardingIfNeeded() {
         guard stateStore.phase == .ready, activeUserId != nil else { return }
         guard let key = firstLaunchOnboardingDefaultsKey else { return }
@@ -1155,7 +1347,7 @@ struct SpendWiseNativePrototypeHostView: View {
             return
         }
 
-        showFirstLaunchOnboarding = true
+        router.present(.firstLaunchOnboarding)
         AnalyticsTracker.shared.track(.onboardingShown)
     }
 
@@ -1163,13 +1355,80 @@ struct SpendWiseNativePrototypeHostView: View {
         if let key = firstLaunchOnboardingDefaultsKey {
             UserDefaults.standard.set(true, forKey: key)
         }
-        showFirstLaunchOnboarding = false
+        router.dismiss(.firstLaunchOnboarding)
         AnalyticsTracker.shared.track(.onboardingCompleted(skipped: skipped))
+    }
+
+    private func finishFirstLaunchOnboarding(_ personalization: OnboardingPersonalization) {
+        if let userId = activeUserId ?? bootstrapper.snapshot?.userId {
+            OnboardingPersonalizationStore().save(personalization, userId: userId)
+        }
+
+        applyOnboardingCheckIn(personalization.checkIn)
+        let destination = personalization.recommendedDestination
+        completeFirstLaunchOnboarding(skipped: false)
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            openOnboardingDestination(destination)
+        }
+    }
+
+    /// Notification access is contextual: the onboarding cards only explain
+    /// the benefit; iOS is asked after the user confirms the full setup.
+    private func applyOnboardingCheckIn(_ preference: OnboardingCheckInPreference?) {
+        guard let preference else { return }
+
+        switch preference {
+        case .evening:
+            endOfDayReviewPreferences.isEnabled = true
+            weeklyDigestPreferences.isEnabled = false
+        case .weekly:
+            endOfDayReviewPreferences.isEnabled = false
+            weeklyDigestPreferences.isEnabled = true
+        case .afterSpending, .none:
+            endOfDayReviewPreferences.isEnabled = false
+            weeklyDigestPreferences.isEnabled = false
+        }
+
+        Task {
+            await handleEndOfDayReviewPreferenceChange()
+            await handleWeeklyDigestPreferenceChange()
+        }
+    }
+
+    private func openOnboardingDestination(_ destination: OnboardingDestination) {
+        switch destination {
+        case .home:
+            selectedTab = 0
+        case .expenseComposer:
+            selectedTab = 1
+            editingExpense = nil
+            composerEntryType = .expense
+            router.present(.entryComposer)
+        case .budget:
+            planSegment = .budget
+            selectedTab = 2
+            budgetEditPresentationToken += 1
+        case .bills:
+            planSegment = .bills
+            selectedTab = 2
+            addBillPresentationToken += 1
+        case .split:
+            selectedTab = 4
+        case .bankConnections:
+            router.present(.bankConnections)
+        case .walletImport:
+            router.present(.walletImportInbox)
+        case .currencySettings:
+            selectedTab = 3
+            settingsCurrencyPickerToken += 1
+        }
     }
 
     private func handleFirstLaunchOnboardingStep(_ step: FirstLaunchOnboardingStep) {
         AnalyticsTracker.shared.track(.onboardingStepSelected(step: step.rawValue))
-        showFirstLaunchOnboarding = false
+        router.dismiss(.firstLaunchOnboarding)
 
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -1185,7 +1444,7 @@ struct SpendWiseNativePrototypeHostView: View {
                 selectedTab = 1
                 editingExpense = nil
                 composerEntryType = .expense
-                showEntryComposer = true
+                router.present(.entryComposer)
             case .recurringBill:
                 planSegment = .bills
                 selectedTab = 2
@@ -1195,9 +1454,11 @@ struct SpendWiseNativePrototypeHostView: View {
     }
 
     private func configureTelemetryUser() {
+        // Never send email to crash/analytics — it's PII and only the uid is
+        // needed to correlate reports.
         CrashReporter.shared.setUser(
             id: activeUserId,
-            email: activeProfile?.email,
+            email: nil,
             currency: activeProfile?.currency
         )
     }
@@ -1286,6 +1547,23 @@ struct SpendWiseNativePrototypeHostView: View {
         appLockErrorMessage = nil
     }
 
+    /// Engages the lock the first time the app reaches a ready, signed-in state
+    /// this launch, then immediately prompts for Face ID / Touch ID. Runs once
+    /// per process (the guard) so ordinary data refreshes — which also prime the
+    /// session — never re-lock a user who is mid-task. Call this AFTER the
+    /// session is primed but BEFORE the ready UI is revealed, so the overlay is
+    /// already up and finances never flash unprotected.
+    private func engageAppLockAtLaunchIfNeeded() {
+        guard !hasEngagedLaunchLock else { return }
+        guard appLockEnabled, activeUserId != nil, stateStore.phase == .ready else { return }
+        guard appLockAvailability.available else { return }
+        hasEngagedLaunchLock = true
+        shouldRequireUnlockOnActive = true
+        isAppLocked = true
+        appLockErrorMessage = nil
+        Task { await authenticateAppLock() }
+    }
+
     private func handleDidBecomeActive() async {
         guard shouldRequireUnlockOnActive, appLockEnabled, activeUserId != nil, stateStore.phase == .ready else {
             return
@@ -1333,17 +1611,58 @@ struct SpendWiseNativePrototypeHostView: View {
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
 
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            throw error ?? NSError(
+        // BIOMETRICS FIRST. `.deviceOwnerAuthentication` silently falls back to
+        // the device passcode, which is why the lock used to skip Face ID
+        // entirely. When biometrics are enrolled we evaluate the
+        // biometrics-ONLY policy and hide the fallback button, so the prompt is
+        // Face ID / Touch ID — a failed scan offers "Try Again", never the
+        // passcode.
+        var biometricsError: NSError?
+        let biometricsAvailable = context.canEvaluatePolicy(
+            .deviceOwnerAuthenticationWithBiometrics,
+            error: &biometricsError
+        )
+
+        if biometricsAvailable {
+            context.localizedFallbackTitle = ""
+            do {
+                try await evaluate(
+                    context: context,
+                    policy: .deviceOwnerAuthenticationWithBiometrics,
+                    reason: reason
+                )
+                return
+            } catch let laError as LAError where laError.code == .biometryLockout {
+                // Too many failed scans locked biometrics out at the OS level.
+                // The only way back in is the device passcode — allow it here
+                // so the user isn't permanently stranded out of their data.
+                let fallback = LAContext()
+                fallback.localizedCancelTitle = "Cancel"
+                try await evaluate(
+                    context: fallback,
+                    policy: .deviceOwnerAuthentication,
+                    reason: reason
+                )
+                return
+            }
+        }
+
+        // No biometrics enrolled/available on this device — the device
+        // passcode is the only lock we can offer.
+        var passcodeError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &passcodeError) else {
+            throw passcodeError ?? NSError(
                 domain: "SpendWiseNativePrototypeHostView",
                 code: 400,
                 userInfo: [NSLocalizedDescriptionKey: "This device cannot verify you right now."]
             )
         }
+        try await evaluate(context: context, policy: .deviceOwnerAuthentication, reason: reason)
+    }
 
-        try await withCheckedThrowingContinuation { continuation in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, evaluationError in
+    private func evaluate(context: LAContext, policy: LAPolicy, reason: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            context.evaluatePolicy(policy, localizedReason: reason) { success, evaluationError in
                 if success {
                     continuation.resume(returning: ())
                 } else {
@@ -1412,7 +1731,12 @@ struct SpendWiseNativePrototypeHostView: View {
             }
             .onAppear {
                 withAnimation(.easeOut(duration: 0.5)) { appeared = true }
-                withAnimation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true)) { pulse = true }
+                // The bootstrap pulse is decorative — skip the forever loop
+                // in Low Power Mode (and if loading hangs offline, don't burn
+                // the battery breathing at a blank screen).
+                if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    withAnimation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true)) { pulse = true }
+                }
             }
         }
     }
@@ -1460,6 +1784,7 @@ struct SpendWiseNativePrototypeHostView: View {
             return
         }
         primeSession(from: snapshot)
+        engageAppLockAtLaunchIfNeeded()
         isPreparingInitialExperience = false
         presentFirstLaunchOnboardingIfNeeded()
         scheduleStartupHydration()
@@ -1471,6 +1796,12 @@ struct SpendWiseNativePrototypeHostView: View {
             // and must never delay flipping the UI back to the auth screen.
             Task { await PushNotificationManager.shared.bindUser(nil) }
             activeUserId = nil
+            // Live listeners are per-user: a second account must never
+            // inherit the first's feeds, and navigation must not survive a
+            // sign-out either.
+            container.stopLiveUpdates()
+            router.reset()
+            TripModeStore.shared.configure(userId: nil)
             activeProfile = nil
             activeProfilePhotoData = nil
             startupHydrationTask?.cancel()
@@ -1479,6 +1810,7 @@ struct SpendWiseNativePrototypeHostView: View {
             shouldRequireUnlockOnActive = false
             isAppLocked = false
             appLockErrorMessage = nil
+            hasEngagedLaunchLock = false
             isPreparingInitialExperience = false
             stateStore.setPhase(.authRequired)
             #if canImport(SpendWiseNativeCore)
@@ -1489,6 +1821,24 @@ struct SpendWiseNativePrototypeHostView: View {
             // widget, and drop any queued widget actions so they can't land
             // in the next account.
             WidgetDataWriter.clear()
+            // Sign-out must also destroy the on-device READ caches. These hold
+            // the real thing — the month's expenses, the whole Split ledger,
+            // friends, group names, the cached profile — and until now nothing
+            // erased them here. They were only cleared by AppBootstrapper on a
+            // COLD LAUNCH that found no session, so after "Sign Out" the
+            // previous account's finances stayed on disk indefinitely: readable
+            // in an unencrypted device backup, and still there if the phone
+            // changes hands or is handed to someone to "just sign in".
+            //
+            // Nothing is lost by clearing: every one of these is a cache of
+            // server state that rehydrates on the next sign-in.
+            // `.shared` named explicitly: these facades no longer default to
+            // it, so a test that forgets the argument can't reach — or erase
+            // — the real on-device cache. Sign-out genuinely wants the real
+            // one, and now says so.
+            DashboardSnapshotCache.clear(store: .shared)
+            SplitSnapshotCache.clear(store: .shared)
+            AppBootstrapper.clearCachedProfile(store: .shared)
             // Detach the cashflow memory so the next account starts from
             // its OWN profile, not the previous user's paydays.
             await CashflowMemoryStore.shared.configure(userId: nil)
@@ -1503,6 +1853,7 @@ struct SpendWiseNativePrototypeHostView: View {
             return
         }
         primeSession(from: snapshot)
+        engageAppLockAtLaunchIfNeeded()
         isPreparingInitialExperience = false
         presentFirstLaunchOnboardingIfNeeded()
         scheduleStartupHydration()
@@ -1510,6 +1861,7 @@ struct SpendWiseNativePrototypeHostView: View {
 
     private func primeSession(from snapshot: StartupSnapshot) {
         activeUserId = snapshot.userId
+        TripModeStore.shared.configure(userId: snapshot.userId)
         activeProfile = snapshot.profile
         activeProfilePhotoData = nil
         configureTelemetryUser()
@@ -1546,6 +1898,10 @@ struct SpendWiseNativePrototypeHostView: View {
             await drain
             await wallet
             await split
+            // SPOTLIGHT: what users remember by name — merchants + groups.
+            let merchants = expensesViewModel.expenses.map(\.cleanedMerchantName).filter { !$0.isEmpty }
+            let groups = (splitViewModel?.groups ?? []).map { (id: $0.id, name: $0.name) }
+            SpendWiseSpotlight.reindex(merchants: merchants, groups: groups)
         }
     }
 
@@ -1673,7 +2029,7 @@ struct SpendWiseNativePrototypeHostView: View {
         await syncSafeToSpendNudge()
         await syncWeeklyDigest()
         if firstLaunchOnboardingState.isComplete,
-           !showFirstLaunchOnboarding,
+           !router.isPresenting(.firstLaunchOnboarding),
            let key = firstLaunchOnboardingDefaultsKey,
            !UserDefaults.standard.bool(forKey: key) {
             completeFirstLaunchOnboarding(skipped: false)
@@ -2097,26 +2453,13 @@ struct SpendWiseNativePrototypeHostView: View {
         return fallback.isEmpty ? "SpendWise could not finish that update. Try again in a moment." : fallback
     }
 
+    /// Whether a failed write should be parked and replayed rather than
+    /// rolled back. Delegates to `BackendFailureClassifier`, which decides on
+    /// status codes alone — this used to match English words in
+    /// `localizedDescription`, so on a non-English device an ordinary offline
+    /// failure read as a permanent rejection and the write was discarded.
     private func isLikelyOfflineError(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain {
-            let offlineCodes: Set<Int> = [
-                NSURLErrorNotConnectedToInternet,
-                NSURLErrorNetworkConnectionLost,
-                NSURLErrorCannotFindHost,
-                NSURLErrorCannotConnectToHost,
-                NSURLErrorDNSLookupFailed,
-                NSURLErrorTimedOut
-            ]
-            if offlineCodes.contains(nsError.code) {
-                return true
-            }
-        }
-
-        let message = nsError.localizedDescription.lowercased()
-        return message.contains("offline")
-            || message.contains("network")
-            || message.contains("internet")
+        BackendFailureClassifier.isTransient(error)
     }
 
     private func refreshBudgetAlertAuthorization() async {
@@ -2492,7 +2835,7 @@ struct SpendWiseNativePrototypeHostView: View {
             selectedTab = 0
             editingExpense = nil
             composerEntryType = .expense
-            showEntryComposer = true
+            router.present(.entryComposer)
         case "home":
             selectedTab = 0
         case "ledger", "activity":
@@ -2512,6 +2855,20 @@ struct SpendWiseNativePrototypeHostView: View {
             selectedTab = 3
         case "split", "split-tab":
             selectedTab = 4
+        case let dest where dest.hasPrefix("add-friend:"):
+            // Invite link tapped: land on Split and send the request.
+            withAnimation { selectedTab = 4 }
+            let inviterUid = String(dest.dropFirst("add-friend:".count))
+            // DO NOT auto-send. Invite links can be fired from Safari, a QR
+            // code, or another app, so acting silently would let a crafted
+            // link make the user request a stranger. Stage it and ask first.
+            if let userId = activeUserId, inviterUid != userId, !inviterUid.isEmpty {
+                pendingFriendInviteUid = inviterUid
+            }
+        case let dest where dest.hasPrefix("merchant:"):
+            // Spotlight: straight to the merchant's diary page.
+            selectedTab = 0
+            presentMerchantDetail(String(dest.dropFirst("merchant:".count)))
         case let dest where dest.hasPrefix("group:"):
             // "Rahul added ₹450 in Goa" lands INSIDE Goa.
             pendingSplitGroupId = String(dest.dropFirst("group:".count))
@@ -2520,7 +2877,7 @@ struct SpendWiseNativePrototypeHostView: View {
             selectedTab = 1
             editingExpense = nil
             composerEntryType = .expense
-            showEntryComposer = true
+            router.present(.entryComposer)
         default:
             break
         }

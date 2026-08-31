@@ -124,7 +124,7 @@ struct SplitViewModelTests {
             )
         ]
 
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         #expect(vm.friendBalances.count == 1)
@@ -138,7 +138,7 @@ struct SplitViewModelTests {
     func addExpenseWithEqualSplitWritesAndUpdatesBalances() async {
         let stub = SplitServiceStub()
         stub.friendsResult = [SplitFriend(friendUid: "b", displayName: "Rohan", email: "r@x.com")]
-        let vm = SplitViewModel(service: stub, makeId: { "fixed-id" })
+        let vm = SplitViewModel(service: stub, makeId: { "fixed-id" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let success = await vm.addExpense(
@@ -149,13 +149,14 @@ struct SplitViewModelTests {
         #expect(success)
         #expect(stub.addedExpenses.count == 1)
         #expect(stub.addedExpenses.first?.splitAmounts["b"] == 25)
+        #expect(stub.addedExpenses.first?.revision == 1)
         #expect(vm.friendBalances.first?.netBalance == 25)
     }
 
     @Test
     func addExpenseRejectsMismatchedCustomSplits() async {
         let stub = SplitServiceStub()
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
 
         let success = await vm.addExpense(
             userId: "me", description: "Trip", amount: 100, currency: "USD",
@@ -170,7 +171,7 @@ struct SplitViewModelTests {
 
     @Test
     func addExpenseRequiresAtLeastTwoParticipants() async {
-        let vm = SplitViewModel(service: SplitServiceStub())
+        let vm = SplitViewModel(service: SplitServiceStub(), writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         let success = await vm.addExpense(
             userId: "me", description: "Solo", amount: 10, currency: "USD",
             paidBy: "me", participants: ["me"]
@@ -186,10 +187,10 @@ struct SplitViewModelTests {
             SplitExpense(
                 id: "e1", description: "Groceries", amount: 50, currency: "USD",
                 paidBy: "me", participants: ["me", "b"],
-                splitAmounts: ["me": 25, "b": 25], createdBy: "me"
+                splitAmounts: ["me": 25, "b": 25], createdBy: "me", revision: 7
             )
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         #expect(vm.friendBalances.first?.netBalance == 25)
 
@@ -203,6 +204,7 @@ struct SplitViewModelTests {
         #expect(stub.updatedExpenses.first?.id == "e1")
         #expect(stub.updatedExpenses.first?.description == "Groceries (corrected)")
         #expect(stub.updatedExpenses.first?.splitAmounts["b"] == 40)
+        #expect(stub.updatedExpenses.first?.revision == 8)
         // Still exactly one expense on the model — an overwrite, not an append.
         #expect(vm.expenses.count == 1)
         #expect(vm.friendBalances.first?.netBalance == 40)
@@ -211,7 +213,7 @@ struct SplitViewModelTests {
     @Test
     func updateExpenseFailsForUnknownId() async {
         let stub = SplitServiceStub()
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
 
         let success = await vm.updateExpense(
             userId: "me", expenseId: "missing", description: "Ghost",
@@ -234,7 +236,7 @@ struct SplitViewModelTests {
                 splitAmounts: ["me": 50, "b": 50], createdBy: "b"
             )
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         #expect(vm.totalYouOwe == 50)
 
@@ -262,7 +264,7 @@ struct SplitViewModelTests {
                 splitAmounts: ["me": 30, "b": 30, "c": 30], createdBy: "b"
             )
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let suggestions = vm.suggestedSettlements(currentUid: "me")
@@ -287,7 +289,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "shrey"],
                          splitAmounts: ["me": 50, "shrey": 50], groupId: "bali", createdBy: "me")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // Overall suggestion: Shreyank pays me.
@@ -330,14 +332,14 @@ struct SplitViewModelTests {
             )
         ]
 
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let groupBalances = vm.groupBalances(group, currentUid: "me")
         #expect(groupBalances.count == 1)
         #expect(groupBalances.first?.friendUid == "b")
         #expect(groupBalances.first?.netBalance == 25)
-        #expect(vm.groupNet(group, currentUid: "me") == 25)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").first?.net == 25)
         // Overall balances still include both worlds.
         #expect(vm.friendBalances.count == 2)
     }
@@ -350,7 +352,7 @@ struct SplitViewModelTests {
             SplitMemberProfile(uid: "me", displayName: "Daksh"),
             SplitMemberProfile(uid: "b", displayName: "Rohan")
         ]
-        let vm = SplitViewModel(service: stub, makeId: { "g-1" })
+        let vm = SplitViewModel(service: stub, makeId: { "g-1" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let success = await vm.createGroup(userId: "me", name: "Goa Trip", memberUids: ["b"])
@@ -392,7 +394,7 @@ struct SplitViewModelTests {
             )
         ]
 
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         #expect(vm.displayName(for: "me", currentUserId: "me") == "You")
@@ -402,7 +404,7 @@ struct SplitViewModelTests {
 
     @Test
     func createGroupRequiresNameAndMembers() async {
-        let vm = SplitViewModel(service: SplitServiceStub())
+        let vm = SplitViewModel(service: SplitServiceStub(), writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         #expect(!(await vm.createGroup(userId: "me", name: "  ", memberUids: ["b"])))
         #expect(!(await vm.createGroup(userId: "me", name: "Trip", memberUids: [])))
     }
@@ -422,9 +424,9 @@ struct SplitViewModelTests {
                 splitAmounts: ["me": 25, "b": 25], groupId: "g1", createdBy: "b"
             )
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
-        #expect(vm.groupNet(group, currentUid: "me") == -25)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").first?.net == -25)
 
         let success = await vm.recordSettlement(
             userId: "me", fromUid: "me", toUid: "b",
@@ -433,7 +435,7 @@ struct SplitViewModelTests {
 
         #expect(success)
         #expect(stub.addedSettlements.first?.groupId == "g1")
-        #expect(vm.groupNet(group, currentUid: "me") == 0)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").isEmpty)
     }
 
     @Test
@@ -444,7 +446,7 @@ struct SplitViewModelTests {
             SplitFriend(friendUid: "b", displayName: "B", email: "b@x.com"),      // already a friend
             SplitFriend(friendUid: "new", displayName: "Neha", email: "n@x.com")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         await vm.searchUsers(userId: "me", query: "ne")
@@ -465,7 +467,7 @@ struct SplitViewModelTests {
         stub.friendsResult = [
             SplitFriend(friendUid: "req", displayName: "Asha", email: "a@x.com", status: .incoming)
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         #expect(vm.incomingRequests.count == 1)
@@ -484,7 +486,7 @@ struct SplitViewModelTests {
         stub.friendsResult = [
             SplitFriend(friendUid: "req", displayName: "Asha", email: "a@x.com", status: .incoming)
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let ok = await vm.declineFriendRequest(userId: "me", friendUid: "req")
@@ -500,7 +502,7 @@ struct SplitViewModelTests {
             SplitFriend(friendUid: "ok", displayName: "OK", email: "o@x.com", status: .accepted),
             SplitFriend(friendUid: "pending", displayName: "P", email: "p@x.com", status: .outgoing)
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let blocked = await vm.createGroup(userId: "me", name: "Trip", memberUids: ["ok", "pending"])
@@ -531,7 +533,7 @@ struct SplitViewModelTests {
             SplitSettlement(id: "p-new", fromUid: "b", toUid: "me", amount: 10, currency: "USD",
                             groupId: "g1", createdBy: "b", createdAt: now.addingTimeInterval(-86_400))
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let feed = vm.groupActivity(group)
@@ -558,7 +560,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "a"],
                          splitAmounts: ["me": 5, "a": 5], createdBy: "me")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // Friend level: ONE number, the sum.
@@ -572,7 +574,7 @@ struct SplitViewModelTests {
         #expect(slices.reduce(Decimal(0)) { $0 + $1.net } == vm.friendBalances.first?.netBalance)
 
         // Group view shows only its own slice.
-        #expect(vm.groupNet(group, currentUid: "me") == 20)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").first?.net == 20)
 
         // Full settle ($25) clears the group ledger AND the personal one.
         let ok = await vm.settleWithFriend(userId: "me", friendUid: "a", amount: 25, currency: "USD")
@@ -581,7 +583,7 @@ struct SplitViewModelTests {
         #expect(stub.addedSettlements.contains { $0.groupId == "g1" && $0.amount == 20 })
         #expect(stub.addedSettlements.contains { $0.groupId == nil && $0.amount == 5 })
         #expect(vm.friendBalances.isEmpty)
-        #expect(vm.groupNet(group, currentUid: "me") == 0)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").isEmpty)
         #expect(vm.balanceBreakdown(with: "a", currentUid: "me").isEmpty)
     }
 
@@ -594,7 +596,7 @@ struct SplitViewModelTests {
         let group = SplitGroup(id: "g", name: "Goa", memberUids: ["me", "b"],
                                memberNames: [:], createdBy: "me", currency: "INR")
         stub.groupsResult = [group]
-        let vm = SplitViewModel(service: stub, makeId: { "x" })
+        let vm = SplitViewModel(service: stub, makeId: { "x" }, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // I paid $100 in an INR-settling group at rate 80 → ₹8,000; b owes ₹4,000.
@@ -611,7 +613,9 @@ struct SplitViewModelTests {
         // The balance reads in the group's settlement currency.
         #expect(vm.friendBalances.first?.currency == "INR")
         #expect(vm.friendBalances.first?.netBalance == 4000)
-        #expect(vm.groupNet(group, currentUid: "me") == 4000)
+        let nets = vm.groupNetsByCurrency(group, currentUid: "me")
+        #expect(nets.first?.net == 4000)
+        #expect(nets.first?.currency == "INR")
     }
 
     @Test
@@ -626,7 +630,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "b"], splitAmounts: ["me": 100, "b": 100],
                          createdBy: "me", settlementCurrency: "INR", fxRateToSettlement: 1)
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let balances = vm.currencyBalances(with: "b")
@@ -662,7 +666,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "b"],
                          splitAmounts: ["me": 20, "b": 20], createdBy: "me")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let suggestions = vm.suggestedSettlements(currentUid: "me")
@@ -693,13 +697,18 @@ struct SplitViewModelTests {
                                      currency: "USD", groupId: "g1", createdBy: "b")
         stub.groupSettlementsResult = [mine, theirs]
 
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
-        #expect(vm.groupSettlements(group).count == 1)
+        // `load` now pulls the group feed as well as the per-user one, so
+        // the b→c payment — which the per-user query can never return — is
+        // already visible. Asserting IDs rather than a count: this test is
+        // about not DUPLICATING s1 across the two sources, and a bare count
+        // cannot tell ["s1", "s2"] from ["s1", "s1"].
+        #expect(vm.groupSettlements(group).map(\.id).sorted() == ["s1", "s2"])
 
         await vm.refreshGroupSettlements(userId: "me", group: group)
         let visible = vm.groupSettlements(group)
-        #expect(visible.count == 2)                       // merged, not duplicated
+        #expect(visible.map(\.id).sorted() == ["s1", "s2"])   // merged, not duplicated
         #expect(visible.contains { $0.id == "s2" })       // b → c now visible to me
     }
 
@@ -715,7 +724,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "fr"],
                          splitAmounts: ["me": 20, "fr": 20], groupId: "g1", createdBy: "me")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // Settle from the FRIEND level (no group context).
@@ -727,7 +736,7 @@ struct SplitViewModelTests {
         // …so BOTH views agree: nothing left to settle anywhere.
         #expect(vm.suggestedSettlements(currentUid: "me").isEmpty)
         #expect(vm.groupSuggestedSettlements(group, currentUid: "me").isEmpty)
-        #expect(vm.groupNet(group, currentUid: "me") == 0)
+        #expect(vm.groupNetsByCurrency(group, currentUid: "me").isEmpty)
 
         // And a second settle is refused outright.
         let again = await vm.settleWithFriend(userId: "me", friendUid: "fr", amount: 20, currency: "USD")
@@ -743,7 +752,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "fr"],
                          splitAmounts: ["me": 20, "fr": 20], createdBy: "me")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // They owe 20; trying to record 999 must cap at 20, never flip direction.
@@ -756,6 +765,15 @@ struct SplitViewModelTests {
     @Test
     func settleAllocatesAcrossMixedScopes() async {
         let stub = SplitServiceStub()
+        // The group has to EXIST for a group-scoped settlement to be written:
+        // `scopeWritable` refuses a scope whose group it cannot see, because
+        // the server validates every group settlement against the group doc
+        // and its roster. Without this the payment correctly falls back to a
+        // friend-level settlement with no groupId.
+        stub.groupsResult = [
+            SplitGroup(id: "g1", name: "Trip", memberUids: ["me", "fr"],
+                       memberNames: ["me": "You", "fr": "Friend"], createdBy: "me")
+        ]
         stub.expensesResult = [
             // Group g1: they owe me 30.
             SplitExpense(id: "e1", description: "Hotel", amount: 60, currency: "USD",
@@ -766,7 +784,7 @@ struct SplitViewModelTests {
                          paidBy: "fr", participants: ["me", "fr"],
                          splitAmounts: ["me": 10, "fr": 10], createdBy: "fr")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         // Overall they owe 20 → one payment of 20, applied to the g1 ledger.
@@ -786,7 +804,7 @@ struct SplitViewModelTests {
                          paidBy: "me", participants: ["me", "fr"],
                          splitAmounts: ["me": 20, "fr": 20], groupId: "g1", createdBy: "me")
         ]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         _ = await vm.settleWithFriend(userId: "me", friendUid: "fr", amount: 8, currency: "USD")
@@ -802,7 +820,7 @@ struct SplitViewModelTests {
     func createGroupStoresChosenCurrency() async {
         let stub = SplitServiceStub()
         stub.friendsResult = [SplitFriend(friendUid: "ok", displayName: "OK", email: "o@x.com")]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
 
         let success = await vm.createGroup(userId: "me", name: "Goa Trip", memberUids: ["ok"], currency: "INR")
@@ -832,7 +850,7 @@ struct SplitViewModelTests {
     func shortQueriesDoNotSearch() async {
         let stub = SplitServiceStub()
         stub.searchResults = [SplitFriend(friendUid: "x", displayName: "X", email: "x@x.com")]
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.searchUsers(userId: "me", query: "a")
         #expect(vm.searchResults.isEmpty)
     }
@@ -841,7 +859,7 @@ struct SplitViewModelTests {
     func loadFailureSurfacesError() async {
         let stub = SplitServiceStub()
         stub.thrownError = NSError(domain: "test", code: 1)
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         #expect(vm.errorMessage != nil)
     }

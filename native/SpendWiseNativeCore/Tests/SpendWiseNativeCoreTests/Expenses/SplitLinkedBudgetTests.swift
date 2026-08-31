@@ -50,7 +50,7 @@ struct SplitLinkedBudgetTests {
         let summary = BudgetSpendingCalculator.summarize([
             expense(amount: 2000, share: 500),
             expense(amount: 300),
-        ])
+        ], homeCurrency: "INR")
         #expect(summary.totalSpent == 800)
     }
 
@@ -60,7 +60,7 @@ struct SplitLinkedBudgetTests {
             expense(amount: 2000, share: 500),
             expense(amount: 300),
             expense(amount: 1000, type: .income),
-        ])
+        ], homeCurrency: "INR")
         #expect(summary.totalSpent == 800)
         #expect(summary.totalIncome == 1000)
         #expect(summary.transactionCount == 2)

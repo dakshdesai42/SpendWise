@@ -24,6 +24,21 @@ public struct ExpenseDraft: Equatable, Sendable {
     public var recurringFrequency: RecurringFrequency?
     public var recurringId: String?
     public var recurringOccurrenceKey: String?
+    /// Stable identity for a draft that may be submitted MORE THAN ONCE.
+    ///
+    /// Entries raised outside the app (Siri, widget) are parked in a
+    /// `SharedActionQueue` and applied on next activation. That queue is
+    /// deliberately at-least-once: it holds an entry until the app confirms
+    /// the save, so a crash mid-apply re-offers it rather than losing it. The
+    /// cost is that an entry which was saved but not yet acknowledged comes
+    /// back around.
+    ///
+    /// Carrying the queue's id here, and using it as the Firestore document
+    /// id, makes that re-apply overwrite the SAME document instead of creating
+    /// a second expense — so crash recovery costs nothing in duplicates.
+    /// `nil` for drafts composed in-app, which are submitted once and get a
+    /// fresh id.
+    public var idempotencyKey: String?
 
     public init(
         amount: Decimal,
@@ -40,7 +55,8 @@ public struct ExpenseDraft: Equatable, Sendable {
         isAvoidable: Bool = false,
         recurringFrequency: RecurringFrequency? = nil,
         recurringId: String? = nil,
-        recurringOccurrenceKey: String? = nil
+        recurringOccurrenceKey: String? = nil,
+        idempotencyKey: String? = nil
     ) {
         self.amount = amount
         self.amountHome = amountHome
@@ -57,6 +73,7 @@ public struct ExpenseDraft: Equatable, Sendable {
         self.recurringFrequency = recurringFrequency
         self.recurringId = recurringId
         self.recurringOccurrenceKey = recurringOccurrenceKey
+        self.idempotencyKey = idempotencyKey
     }
 }
 

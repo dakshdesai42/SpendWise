@@ -6,8 +6,8 @@ import Testing
 struct AppBootstrapperTests {
     /// A clean, isolated defaults store per test so the launch profile cache
     /// can't leak between tests (which would change phase expectations).
-    private func isolatedDefaults() -> UserDefaults {
-        UserDefaults(suiteName: "test.bootstrap.\(UUID().uuidString)")!
+    private func isolatedStore() -> SnapshotStore {
+        SnapshotStore.temporary("bootstrap-\(UUID().uuidString)")
     }
 
     @Test
@@ -28,7 +28,7 @@ struct AppBootstrapperTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
-            userDefaults: isolatedDefaults()
+            snapshotStore: isolatedStore()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -69,7 +69,7 @@ struct AppBootstrapperTests {
                 Issue.record("Startup should not block on goals")
                 return 0
             }),
-            userDefaults: isolatedDefaults()
+            snapshotStore: isolatedStore()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -96,7 +96,7 @@ struct AppBootstrapperTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
-            userDefaults: isolatedDefaults()
+            snapshotStore: isolatedStore()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -144,7 +144,7 @@ struct AppBootstrapperTests {
                 Issue.record("Startup should defer goals")
                 return 0
             }),
-            userDefaults: isolatedDefaults()
+            snapshotStore: isolatedStore()
         )
 
         await bootstrapper.bootstrap(month: "2026-03")
@@ -160,7 +160,7 @@ struct AppBootstrapperTests {
     @Test
     func cachedProfileServesInstantlyOnNextLaunch() async {
         // Shared store across the two "launches" so the cache persists.
-        let defaults = isolatedDefaults()
+        let store = isolatedStore()
         let profile = UserProfile(
             id: "u1",
             displayName: "Daksh",
@@ -180,7 +180,7 @@ struct AppBootstrapperTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
-            userDefaults: defaults
+            snapshotStore: store
         )
         await first.bootstrap(month: "2026-03")
         #expect(firstState.phase == .ready)
@@ -198,7 +198,7 @@ struct AppBootstrapperTests {
             recurringService: RecurringServiceStub(recurringRulesHandler: { _ in [] }),
             budgetService: BudgetServiceStub(budgetHandler: { _, _ in nil }),
             goalsService: GoalsServiceStub(goalsHandler: { _ in 0 }),
-            userDefaults: defaults
+            snapshotStore: store
         )
         await second.bootstrap(month: "2026-04")
 

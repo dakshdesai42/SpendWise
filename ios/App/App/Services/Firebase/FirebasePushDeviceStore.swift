@@ -30,6 +30,9 @@ struct PushDeviceRecord {
 
         if let fcmToken, !fcmToken.isEmpty {
             data["fcmToken"] = fcmToken
+        } else {
+            // Merge writes must explicitly remove old tokens.
+            data["fcmToken"] = FieldValue.delete()
         }
 
         return data

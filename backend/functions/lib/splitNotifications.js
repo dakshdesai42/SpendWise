@@ -4,8 +4,13 @@ exports.notifySplitGroupMembersChanged = exports.notifySplitGroupDeleted = expor
 const firestore_1 = require("firebase-admin/firestore");
 const firestore_2 = require("firebase-functions/v2/firestore");
 const pushNotifications_1 = require("./utils/pushNotifications");
+const splitExpenseWrite_1 = require("./utils/splitExpenseWrite");
 const splitDestination = 'split';
 const splitDeepLink = 'spendwise://split';
+const splitTypesWithoutAccessibleGroup = new Set([
+    'split_group_deleted',
+    'split_group_member_removed',
+]);
 exports.notifySplitFriendRequestCreated = (0, firestore_2.onDocumentCreated)({
     document: 'users/{recipientId}/friends/{senderId}',
     region: 'us-central1',
@@ -60,6 +65,14 @@ exports.notifySplitExpenseCreated = (0, firestore_2.onDocumentCreated)({
     if (!data || !expenseId) {
         return;
     }
+    // Never notify from a malformed money vector. The normal write route
+    // validates before commit; this guard also covers a future/internal Admin
+    // writer, which bypasses rules and could otherwise reintroduce the old
+    // trigger race.
+    if (!(0, splitExpenseWrite_1.storedSplitExpensePassesMoneyValidation)(data)) {
+        console.warn(`[split] notification suppressed for invalid expense=${expenseId}`);
+        return;
+    }
     const participants = stringArray(data.participants);
     const createdBy = stringValue(data.createdBy);
     const paidBy = stringValue(data.paidBy);
@@ -69,8 +82,10 @@ exports.notifySplitExpenseCreated = (0, firestore_2.onDocumentCreated)({
     const splitAmounts = numberMap(data.splitAmounts);
     const groupId = stringValue(data.groupId);
     const recipients = unique(participants).filter((uid) => uid && uid !== createdBy);
-    console.log(`[split] notifySplitExpenseCreated fired expense=${expenseId} createdBy=${createdBy} ` +
-        `participants=${participants.length} recipients=${JSON.stringify(recipients)} amount=${amount}`);
+    // Counts only — never log the amount or the participant uids. Financial
+    // values and the social graph don't belong in Cloud Logging.
+    console.log(`[split] notifySplitExpenseCreated fired expense=${expenseId} ` +
+        `participants=${participants.length} recipients=${recipients.length}`);
     if (!createdBy || !paidBy || participants.length === 0 || amount <= 0) {
         console.log(`[split] notifySplitExpenseCreated bailed expense=${expenseId} (missing fields / invalid amount)`);
         return;
@@ -80,9 +95,9 @@ exports.notifySplitExpenseCreated = (0, firestore_2.onDocumentCreated)({
         profile(paidBy),
         groupId ? splitGroupName(groupId) : Promise.resolve(undefined),
     ]);
-    await Promise.all(unique(participants)
+    await (0, pushNotifications_1.runNotificationFanOut)('split-expense-created', unique(participants)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) => {
+        .map((uid) => () => {
         const share = splitAmounts[uid] ?? 0;
         const title = groupName ? `${groupName}: new split` : 'New split expense';
         return sendSplitNotification(uid, {
@@ -125,13 +140,22 @@ exports.notifySplitExpenseDeleted = (0, firestore_2.onDocumentDeleted)({
     if (!createdBy || participants.length === 0) {
         return;
     }
+    // Group-teardown cascade: if the group doc is already gone, this delete
+    // came from `cleanupDeletedGroupLedger`. Members got exactly one
+    // "group was removed" push — don't follow it with one per bill.
+    if (groupId) {
+        const group = await (0, firestore_1.getFirestore)().collection('splitGroups').doc(groupId).get();
+        if (!group.exists) {
+            return;
+        }
+    }
     const [actor, groupName] = await Promise.all([
         profile(createdBy),
         groupId ? splitGroupName(groupId) : Promise.resolve(undefined),
     ]);
-    await Promise.all(unique(participants)
+    await (0, pushNotifications_1.runNotificationFanOut)('split-expense-deleted', unique(participants)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) => sendSplitNotification(uid, {
+        .map((uid) => () => sendSplitNotification(uid, {
         title: groupName ? `${groupName}: split removed` : 'Split expense removed',
         body: `${actor.displayName} removed "${description}".`,
         type: 'split_expense_deleted',
@@ -201,9 +225,9 @@ exports.notifySplitGroupCreated = (0, firestore_2.onDocumentCreated)({
         return;
     }
     const creator = await profile(createdBy);
-    await Promise.all(unique(memberUids)
+    await (0, pushNotifications_1.runNotificationFanOut)('split-group-created', unique(memberUids)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) => sendSplitNotification(uid, {
+        .map((uid) => () => sendSplitNotification(uid, {
         title: `Added to ${groupName}`,
         body: `${creator.displayName} added you to a Split group with ${memberUids.length} members.`,
         type: 'split_group_created',
@@ -229,9 +253,9 @@ exports.notifySplitGroupDeleted = (0, firestore_2.onDocumentDeleted)({
         return;
     }
     const creator = await profile(createdBy);
-    await Promise.all(unique(memberUids)
+    await (0, pushNotifications_1.runNotificationFanOut)('split-group-deleted', unique(memberUids)
         .filter((uid) => uid && uid !== createdBy)
-        .map((uid) => sendSplitNotification(uid, {
+        .map((uid) => () => sendSplitNotification(uid, {
         title: `${groupName} was removed`,
         body: `${creator.displayName} deleted the Split group.`,
         type: 'split_group_deleted',
@@ -266,7 +290,7 @@ exports.notifySplitGroupMembersChanged = (0, firestore_2.onDocumentUpdated)({
         if (!uid || uid === actorUid) {
             continue;
         }
-        tasks.push(sendSplitNotification(uid, {
+        tasks.push(() => sendSplitNotification(uid, {
             title: `Added to ${groupName}`,
             body: `${actor.displayName} added you to "${groupName}".`,
             type: 'split_group_member_added',
@@ -280,7 +304,7 @@ exports.notifySplitGroupMembersChanged = (0, firestore_2.onDocumentUpdated)({
         if (!uid || uid === actorUid) {
             continue;
         }
-        tasks.push(sendSplitNotification(uid, {
+        tasks.push(() => sendSplitNotification(uid, {
             title: `Removed from ${groupName}`,
             body: `${actor.displayName} removed you from "${groupName}".`,
             type: 'split_group_member_removed',
@@ -300,7 +324,7 @@ exports.notifySplitGroupMembersChanged = (0, firestore_2.onDocumentUpdated)({
             if (!uid || uid === actorUid) {
                 continue;
             }
-            tasks.push(sendSplitNotification(uid, {
+            tasks.push(() => sendSplitNotification(uid, {
                 title: 'Group renamed',
                 body: `${actor.displayName} renamed "${beforeName}" to "${groupName}".`,
                 type: 'split_group_renamed',
@@ -311,13 +335,19 @@ exports.notifySplitGroupMembersChanged = (0, firestore_2.onDocumentUpdated)({
             }));
         }
     }
-    await Promise.all(tasks);
+    await (0, pushNotifications_1.runNotificationFanOut)('split-group-members-changed', tasks);
 });
 async function sendSplitNotification(userId, payload) {
+    const groupId = typeof payload.data?.groupId === 'string'
+        ? payload.data.groupId.trim()
+        : '';
+    const opensGroup = groupId.length > 0 && !splitTypesWithoutAccessibleGroup.has(payload.type);
     await (0, pushNotifications_1.sendNotificationToUser)(userId, {
         ...payload,
-        destination: splitDestination,
-        deepLink: splitDeepLink,
+        destination: opensGroup ? `group:${groupId}` : splitDestination,
+        deepLink: opensGroup
+            ? `spendwise://group/${encodeURIComponent(groupId)}`
+            : splitDeepLink,
     });
 }
 async function profile(uid) {

@@ -29,6 +29,10 @@ public struct NativeDashboardView: View {
     private let extraNotices: [SpendWiseNotice]
     /// Navigates to the Split tab when a split notice's chevron is tapped.
     private let onOpenSplit: (() -> Void)?
+    /// TRIP MODE: the active trip's vitals (host-computed) + taps.
+    private let tripPulse: TripPulseData?
+    private let onTripTap: (() -> Void)?
+    private let onTripQuickAdd: (() -> Void)?
 
     /// Freshness memory: the notice shown last time, so the next app open
     /// can lead with something new (urgent kinds always win regardless).
@@ -47,6 +51,11 @@ public struct NativeDashboardView: View {
     /// The "set a savings goal" promo card is dismissible — a permanent ad in
     /// tier-1 real estate wears out its welcome.
     @AppStorage("dashboard.goalsPromoDismissed") private var goalsPromoDismissed: Bool = false
+    /// One-time gentle prompt: after a few logged expenses, if income isn't set
+    /// up, offer to add payday so safe-to-spend is exact — surfaced here (where
+    /// users actually are early) instead of buried in the cashflow sheet.
+    @AppStorage("dashboard.paydayNudgeDismissed") private var paydayNudgeDismissed: Bool = false
+    @State private var showCashflowEditor = false
     /// Day bar currently held down in the week strip — while pressed, the
     /// strip header shows that day instead of the week total.
     @State private var pressedWeekDay: DailySpend?
@@ -72,7 +81,10 @@ public struct NativeDashboardView: View {
         onWalletImportTap: (() -> Void)? = nil,
         onMerchantTap: ((String) -> Void)? = nil,
         extraNotices: [SpendWiseNotice] = [],
-        onOpenSplit: (() -> Void)? = nil
+        onOpenSplit: (() -> Void)? = nil,
+        tripPulse: TripPulseData? = nil,
+        onTripTap: (() -> Void)? = nil,
+        onTripQuickAdd: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.profile = profile
@@ -89,6 +101,9 @@ public struct NativeDashboardView: View {
         self.onMerchantTap = onMerchantTap
         self.extraNotices = extraNotices
         self.onOpenSplit = onOpenSplit
+        self.tripPulse = tripPulse
+        self.onTripTap = onTripTap
+        self.onTripQuickAdd = onTripQuickAdd
         self._displayMonth = State(initialValue: month.isEmpty ? MonthKeyFormatter.monthKey(for: Date()) : month)
     }
 
@@ -126,6 +141,12 @@ public struct NativeDashboardView: View {
                                 } else {
                                     spendWiseNoticedCard
                                 }
+                                // TRIP MODE: while a trip is active it owns a
+                                // compact pulse right under the message slot.
+                                if let tripPulse {
+                                    tripPulseStrip(tripPulse)
+                                }
+
                                 // First-month empty state (only exists when
                                 // there's no Today to show yet).
                                 firstWeekMomentumCard
@@ -150,6 +171,10 @@ public struct NativeDashboardView: View {
                                 if !hasUrgentBill, !homeBills.isEmpty {
                                     upcomingBillsSection
                                 }
+
+                                // Gentle, one-time: once they've logged a few,
+                                // offer to make safe-to-spend exact.
+                                paydayNudge
 
                                 // Tier 4 — analysis, collapsed by default.
                                 insightsGroup
@@ -187,22 +212,25 @@ public struct NativeDashboardView: View {
                 ToolbarItem(placement: .principal) {
                     spendWiseWordmark
                 }
+                // Nav triage: the flame earns its spot (habit loop made
+                // visible); the avatar didn't — Settings is already a tab.
                 #if os(iOS)
                 ToolbarItem(placement: .topBarLeading) {
                     streakChip
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    profileToolbarButton
-                }
-                #else
-                ToolbarItem(placement: .primaryAction) {
-                    profileToolbarButton
                 }
                 #endif
             }
         }
         .sheet(isPresented: $showAllCategories) {
             allCategoriesSheet
+        }
+        .sheet(isPresented: $showCashflowEditor) {
+            CashflowEditorSheet(
+                currencyCode: profile?.currency ?? "USD",
+                startAddingIncome: true
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.hidden)
         }
         .onAppear {
             // Sync initial gate state so the ViewModel skips expensive insight
@@ -215,6 +243,63 @@ public struct NativeDashboardView: View {
         }
         .onChange(of: showAvoidableSpend) { _, newValue in
             viewModel.shouldComputeAvoidableSpend = newValue
+        }
+    }
+
+    /// Shown once the user has logged a few expenses but hasn't set up income —
+    /// the moment safe-to-spend would start paying off. Dismissible.
+    private var shouldShowPaydayNudge: Bool {
+        !paydayNudgeDismissed
+            && viewModel.transactionCount >= 3
+            && !CashflowMemoryStore.shared.profile.isConfigured
+    }
+
+    @ViewBuilder
+    private var paydayNudge: some View {
+        if shouldShowPaydayNudge {
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
+                VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                    HStack(spacing: SpendWiseSpacing.sm) {
+                        Image(systemName: "calendar.badge.clock")
+                            .font(SpendWiseFont.scaled(size: 18, weight: .semibold))
+                            .foregroundStyle(SpendWiseColors.accentGreen)
+                        Text("Make safe-to-spend exact")
+                            .font(SpendWiseFont.subheadline)
+                            .foregroundStyle(SpendWiseColors.textPrimary)
+                        Spacer(minLength: 0)
+                        Button {
+                            HapticFeedback.light()
+                            withAnimation(SpendWiseAnimation.quick) { paydayNudgeDismissed = true }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(SpendWiseColors.textTertiary)
+                                .minTouchTarget()
+                        }
+                        .buttonStyle(.spendWiseTappable)
+                        .accessibilityLabel("Dismiss")
+                    }
+
+                    Text("Tell SpendWise when you get paid and your safe-to-spend counts down to your next payday — no more guessing.")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+
+                    Button {
+                        HapticFeedback.light()
+                        showCashflowEditor = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Set up income")
+                                .font(SpendWiseFont.callout)
+                            Image(systemName: "arrow.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(SpendWiseColors.accentBlue)
+                    }
+                    .buttonStyle(.spendWiseTappable)
+                }
+            }
+            .transition(.opacity)
         }
     }
 
@@ -258,19 +343,6 @@ public struct NativeDashboardView: View {
         }
     }
 
-    private var profileToolbarButton: some View {
-        Button {
-            HapticFeedback.light()
-            onProfileTap?()
-        } label: {
-            profileAvatar
-                .frame(width: 36, height: 36)
-        }
-        .buttonStyle(.spendWiseTappable)
-        .accessibilityLabel("Profile settings")
-        .accessibilityHint("Opens your profile and account settings")
-    }
-
     private var hasDashboardContent: Bool {
         viewModel.transactionCount > 0
             || viewModel.totalSpent > .zero
@@ -284,7 +356,12 @@ public struct NativeDashboardView: View {
     }
 
     private var dashboardLoadingState: some View {
-        ScreenLoadingState(title: "Opening Home")
+        // A skeleton shaped like Home, matching the rest of the app — no
+        // spinner. Rarely seen thanks to the snapshot cache, but it's exactly
+        // the first-run moment a new tester judges.
+        SkeletonView.DashboardScaffold()
+            .padding(.horizontal, SpendWiseLayout.screenMargin)
+            .padding(.top, SpendWiseSpacing.md)
     }
 
     private var dashboardLoadingBanner: some View {
@@ -337,21 +414,15 @@ public struct NativeDashboardView: View {
                         .font(SpendWiseFont.heroAmount)
                         .foregroundStyle(SpendWiseColors.textPrimary)
                         .contentTransition(.numericText())
-                        .minimumScaleFactor(0.5)
+                        .minimumScaleFactor(0.7)
                         .lineLimit(1)
-                        // The one jewel glow: a soft bloom so the hero number reads
-                        // lit-from-within against the black canvas. Over budget,
-                        // the light itself turns — same grammar as the Budget tab.
-                        .spendWiseAccentGlow(
-                            isOverBudget ? SpendWiseColors.moneyGlowNegative : SpendWiseColors.textPrimary,
-                            radius: 20,
-                            opacity: isOverBudget ? 0.30 : 0.16
-                        )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Spent \(CurrencyFormatter.format(viewModel.totalSpent, currencyCode: profile?.currency ?? "USD")) this month")
                 .accessibilityHint("Shows the category breakdown")
+
+                currencyConversionNotice
 
                 // Verdict: the "is that okay?" line.
                 if let verdict = spendVerdict {
@@ -362,31 +433,28 @@ public struct NativeDashboardView: View {
                             .font(SpendWiseFont.caption)
                     }
                     .foregroundStyle(verdict.color)
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Budget pulse: thin bar + the two numbers that drive behavior.
+                // Budget pulse: thin bar + ONE money line. Two different
+                // "safe" numbers on one screen erode trust in both — the
+                // cashflow verdict (knows payday + bills) speaks for Home;
+                // the pace line appears only when no verdict exists. "Safe
+                // today" lives in the Budget tab, which owns that math.
                 if let budget = viewModel.monthlyBudget, budget > 0 {
+                    let hasCashflowLine = isDisplayingCurrentMonth
+                        && (viewModel.cashflowVerdict?.safeTotal ?? 0) > 0
                     VStack(spacing: SpendWiseSpacing.sm) {
                         BudgetProgressBar(progress: viewModel.budgetProgress, height: 4)
                             .frame(maxWidth: 220)
 
-                        let remaining = budget - viewModel.budgetSpent
-                        HStack(spacing: SpendWiseSpacing.sm) {
+                        if !hasCashflowLine {
+                            let remaining = budget - viewModel.budgetSpent
                             Text(remaining >= .zero
                                  ? "\(CurrencyFormatter.format(remaining, currencyCode: profile?.currency ?? "USD")) left"
                                  : "\(CurrencyFormatter.format(-remaining, currencyCode: profile?.currency ?? "USD")) over")
                                 .font(SpendWiseFont.caption)
                                 .foregroundStyle(SpendWiseColors.budgetColor(progress: viewModel.budgetProgress))
-
-                            if remaining >= .zero, let insights = viewModel.budgetInsights {
-                                Text("·")
-                                    .font(SpendWiseFont.caption)
-                                    .foregroundStyle(SpendWiseColors.textTertiary)
-                                Text("\(CurrencyFormatter.format(insights.safeToSpendToday, currencyCode: profile?.currency ?? "USD")) safe today")
-                                    .font(SpendWiseFont.caption)
-                                    .foregroundStyle(SpendWiseColors.accentGreen)
-                            }
                         }
                     }
                     .padding(.top, 2)
@@ -401,7 +469,7 @@ public struct NativeDashboardView: View {
                             HapticFeedback.light()
                             onBudgetTap?()
                         } label: {
-                        Text("After bills & goals: \(CurrencyFormatter.format(verdict.safeTotal, currencyCode: profile?.currency ?? "USD")) safe \(verdict.horizonIsPayday ? "until \(verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day()))" : "this month")")
+                        Text("After bills & goals: \(CurrencyFormatter.format(verdict.safeTotal, currencyCode: profile?.currency ?? "USD")) safe \(verdict.horizonLabel.map { "until \($0) · \(verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day()))" } ?? (verdict.horizonIsPayday ? "until \(verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day()))" : "this month"))")
                             .font(SpendWiseFont.caption)
                             .foregroundStyle(SpendWiseColors.accentGreen)
                             .padding(.top, 1)
@@ -450,6 +518,24 @@ public struct NativeDashboardView: View {
         )
     }
 
+    @ViewBuilder
+    private var currencyConversionNotice: some View {
+        if !viewModel.unconvertedSpendByCurrency.isEmpty
+            || !viewModel.unconvertedIncomeByCurrency.isEmpty {
+            VStack(spacing: 3) {
+                ForEach(viewModel.unconvertedSpendByCurrency.keys.sorted(), id: \.self) { code in
+                    Text("Plus \(CurrencyFormatter.format(viewModel.unconvertedSpendByCurrency[code] ?? .zero, currencyCode: code)) not converted")
+                }
+                ForEach(viewModel.unconvertedIncomeByCurrency.keys.sorted(), id: \.self) { code in
+                    Text("Income also has \(CurrencyFormatter.format(viewModel.unconvertedIncomeByCurrency[code] ?? .zero, currencyCode: code)) not converted")
+                }
+            }
+            .font(SpendWiseFont.caption)
+            .foregroundStyle(SpendWiseColors.accentOrange)
+            .multilineTextAlignment(.center)
+        }
+    }
+
     private static let heroMonthFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "MMMM"; return f
     }()
@@ -463,19 +549,14 @@ public struct NativeDashboardView: View {
     /// view model already loads. Orange for more, green for less; quiet
     /// neutral when roughly flat.
     private var spendVerdict: (text: String, icon: String, color: Color)? {
-        let trends = viewModel.monthlyTrends
-        guard let index = trends.firstIndex(where: { $0.month == displayMonth }), index > 0 else { return nil }
-        let current = trends[index].spending
-        let previous = trends[index - 1].spending
-        guard previous > 0 else { return nil }
-
-        let ratio = NSDecimalNumber(decimal: current).doubleValue / NSDecimalNumber(decimal: previous).doubleValue
-        let percent = Int(abs(ratio - 1) * 100)
+        guard displayMonth == viewModel.lastMonth,
+              let change = viewModel.monthOverMonthTotalPercent else { return nil }
+        let percent = Int(abs(change).rounded())
 
         if percent < 3 {
             return ("about the same as last month", "equal", SpendWiseColors.textTertiary)
         }
-        if ratio < 1 {
+        if change < 0 {
             return ("\(percent)% less than last month", "arrow.down.right", SpendWiseColors.accentGreen)
         }
         return ("\(percent)% more than last month", "arrow.up.right", SpendWiseColors.accentOrange)
@@ -497,37 +578,67 @@ public struct NativeDashboardView: View {
 
     // MARK: - Floating Add Button
 
-    /// The brand in script: Snell Roundhand — the cursive iOS ships with —
-    /// so "SpendWise" flows like a signature on the ledger. "Spend" in ink,
-    /// "Wise" pouring through the blue→cyan light, one spark dotting the
-    /// flourish. Loud, warm, and still chrome: the hero amount below keeps
-    /// the final word.
+    /// The label, not the signature: Snell lives in the launch overlay
+    /// where it's an act; up here the brand reads as an instrument —
+    /// headline type, the blue→cyan light only on "Wise".
     private var spendWiseWordmark: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
+        HStack(spacing: 0) {
             Text("Spend")
                 .foregroundStyle(SpendWiseColors.textPrimary)
-
             Text("Wise")
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [SpendWiseColors.accentBlue, SpendWiseColors.accentCyan],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-
-            // A tiny spark riding the final flourish.
-            Image(systemName: "sparkle")
-                .font(SpendWiseFont.scaled(size: 9, weight: .black))
-                .foregroundStyle(SpendWiseColors.accentCyan)
-                .offset(x: 2, y: -12)
-                .shadow(color: SpendWiseColors.accentCyan.opacity(0.6), radius: 4)
+                .foregroundStyle(SpendWiseColors.primaryActionGradient)
         }
-        .font(.custom("SnellRoundhand-Black", size: 27))
-        // A signature reads lit, not printed — the Midnight glow underneath.
-        .shadow(color: SpendWiseColors.accentBlue.opacity(0.35), radius: 10)
+        .font(SpendWiseFont.headline)
         .accessibilityLabel("SpendWise")
         .accessibilityAddTraits(.isHeader)
+    }
+
+    /// The active trip, one glance: name, total, your side — tap opens the
+    /// group. Cyan-tinted so it reads "travel", not another insight card.
+    private func tripPulseStrip(_ pulse: TripPulseData) -> some View {
+        Button {
+            HapticFeedback.light()
+            onTripTap?()
+        } label: {
+            HStack(spacing: SpendWiseSpacing.md) {
+                Image(systemName: "airplane")
+                    .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
+                    .foregroundStyle(SpendWiseColors.accentCyan)
+                    .frame(width: 32, height: 32)
+                    .background(SpendWiseColors.accentCyan.opacity(0.14))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(pulse.name)
+                        .font(SpendWiseFont.callout)
+                        .foregroundStyle(SpendWiseColors.textPrimary)
+                        .lineLimit(1)
+                    Text("\(pulse.billCount) \(pulse.billCount == 1 ? "bill" : "bills") · Trip Mode")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+
+                Spacer(minLength: SpendWiseSpacing.md)
+
+                MoneyStatusColumn(
+                    label: pulse.yourNet == 0 ? "all square" : (pulse.yourNet < 0 ? "you owe" : "you're owed"),
+                    amount: pulse.yourNet == 0 ? pulse.totalSpent : abs(pulse.yourNet),
+                    currencyCode: pulse.currencyCode,
+                    tint: pulse.yourNet < 0 ? SpendWiseColors.accentOrange : SpendWiseColors.accentCyan
+                )
+
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+            }
+            .padding(SpendWiseSpacing.lg)
+            .background(SpendWiseColors.accentCyan.opacity(0.07))
+            .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
+        }
+        .buttonStyle(.spendWiseTappable)
+        .accessibilityLabel("Trip Mode: \(pulse.name)")
+        .accessibilityHint("Opens the trip")
     }
 
     private var addFAB: some View {
@@ -535,6 +646,14 @@ public struct NativeDashboardView: View {
         // destructive / confirming choices; this is "pick an action" which should
         // feel like a native popover anchored to the FAB.
         Menu {
+            if let tripPulse, let onTripQuickAdd {
+                Button {
+                    HapticFeedback.medium()
+                    onTripQuickAdd()
+                } label: {
+                    Label("Add to \(tripPulse.name)", systemImage: "airplane")
+                }
+            }
             Button {
                 HapticFeedback.medium()
                 onAddExpense?(.expense)
@@ -549,11 +668,13 @@ public struct NativeDashboardView: View {
                 Label("Add Income", systemImage: "arrow.down.circle")
             }
         } label: {
+            // Same species as every other FAB: solid buttonBlue, no glow —
+            // no second dialect for the app's most-repeated control.
             Image(systemName: "plus")
                 .font(SpendWiseFont.scaled(size: 22, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .glassEffect(.regular.tint(.blue), in: .circle)
+                .background(Circle().fill(SpendWiseColors.buttonBlue))
         }
         .menuOrder(.fixed)
         .contentShape(Circle())
@@ -588,7 +709,8 @@ public struct NativeDashboardView: View {
 
     #if canImport(UIKit)
     private var localAvatarImage: Image? {
-        guard let localAvatarData, let uiImage = UIImage(data: localAvatarData) else {
+        // Decoded once and cached — this runs on every body pass otherwise.
+        guard let localAvatarData, let uiImage = LocalAvatarCache.image(for: localAvatarData) else {
             return nil
         }
         return Image(uiImage: uiImage)
@@ -602,7 +724,7 @@ public struct NativeDashboardView: View {
             .font(SpendWiseFont.scaled(size: 18, weight: .medium))
             .foregroundStyle(SpendWiseColors.textSecondary)
             .frame(width: profileAvatarSize, height: profileAvatarSize)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .glassEffect(.regular, in: .circle)
     }
 
     private var greeting: String {
@@ -866,6 +988,7 @@ public struct NativeDashboardView: View {
                     .font(SpendWiseFont.caption)
                     .foregroundStyle(SpendWiseColors.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer(minLength: SpendWiseSpacing.md)
                 Text(CurrencyFormatter.format(top.amount, currencyCode: profile?.currency ?? "USD"))
                     .font(SpendWiseFont.moneyCaption)
@@ -881,7 +1004,7 @@ public struct NativeDashboardView: View {
                     Capsule().fill(SpendWiseColors.progressTrack)
                     Capsule()
                         .fill(info.color.opacity(0.85))
-                        .frame(width: max(3, proxy.size.width * fraction))
+                        .frame(width: max(3, proxy.size.width * fraction.sanitizedFraction))
                 }
             }
             .frame(height: 3)
@@ -1003,7 +1126,7 @@ public struct NativeDashboardView: View {
                         Capsule().fill(SpendWiseColors.progressTrack)
                         Capsule()
                             .fill(info.color.opacity(0.85))
-                            .frame(width: max(3, geometry.size.width * progress))
+                            .frame(width: max(3, geometry.size.width * progress.sanitizedFraction))
                     }
                 }
                 .frame(height: 3)
@@ -1125,60 +1248,7 @@ public struct NativeDashboardView: View {
     }
 
     private func goalRow(_ goal: SavingsGoal) -> some View {
-        let currencyCode = profile?.currency ?? "USD"
-        let progressColor = goal.progress >= 0.75 ? SpendWiseColors.accentGreen : goal.progress >= 0.4 ? SpendWiseColors.accentBlue : SpendWiseColors.accentOrange
-
-        return VStack(alignment: .leading, spacing: SpendWiseSpacing.sm) {
-            HStack(spacing: SpendWiseSpacing.sm) {
-                Image(systemName: goal.icon)
-                    .font(SpendWiseFont.scaled(size: 14, weight: .semibold))
-                    .foregroundStyle(progressColor)
-                Text(goal.name)
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(1)
-                Spacer()
-                Text("\(Int(goal.progress * 100))%")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(progressColor)
-            }
-
-            BudgetProgressBar(progress: goal.progress, height: 6, tint: progressColor)
-
-            HStack {
-                Text("\(CurrencyFormatter.format(goal.currentSaved, currencyCode: currencyCode)) saved")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textSecondary)
-                Spacer()
-                Text("of \(CurrencyFormatter.format(goal.targetAmount, currencyCode: currencyCode))")
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-
-            if let deadline = goal.deadline {
-                let daysLeft = Calendar.current.dateComponents([.day], from: Date(), to: deadline).day ?? 0
-                HStack(spacing: SpendWiseSpacing.sm) {
-                    if daysLeft > 0 {
-                        Text("\(daysLeft) days remaining")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(daysLeft < 30 ? SpendWiseColors.accentOrange : SpendWiseColors.textTertiary)
-                    }
-                    if let perDay = goal.requiredPerDay {
-                        Text("·")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                        Text("\(CurrencyFormatter.format(perDay, currencyCode: currencyCode))/day")
-                            .font(SpendWiseFont.label)
-                            .foregroundStyle(SpendWiseColors.accentOrange)
-                    }
-                }
-            }
-        }
-    }
-
-    private var isOverBudget: Bool {
-        guard let budget = viewModel.monthlyBudget, budget > 0 else { return false }
-        return viewModel.budgetSpent > budget
+        DashboardGoalRow(goal: goal, currencyCode: profile?.currency ?? "USD")
     }
 
     // MARK: - Off-month pill
@@ -1246,14 +1316,13 @@ public struct NativeDashboardView: View {
     private var todaySection: some View {
         if isDisplayingCurrentMonth, viewModel.transactionCount > 0 {
             let entries = viewModel.todayExpenses
-            let todayTotal = entries.reduce(Decimal.zero) { $0 + $1.amount }
 
             VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
                 HStack {
                     sectionHeader("Today")
                     Spacer()
                     if !entries.isEmpty {
-                        Text("\(entries.count) \(entries.count == 1 ? "entry" : "entries") · \(CurrencyFormatter.format(todayTotal, currencyCode: profile?.currency ?? "USD"))")
+                        Text("\(entries.count) \(entries.count == 1 ? "entry" : "entries") · \(CurrencyFormatter.format(viewModel.todaySpent, currencyCode: profile?.currency ?? "USD"))")
                             .font(SpendWiseFont.caption)
                             .foregroundStyle(SpendWiseColors.textSecondary)
                             .contentTransition(.numericText())
@@ -1275,16 +1344,18 @@ public struct NativeDashboardView: View {
                         }
                     }
                 } else {
-                    GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg) {
-                        VStack(spacing: 2) {
-                            ForEach(Array(entries.prefix(5).enumerated()), id: \.element.id) { index, expense in
-                                if index > 0 {
-                                    Divider().overlay(SpendWiseColors.separator)
-                                }
-                                recentExpenseRow(expense)
+                    // Bare rows, diary-style: cards mean "insight", the
+                    // ledger sits directly on the canvas — same grammar as
+                    // Activity.
+                    VStack(spacing: 2) {
+                        ForEach(Array(entries.prefix(5).enumerated()), id: \.element.id) { index, expense in
+                            if index > 0 {
+                                Divider().overlay(SpendWiseColors.separator)
                             }
+                            recentExpenseRow(expense)
                         }
                     }
+                    .padding(.horizontal, SpendWiseSpacing.xs)
                 }
             }
         } else if !isDisplayingCurrentMonth {
@@ -1454,61 +1525,7 @@ public struct NativeDashboardView: View {
     }
 
     private func merchantRow(_ merchant: MerchantInsight, currencyCode: String) -> some View {
-        let trendColor: Color = switch merchant.trend {
-        case .up: SpendWiseColors.accentOrange
-        case .down: SpendWiseColors.accentGreen
-        case .flat: SpendWiseColors.textTertiary
-        case .new: SpendWiseColors.accentBlue
-        }
-
-        let trendIcon: String = switch merchant.trend {
-        case .up: "arrow.up.right"
-        case .down: "arrow.down.right"
-        case .flat: "minus"
-        case .new: "sparkles"
-        }
-
-        return HStack(spacing: SpendWiseSpacing.md) {
-            MerchantLogoView(merchant: merchant.merchant, category: merchant.topCategory, size: 30)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(merchant.merchant)
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(1)
-                HStack(spacing: 4) {
-                    Text("\(merchant.transactionCount) txn\(merchant.transactionCount == 1 ? "" : "s")")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    Text("·")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                    Text("avg \(CurrencyFormatter.format(merchant.averageAmount, currencyCode: currencyCode))")
-                        .font(SpendWiseFont.caption)
-                        .foregroundStyle(SpendWiseColors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(CurrencyFormatter.format(merchant.totalSpent, currencyCode: currencyCode))
-                    .font(SpendWiseFont.amount)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                HStack(spacing: 2) {
-                    Image(systemName: trendIcon)
-                        .font(.caption2.weight(.bold))
-                    if let pct = merchant.percentChange {
-                        Text("\(Int(abs(pct).rounded()))%")
-                            .font(SpendWiseFont.caption)
-                    } else {
-                        Text("New")
-                            .font(SpendWiseFont.caption)
-                    }
-                }
-                .foregroundStyle(trendColor)
-            }
-        }
+        DashboardMerchantRow(merchant: merchant, currencyCode: currencyCode)
     }
 
     // MARK: - Avoidable Spend Summary
@@ -1978,33 +1995,7 @@ public struct NativeDashboardView: View {
     }
 
     private func recentExpenseRow(_ expense: Expense) -> some View {
-        let isToday = Calendar.current.isDateInToday(expense.date)
-        return HStack(spacing: SpendWiseSpacing.md) {
-            MerchantLogoView(merchant: expense.cleanedMerchantName, category: expense.category, size: 32)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(expense.cleanedMerchantName)
-                    .font(SpendWiseFont.callout)
-                    .foregroundStyle(SpendWiseColors.textPrimary)
-                    .lineLimit(1)
-                // Today's diary already says "Today" in the header — repeat
-                // the category, not the date, on every row.
-                Text(isToday
-                     ? CategoryIcon.info(for: CategoryResolver.key(for: expense)).label
-                     : expense.date.formatted(date: .abbreviated, time: .omitted))
-                    .font(SpendWiseFont.caption)
-                    .foregroundStyle(SpendWiseColors.textTertiary)
-            }
-
-            Spacer()
-
-            Text(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))
-                .font(SpendWiseFont.amount)
-                .foregroundStyle(SpendWiseColors.textPrimary)
-        }
-        .padding(.vertical, SpendWiseSpacing.sm)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(expense.cleanedMerchantName), \(CurrencyFormatter.format(expense.amount, currencyCode: expense.currency))")
+        DashboardRecentExpenseRow(expense: expense)
     }
 
     // MARK: - Helpers

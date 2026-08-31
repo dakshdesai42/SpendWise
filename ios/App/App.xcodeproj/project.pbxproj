@@ -8,12 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
-		FB00C1010000000000000001 /* AppTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1010000000000000002 /* AppTelemetry.swift */; };
-		FB00C1020000000000000001 /* AppSupportTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1020000000000000002 /* AppSupportTypes.swift */; };
-		FB00C1030000000000000001 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1030000000000000002 /* AppAppearance.swift */; };
-		FB00C1040000000000000001 /* NativeAppHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1040000000000000002 /* NativeAppHostView.swift */; };
-		FB00C1050000000000000001 /* NativePreviewServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1050000000000000002 /* NativePreviewServices.swift */; };
-		FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2120000000000000002 /* SpendWiseAppIntents.swift */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		C49ABB5A2F635C790088066B /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C49ABB592F635C790088066B /* WidgetKit.framework */; };
@@ -28,21 +22,31 @@
 		FB00A2030000000000000001 /* FirebaseExpensesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2030000000000000002 /* FirebaseExpensesService.swift */; };
 		FB00A2040000000000000001 /* FirebaseRecurringService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2040000000000000002 /* FirebaseRecurringService.swift */; };
 		FB00A2050000000000000001 /* FirebaseBudgetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2050000000000000002 /* FirebaseBudgetService.swift */; };
-		FB00CF050000000000000001 /* FirebaseCashflowService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00CF050000000000000002 /* FirebaseCashflowService.swift */; };
 		FB00A2060000000000000001 /* FirebaseGoalsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2060000000000000002 /* FirebaseGoalsService.swift */; };
 		FB00A2070000000000000001 /* FirebaseProfilePhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */; };
-		FB00A2110000000000000001 /* FirebaseGroupPhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */; };
 		FB00A2080000000000000001 /* FirebaseCategoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2080000000000000002 /* FirebaseCategoryService.swift */; };
 		FB00A2090000000000000001 /* CategoryMigrationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2090000000000000002 /* CategoryMigrationService.swift */; };
 		FB00A20A0000000000000001 /* FirebasePushDeviceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */; };
 		FB00A20B0000000000000001 /* PushNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20B0000000000000002 /* PushNotificationManager.swift */; };
 		FB00A20C0000000000000001 /* MerchantMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A20C0000000000000002 /* MerchantMigration.swift */; };
+		FB00A2110000000000000001 /* FirebaseGroupPhotoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */; };
+		FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2120000000000000002 /* SpendWiseAppIntents.swift */; };
+		FB00A2130000000000000001 /* PlaidBankConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00A2130000000000000002 /* PlaidBankConnectionsView.swift */; };
 		FB00A3000000000000000001 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000002 /* FirebaseAuth */; };
 		FB00A3000000000000000003 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000004 /* FirebaseFirestore */; };
 		FB00A3000000000000000005 /* FirebaseStorage in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000006 /* FirebaseStorage */; };
 		FB00A3000000000000000007 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000008 /* FirebaseMessaging */; };
 		FB00A3000000000000000009 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000010 /* FirebaseAnalytics */; };
 		FB00A3000000000000000011 /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000012 /* FirebaseCrashlytics */; };
+		FB00A3000000000000000013 /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000014 /* FirebaseAppCheck */; };
+		FB00A3000000000000000015 /* LinkKit in Frameworks */ = {isa = PBXBuildFile; productRef = FB00A3000000000000000016 /* LinkKit */; };
+		FB00C1010000000000000001 /* AppTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1010000000000000002 /* AppTelemetry.swift */; };
+		FB00C1020000000000000001 /* AppSupportTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1020000000000000002 /* AppSupportTypes.swift */; };
+		FB00C1030000000000000001 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1030000000000000002 /* AppAppearance.swift */; };
+		FB00C1040000000000000001 /* NativeAppHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1040000000000000002 /* NativeAppHostView.swift */; };
+		FB00C1050000000000000001 /* NativePreviewServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1050000000000000002 /* NativePreviewServices.swift */; };
+		FB00C1060000000000000001 /* AppSpotlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00C1060000000000000002 /* AppSpotlight.swift */; };
+		FB00CF050000000000000001 /* FirebaseCashflowService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB00CF050000000000000002 /* FirebaseCashflowService.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -72,12 +76,6 @@
 /* Begin PBXFileReference section */
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		FB00C1010000000000000002 /* AppTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTelemetry.swift; sourceTree = "<group>"; };
-		FB00C1020000000000000002 /* AppSupportTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSupportTypes.swift; sourceTree = "<group>"; };
-		FB00C1030000000000000002 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
-		FB00C1040000000000000002 /* NativeAppHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppHostView.swift; sourceTree = "<group>"; };
-		FB00C1050000000000000002 /* NativePreviewServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePreviewServices.swift; sourceTree = "<group>"; };
-		FB00A2120000000000000002 /* SpendWiseAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpendWiseAppIntents.swift; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -93,15 +91,23 @@
 		FB00A2030000000000000002 /* FirebaseExpensesService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseExpensesService.swift; sourceTree = "<group>"; };
 		FB00A2040000000000000002 /* FirebaseRecurringService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseRecurringService.swift; sourceTree = "<group>"; };
 		FB00A2050000000000000002 /* FirebaseBudgetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseBudgetService.swift; sourceTree = "<group>"; };
-		FB00CF050000000000000002 /* FirebaseCashflowService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseCashflowService.swift; sourceTree = "<group>"; };
 		FB00A2060000000000000002 /* FirebaseGoalsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGoalsService.swift; sourceTree = "<group>"; };
 		FB00A2070000000000000002 /* FirebaseProfilePhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseProfilePhotoService.swift; sourceTree = "<group>"; };
-		FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGroupPhotoService.swift; sourceTree = "<group>"; };
 		FB00A2080000000000000002 /* FirebaseCategoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseCategoryService.swift; sourceTree = "<group>"; };
 		FB00A2090000000000000002 /* CategoryMigrationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryMigrationService.swift; sourceTree = "<group>"; };
 		FB00A20A0000000000000002 /* FirebasePushDeviceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebasePushDeviceStore.swift; sourceTree = "<group>"; };
 		FB00A20B0000000000000002 /* PushNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotificationManager.swift; sourceTree = "<group>"; };
 		FB00A20C0000000000000002 /* MerchantMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MerchantMigration.swift; sourceTree = "<group>"; };
+		FB00A2110000000000000002 /* FirebaseGroupPhotoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseGroupPhotoService.swift; sourceTree = "<group>"; };
+		FB00A2120000000000000002 /* SpendWiseAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpendWiseAppIntents.swift; sourceTree = "<group>"; };
+		FB00A2130000000000000002 /* PlaidBankConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaidBankConnectionsView.swift; sourceTree = "<group>"; };
+		FB00C1010000000000000002 /* AppTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTelemetry.swift; sourceTree = "<group>"; };
+		FB00C1020000000000000002 /* AppSupportTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSupportTypes.swift; sourceTree = "<group>"; };
+		FB00C1030000000000000002 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
+		FB00C1040000000000000002 /* NativeAppHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppHostView.swift; sourceTree = "<group>"; };
+		FB00C1050000000000000002 /* NativePreviewServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePreviewServices.swift; sourceTree = "<group>"; };
+		FB00C1060000000000000002 /* AppSpotlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSpotlight.swift; sourceTree = "<group>"; };
+		FB00CF050000000000000002 /* FirebaseCashflowService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirebaseCashflowService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -130,6 +136,8 @@
 				FB00A3000000000000000007 /* FirebaseMessaging in Frameworks */,
 				FB00A3000000000000000009 /* FirebaseAnalytics in Frameworks */,
 				FB00A3000000000000000011 /* FirebaseCrashlytics in Frameworks */,
+				FB00A3000000000000000013 /* FirebaseAppCheck in Frameworks */,
+				FB00A3000000000000000015 /* LinkKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -173,10 +181,12 @@
 				FB00A4000000000000000001 /* Services */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				FB00C1010000000000000002 /* AppTelemetry.swift */,
+				FB00C1060000000000000002 /* AppSpotlight.swift */,
 				FB00C1020000000000000002 /* AppSupportTypes.swift */,
 				FB00C1030000000000000002 /* AppAppearance.swift */,
 				FB00C1040000000000000002 /* NativeAppHostView.swift */,
 				FB00C1050000000000000002 /* NativePreviewServices.swift */,
+				FB00A2130000000000000002 /* PlaidBankConnectionsView.swift */,
 				FB00A2120000000000000002 /* SpendWiseAppIntents.swift */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -236,6 +246,7 @@
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
 				C49ABB682F635C7A0088066B /* Embed Foundation Extensions */,
+				FB00C2000000000000000001 /* Upload Crashlytics Symbols */,
 			);
 			buildRules = (
 			);
@@ -251,6 +262,8 @@
 				FB00A3000000000000000008 /* FirebaseMessaging */,
 				FB00A3000000000000000010 /* FirebaseAnalytics */,
 				FB00A3000000000000000012 /* FirebaseCrashlytics */,
+				FB00A3000000000000000014 /* FirebaseAppCheck */,
+				FB00A3000000000000000016 /* LinkKit */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -311,6 +324,7 @@
 			packageReferences = (
 				E1A44A2F3C6B4D5E9A102203 /* XCLocalSwiftPackageReference "../../native/SpendWiseNativeCore" */,
 				FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				FB00A5000000000000000002 /* XCRemoteSwiftPackageReference "plaid-link-ios-spm" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -343,6 +357,29 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		FB00C2000000000000000001 /* Upload Crashlytics Symbols */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+			);
+			name = "Upload Crashlytics Symbols";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		504EC3001FED79650016851F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -350,11 +387,13 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				FB00C1010000000000000001 /* AppTelemetry.swift in Sources */,
+				FB00C1060000000000000001 /* AppSpotlight.swift in Sources */,
 				FB00C1020000000000000001 /* AppSupportTypes.swift in Sources */,
 				FB00C1030000000000000001 /* AppAppearance.swift in Sources */,
 				FB00C1040000000000000001 /* NativeAppHostView.swift in Sources */,
 				FB00C1050000000000000001 /* NativePreviewServices.swift in Sources */,
 				FB00A2120000000000000001 /* SpendWiseAppIntents.swift in Sources */,
+				FB00A2130000000000000001 /* PlaidBankConnectionsView.swift in Sources */,
 				FB00A2010000000000000001 /* FirestoreHelpers.swift in Sources */,
 				FB00A2020000000000000001 /* FirebaseAuthService.swift in Sources */,
 				FB00A2030000000000000001 /* FirebaseExpensesService.swift in Sources */,
@@ -437,7 +476,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				COPY_PHASE_STRIP = NO;
-				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 9PV995QYXS;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -455,7 +494,6 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -514,7 +552,6 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -535,7 +572,6 @@
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -561,7 +597,6 @@
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -578,6 +613,7 @@
 		};
 		C49ABB692F635C7A0088066B /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -596,7 +632,6 @@
 				INFOPLIST_FILE = SpendWiseWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = SpendWiseWidget;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -622,6 +657,7 @@
 		};
 		C49ABB6A2F635C7A0088066B /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 958DCC732DB07C7200EA8C5F /* release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -640,7 +676,6 @@
 				INFOPLIST_FILE = SpendWiseWidget/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = SpendWiseWidget;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -710,6 +745,14 @@
 				minimumVersion = 11.0.0;
 			};
 		};
+		FB00A5000000000000000002 /* XCRemoteSwiftPackageReference "plaid-link-ios-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/plaid/plaid-link-ios-spm";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 7.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -752,6 +795,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseCrashlytics;
+		};
+		FB00A3000000000000000014 /* FirebaseAppCheck */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB00A5000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAppCheck;
+		};
+		FB00A3000000000000000016 /* LinkKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB00A5000000000000000002 /* XCRemoteSwiftPackageReference "plaid-link-ios-spm" */;
+			productName = LinkKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

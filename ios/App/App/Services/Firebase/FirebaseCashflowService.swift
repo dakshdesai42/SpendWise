@@ -37,9 +37,32 @@ final class FirebaseCashflowService: CashflowSyncService {
             }
         }
 
+        var streams: [IncomeStream]?
+        if let rawStreams = data["incomeStreams"] as? [[String: Any]] {
+            streams = rawStreams.compactMap { raw -> IncomeStream? in
+                guard let id = raw["id"] as? String,
+                      let name = raw["name"] as? String,
+                      let kind = raw["cadence"] as? String,
+                      let value = raw["cadenceValue"] as? Int else { return nil }
+                let cadence: IncomeStream.Cadence
+                switch kind {
+                case "monthly": cadence = .monthly(day: value)
+                case "weekly": cadence = .weekly(weekday: value)
+                default: return nil
+                }
+                return IncomeStream(
+                    id: id,
+                    name: name,
+                    amount: FirestoreHelpers.toDecimal(raw["amount"]),
+                    cadence: cadence
+                )
+            }
+        }
+
         return CashflowProfile(
             paydayDay: data["paydayDay"] as? Int,
             expectedItems: items,
+            incomeStreams: streams,
             updatedAt: FirestoreHelpers.toDate(data["updatedAt"])
         )
     }
@@ -60,6 +83,23 @@ final class FirebaseCashflowService: CashflowSyncService {
             payload["paydayDay"] = payday
         } else {
             payload["paydayDay"] = FieldValue.delete()
+        }
+        if let streams = profile.incomeStreams {
+            payload["incomeStreams"] = streams.map { stream -> [String: Any] in
+                var raw: [String: Any] = ["id": stream.id, "name": stream.name]
+                switch stream.cadence {
+                case .monthly(let day):
+                    raw["cadence"] = "monthly"
+                    raw["cadenceValue"] = day
+                case .weekly(let weekday):
+                    raw["cadence"] = "weekly"
+                    raw["cadenceValue"] = weekday
+                }
+                if let amount = stream.amount {
+                    raw["amount"] = NSDecimalNumber(decimal: amount).doubleValue
+                }
+                return raw
+            }
         }
         if let updatedAt = profile.updatedAt {
             payload["updatedAt"] = Timestamp(date: updatedAt)

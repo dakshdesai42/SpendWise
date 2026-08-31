@@ -8,6 +8,7 @@ public struct DaySpending: Equatable, Sendable {
     public let byCategory: [String: Decimal]
     public let expenses: [Expense]
     public let intensity: SpendingIntensity
+    public let unconvertedTotalsByCurrency: [String: Decimal]
 
     public init(
         dayKey: String,
@@ -15,7 +16,8 @@ public struct DaySpending: Equatable, Sendable {
         total: Decimal,
         byCategory: [String: Decimal],
         expenses: [Expense],
-        intensity: SpendingIntensity
+        intensity: SpendingIntensity,
+        unconvertedTotalsByCurrency: [String: Decimal] = [:]
     ) {
         self.dayKey = dayKey
         self.date = date
@@ -23,6 +25,7 @@ public struct DaySpending: Equatable, Sendable {
         self.byCategory = byCategory
         self.expenses = expenses
         self.intensity = intensity
+        self.unconvertedTotalsByCurrency = unconvertedTotalsByCurrency
     }
 }
 
@@ -47,6 +50,8 @@ public struct MonthHeatmapData: Equatable, Sendable {
     public let dailyAverage: Decimal
     public let peakDay: DaySpending?
     public let activeDayCount: Int
+    public let currencyCode: String
+    public let unconvertedTotalsByCurrency: [String: Decimal]
 
     public init(
         month: String,
@@ -54,7 +59,9 @@ public struct MonthHeatmapData: Equatable, Sendable {
         monthTotal: Decimal,
         dailyAverage: Decimal,
         peakDay: DaySpending?,
-        activeDayCount: Int
+        activeDayCount: Int,
+        currencyCode: String = "USD",
+        unconvertedTotalsByCurrency: [String: Decimal] = [:]
     ) {
         self.month = month
         self.days = days
@@ -62,5 +69,7 @@ public struct MonthHeatmapData: Equatable, Sendable {
         self.dailyAverage = dailyAverage
         self.peakDay = peakDay
         self.activeDayCount = activeDayCount
+        self.currencyCode = currencyCode
+        self.unconvertedTotalsByCurrency = unconvertedTotalsByCurrency
     }
 }

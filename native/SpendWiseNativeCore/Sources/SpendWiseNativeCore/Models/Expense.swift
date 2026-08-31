@@ -34,6 +34,9 @@ public struct Expense: Equatable, Hashable, Codable, Identifiable, Sendable {
     /// you ₹500). `splitExpenseId` links to the shared Split record.
     public var splitShareAmount: Decimal?
     public var splitExpenseId: String?
+    /// Server revision used for optimistic concurrency. Legacy documents and
+    /// queues decode this as nil, which means revision zero.
+    public var revision: Int?
 
     public init(
         id: String,
@@ -59,7 +62,8 @@ public struct Expense: Equatable, Hashable, Codable, Identifiable, Sendable {
         recurringId: String? = nil,
         recurringOccurrenceKey: String? = nil,
         splitShareAmount: Decimal? = nil,
-        splitExpenseId: String? = nil
+        splitExpenseId: String? = nil,
+        revision: Int? = nil
     ) {
         self.id = id
         self.userId = userId
@@ -85,7 +89,10 @@ public struct Expense: Equatable, Hashable, Codable, Identifiable, Sendable {
         self.recurringOccurrenceKey = recurringOccurrenceKey
         self.splitShareAmount = splitShareAmount
         self.splitExpenseId = splitExpenseId
+        self.revision = revision
     }
+
+    public var resolvedRevision: Int { max(0, revision ?? 0) }
 
     /// True when this expense is linked to a shared Split record.
     public var isSplitLinked: Bool { splitExpenseId != nil }
@@ -102,13 +109,45 @@ public struct Expense: Equatable, Hashable, Codable, Identifiable, Sendable {
     /// Priority: amountHome > exchangeRate conversion > raw amount (only if same currency).
     /// For foreign-currency expenses with no conversion data, returns nil.
     public func resolvedHomeAmount(homeCurrency: String) -> Decimal? {
-        if let amountHome { return amountHome }
+        // SAME CURRENCY WINS, AND IT IS CHECKED FIRST.
+        //
+        // `amountHome` is only meaningful for the home currency it was
+        // computed against, and the user can change that in Settings. This
+        // used to return `amountHome` before looking at `currency` at all, so
+        // an expense recorded while home was rupees (950 USD → amountHome
+        // 79,000 INR) reported 79,000 as a DOLLAR figure once the user
+        // switched home to USD — the exact "relabel one currency as another"
+        // failure this module exists to prevent, off by ~83×.
+        //
+        // When the expense is already in the home currency, `amount` is the
+        // home amount by definition and no stored conversion can beat it.
         if currency.caseInsensitiveCompare(homeCurrency) == .orderedSame {
             return amount
         }
+        if let amountHome { return amountHome }
         if let rate = exchangeRate, rate > 0 {
             return amount * rate
         }
         return nil
+    }
+
+    /// What this expense costs YOU, in the home currency — the figure budget
+    /// and spending totals should count for a foreign expense.
+    ///
+    /// This is `budgetAmount` (your share) expressed in the home currency. It
+    /// is NOT simply `resolvedHomeAmount`: when a bill was split, your share
+    /// is a fraction of the recorded amount, and the stored `amountHome`
+    /// converts the WHOLE amount. Converting the share means applying the
+    /// same ratio the split did.
+    ///
+    /// Returns nil for a foreign expense with no conversion data, so callers
+    /// can report it as unconverted rather than silently counting it at face
+    /// value in the wrong currency.
+    public func budgetAmountInHome(homeCurrency: String) -> Decimal? {
+        guard let converted = resolvedHomeAmount(homeCurrency: homeCurrency) else { return nil }
+        // No split, or a zero-amount entry: the ratio is 1 (and dividing by
+        // a zero amount would be undefined).
+        guard budgetAmount != amount, amount > 0 else { return converted }
+        return converted * budgetAmount / amount
     }
 }

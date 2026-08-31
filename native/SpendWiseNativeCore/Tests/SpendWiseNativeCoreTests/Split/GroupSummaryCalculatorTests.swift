@@ -92,3 +92,92 @@ struct GroupSummaryCalculatorTests {
         #expect(summary.budgetProgress == nil)
     }
 }
+
+// MARK: - Group statement
+
+@Suite("Group statement")
+struct GroupStatementTests {
+    private func group(budget: Decimal? = nil, planned: [GroupPlannedCost]? = nil) -> SplitGroup {
+        SplitGroup(
+            id: "g", name: "Trip",
+            memberUids: ["a", "b"],
+            memberNames: ["a": "A", "b": "B"],
+            createdBy: "a",
+            currency: "GBP",
+            budget: budget,
+            plannedCosts: planned
+        )
+    }
+
+    private func expense(_ amount: Decimal, paidBy: String) -> SplitExpense {
+        SplitExpense(
+            id: UUID().uuidString, description: "X", amount: amount, currency: "GBP",
+            paidBy: paidBy, participants: ["a", "b"],
+            splitAmounts: ["a": amount / 2, "b": amount / 2],
+            groupId: "g", createdBy: paidBy
+        )
+    }
+
+    // NOTE: `statement` is now PURE FORMATTING — the `unsettled` line is the
+    // ONE debt engine's answer (`SplitViewModel.groupUnsettledTotal`), passed
+    // in by the caller. Its live derivation (bills AND payments, per the
+    // group's own semantics) is asserted engine-side in OneTruthTests.
+
+    @Test("The five lines add up: committed = paid + planned")
+    func fiveLines() {
+        let g = group(
+            budget: 2400,
+            planned: [
+                GroupPlannedCost(name: "Hotel balance", amount: 400, addedBy: "a"),
+                GroupPlannedCost(name: "Boat day", amount: 130, addedBy: "b"),
+            ]
+        )
+        // A paid 1000, B paid 220 → paid 1220; the engine says A is owed 390.
+        let expenses = [expense(1000, paidBy: "a"), expense(220, paidBy: "b")]
+
+        let s = GroupSummaryCalculator.statement(
+            group: g, expenses: expenses, fallbackCurrency: "GBP", unsettled: 390
+        )
+        #expect(s.budget == 2400)
+        #expect(s.paid == 1220)
+        #expect(s.stillExpected == 530)
+        #expect(s.committed == 1750)
+        #expect(s.unsettled == 390)
+        #expect(s.budgetHeadroom == 650)
+    }
+
+    @Test("No budget, no planned: statement degrades to paid + unsettled")
+    func degradesGracefully() {
+        let s = GroupSummaryCalculator.statement(
+            group: group(),
+            expenses: [expense(200, paidBy: "a")],
+            fallbackCurrency: "GBP",
+            unsettled: 100
+        )
+        #expect(s.budget == nil)
+        #expect(s.stillExpected == 0)
+        #expect(s.committed == s.paid)
+        #expect(s.unsettled == 100)
+        #expect(s.budgetHeadroom == nil)
+    }
+
+    @Test("Negative planned amounts never reduce the statement")
+    func negativePlannedClamped() {
+        let g = group(planned: [GroupPlannedCost(name: "Bad", amount: -50, addedBy: "a")])
+        let s = GroupSummaryCalculator.statement(
+            group: g, expenses: [], fallbackCurrency: "GBP", unsettled: 0
+        )
+        #expect(s.stillExpected == 0)
+    }
+
+    @Test("Spend history is untouched by payments — paid reads bills only")
+    func paidIgnoresSettlements() {
+        let s = GroupSummaryCalculator.statement(
+            group: group(),
+            expenses: [expense(200, paidBy: "a")],
+            fallbackCurrency: "GBP",
+            unsettled: 0
+        )
+        #expect(s.paid == 200)
+    }
+}

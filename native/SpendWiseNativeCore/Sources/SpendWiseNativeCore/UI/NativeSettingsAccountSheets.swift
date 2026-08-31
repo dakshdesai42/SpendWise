@@ -471,7 +471,7 @@ private extension View {
         self
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
 #else

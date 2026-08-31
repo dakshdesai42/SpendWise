@@ -18,6 +18,7 @@ public struct WalletImportInboxView: View {
     /// Host-provided write path. Returns true on success; the inbox then
     /// marks the candidate handled.
     private let onApprove: (ExpenseDraft) async -> Bool
+    @State private var autoFileEnabled = false
 
     @State private var categoryOverrides: [String: String] = [:]
     @State private var approvingId: String?
@@ -32,6 +33,33 @@ public struct WalletImportInboxView: View {
         self.userId = userId
         self.categories = categories
         self.onApprove = onApprove
+    }
+
+    /// The opt-in: confident matches skip the inbox entirely.
+    private var autoFileToggle: some View {
+        Toggle(isOn: Binding(
+            get: { autoFileEnabled },
+            set: { enabled in
+                autoFileEnabled = enabled
+                WalletImportViewModel.setAutoFileEnabled(enabled, userId: userId)
+                HapticFeedback.selection()
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Auto-add confident matches")
+                    .font(SpendWiseFont.callout)
+                    .foregroundStyle(SpendWiseColors.textPrimary)
+                Text("Purchases from merchants you've logged before go straight to your ledger.")
+                    .font(SpendWiseFont.caption)
+                    .foregroundStyle(SpendWiseColors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(SpendWiseColors.buttonBlue)
+        .padding(SpendWiseSpacing.lg)
+        .background(SpendWiseColors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.lg, style: .continuous))
+        .onAppear { autoFileEnabled = WalletImportViewModel.autoFileEnabled(userId: userId) }
     }
 
     public var body: some View {
@@ -54,7 +82,7 @@ public struct WalletImportInboxView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(SpendWiseColors.background, for: .navigationBar)
+            .toolbarBackground(SpendWiseColors.backgroundGradientTop, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -124,6 +152,7 @@ public struct WalletImportInboxView: View {
     private var candidateList: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+                autoFileToggle
                 if viewModel.isSyncing {
                     ScreenStatusBanner("Checking Apple Wallet", style: .info, isLoading: true)
                 }

@@ -47,7 +47,7 @@ private final class LifecycleServiceStub: SplitService, @unchecked Sendable {
 @MainActor
 struct SplitLinkLifecycleTests {
     private func makeVM(_ stub: LifecycleServiceStub) async -> SplitViewModel {
-        let vm = SplitViewModel(service: stub)
+        let vm = SplitViewModel(service: stub, writeQueue: SplitWriteQueue(testStorageKey: UUID().uuidString), snapshotStore: SnapshotStore.temporary())
         await vm.load(userId: "me")
         return vm
     }

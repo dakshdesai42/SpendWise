@@ -1,2 +1,8 @@
+#include "common.xcconfig"
+
 CAPACITOR_DEBUG = false
 SPENDWISE_BUILD_CHANNEL = production
+
+// See debug.xcconfig. Release archives — TestFlight and the App Store — must
+// register against the production APNs environment.
+APS_ENVIRONMENT = production

@@ -1,13 +1,47 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SpendWise — widget extension privacy manifest.
+
+  The extension collects nothing on its own account: it has no network client,
+  no Firebase, and no telemetry. It reads a snapshot the host app already
+  wrote into the shared App Group container and displays it, and it writes
+  quick-add and bill-paid actions back into the same container for the app to
+  apply on next launch.
+
+  That financial data is nonetheless PRESENT in and displayed by this
+  extension, so it is declared here too rather than left implicit in the app
+  target's manifest.
+-->
 <plist version="1.0">
 <dict>
-	<key>NSPrivacyCollectedDataTypes</key>
-	<array/>
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
+
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array>
+		<!--
+		  Month-to-date spend, income, budget progress, safe-to-spend,
+		  upcoming bills and frequent purchases, read from the App Group
+		  snapshot. On the Lock Screen accessories this is redacted with
+		  `.privacySensitive()` whenever the user has the app lock enabled.
+		-->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherFinancialInfo</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+	</array>
+
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<dict>

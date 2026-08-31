@@ -1,0 +1,17 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "9PV995QYXS.com.spendwise42.app"
+        ],
+        "components": [
+          {
+            "/": "/plaid/*",
+            "comment": "Plaid OAuth return paths"
+          }
+        ]
+      }
+    ]
+  }
+}

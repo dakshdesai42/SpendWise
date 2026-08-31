@@ -14,6 +14,9 @@ import FirebaseCrashlytics
 #if canImport(FirebaseMessaging)
 import FirebaseMessaging
 #endif
+#if canImport(FirebaseAppCheck)
+import FirebaseAppCheck
+#endif
 #if canImport(SpendWiseNativeCore)
 import SwiftUI
 import AppIntents
@@ -36,8 +39,22 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 icon: UIApplicationShortcutIcon(systemImageName: "plus.circle.fill")
             )
         ]
+        // App Check: bind every Firestore/Functions request to a genuine,
+        // unmodified instance of THIS app (App Attest in production, a debug
+        // provider in DEBUG). Must be set BEFORE configure(). Inert until the
+        // FirebaseAppCheck SPM product is added to the target + the app is
+        // registered in the Firebase console → App Check.
+        #if canImport(FirebaseAppCheck)
+        AppCheck.setAppCheckProviderFactory(SpendWiseAppCheckProviderFactory())
+        #endif
         FirebaseApp.configure()
         #if canImport(SpendWiseNativeCore)
+        // Brand icons load through OUR backend, not straight from Google.
+        // Fetching them per-device told Google, tied to each user's IP, which
+        // brands that person transacts with and when they opened the app. The
+        // catalog shows no logo at all until this is set, so forgetting it
+        // degrades to category icons rather than silently leaking again.
+        MerchantLogoCatalog.configureIconProxy(baseURL: SpendWiseBackendAPI.baseURL)
         // Re-register Siri phrases on every launch — App Shortcuts sometimes
         // miss registration on fresh installs / reinstalls otherwise.
         SpendWiseShortcuts.updateAppShortcutParameters()
@@ -91,7 +108,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Task {
+            await PushNotificationManager.shared.didFailToRegisterForRemoteNotifications(
+                message: error.localizedDescription
+            )
+        }
+        #if DEBUG
         print("Push registration failed: \(error.localizedDescription)")
+        #endif
     }
     #endif
 
@@ -164,17 +188,20 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     private func routePushNotification(from userInfo: [AnyHashable: Any]) {
         var resolved = userInfo["destination"] as? String
         if resolved == nil { resolved = userInfo["route"] as? String }
-        if resolved == nil, let type = userInfo["type"] as? String {
-            // Server split pushes: land INSIDE the group they mention.
+        if let type = userInfo["type"] as? String {
+            // Prefer the concrete group over the legacy "split" destination.
             switch type {
             case "split_expense_added", "split_expense_updated",
-                 "split_expense_deleted", "split_settlement":
+                 "split_expense_deleted", "split_settlement_recorded",
+                 "split_group_created", "split_group_member_added",
+                 "split_group_renamed":
                 if let groupId = userInfo["groupId"] as? String, !groupId.isEmpty {
                     resolved = "group:\(groupId)"
                 } else {
                     resolved = "split"
                 }
-            case "split_friend_request", "split_friend_accepted":
+            case "split_friend_request", "split_friend_accepted",
+                 "split_group_deleted", "split_group_member_removed":
                 resolved = "split"
             default:
                 break
@@ -213,6 +240,11 @@ extension Notification.Name {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
+    /// Opaque cover shown whenever the app leaves the foreground, so the
+    /// app-switcher snapshot (and any over-the-shoulder glance during a task
+    /// switch) never exposes balances or transactions.
+    private var privacyCover: UIView?
+
     func scene(
         _ scene: UIScene,
         willConnectTo session: UISceneSession,
@@ -242,12 +274,71 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = connectionOptions.urlContexts.first?.url {
             routeDeepLink(url)
         }
+        if let activity = connectionOptions.userActivities.first,
+           let destination = SpendWiseSpotlight.destination(for: activity) {
+            NotificationCenter.default.post(
+                name: .spendWisePushNavigationRequested,
+                object: nil,
+                userInfo: ["destination": destination]
+            )
+        }
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        presentPrivacyCover()
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         #if canImport(SpendWiseNativeCore)
         SpendWiseUIKitAppearance.apply(SpendWiseUIKitAppearance.storedPreference, window: window)
         #endif
+        dismissPrivacyCover()
+    }
+
+    /// Add a blurred, branded cover on top of everything. Called on
+    /// `willResignActive`, which fires BEFORE iOS captures the multitasking
+    /// snapshot — so the snapshot shows the cover, not the user's finances.
+    private func presentPrivacyCover() {
+        guard let window, privacyCover == nil else { return }
+
+        let cover = UIView(frame: window.bounds)
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.backgroundColor = .black
+
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+        blur.frame = cover.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.addSubview(blur)
+
+        let logo = UIImageView(image: UIImage(systemName: "lock.fill"))
+        logo.tintColor = .white
+        logo.contentMode = .scaleAspectFit
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(logo)
+        NSLayoutConstraint.activate([
+            logo.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+            logo.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            logo.widthAnchor.constraint(equalToConstant: 44),
+            logo.heightAnchor.constraint(equalToConstant: 44),
+        ])
+
+        window.addSubview(cover)
+        privacyCover = cover
+    }
+
+    private func dismissPrivacyCover() {
+        privacyCover?.removeFromSuperview()
+        privacyCover = nil
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        // Spotlight result tapped while the app is running.
+        guard let destination = SpendWiseSpotlight.destination(for: userActivity) else { return }
+        NotificationCenter.default.post(
+            name: .spendWisePushNavigationRequested,
+            object: nil,
+            userInfo: ["destination": destination]
+        )
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -267,7 +358,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// same navigation channel push notifications use.
     private func routeDeepLink(_ url: URL) {
         guard url.scheme == "spendwise" else { return }
-        let destination = url.host ?? url.lastPathComponent
+        // spendwise://group/<id> (Live Activity) → the "group:<id>" channel.
+        let destination: String
+        if url.host == "group", !url.lastPathComponent.isEmpty, url.lastPathComponent != "group" {
+            destination = "group:" + url.lastPathComponent
+        } else if url.host == "add-friend", !url.lastPathComponent.isEmpty, url.lastPathComponent != "add-friend" {
+            // Invite link: sends a friend request to the inviter.
+            destination = "add-friend:" + url.lastPathComponent
+        } else {
+            destination = url.host ?? url.lastPathComponent
+        }
         NotificationCenter.default.post(
             name: .spendWisePushNavigationRequested,
             object: nil,
@@ -286,3 +386,25 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         return true
     }
 }
+
+
+// MARK: - App Check provider factory
+//
+// App Attest on real devices in Release; a debug provider in DEBUG so the
+// simulator and CI keep working (register the printed debug token in the
+// Firebase console once). Guarded so the app still builds before the
+// FirebaseAppCheck package is added.
+#if canImport(FirebaseAppCheck)
+final class SpendWiseAppCheckProviderFactory: NSObject, AppCheckProviderFactory {
+    func createProvider(with app: FirebaseApp) -> AppCheckProvider? {
+        #if DEBUG
+        return AppCheckDebugProvider(app: app)
+        #else
+        if #available(iOS 14.0, *) {
+            return AppAttestProvider(app: app)
+        }
+        return DeviceCheckProvider(app: app)
+        #endif
+    }
+}
+#endif

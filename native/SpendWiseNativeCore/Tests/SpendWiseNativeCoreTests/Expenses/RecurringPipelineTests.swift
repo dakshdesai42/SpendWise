@@ -49,8 +49,10 @@ struct RecurringPipelineTests {
             expensesService: ExpensesServiceStub(expensesHandler: { _, _ in [expense] }),
             recurringService: recurring,
             upcomingBillsCalculator: UpcomingBillsCalculator(calendar: calendar),
-            calendar: calendar
-        )
+            calendar: calendar,
+            offlineQueue: OfflineExpenseMutationQueue(
+                userDefaults: .standard, storageKey: UUID().uuidString
+            ))
     }
 
     private func rule(id: String, startDay: Int) -> RecurringRule {

@@ -98,9 +98,14 @@ public struct NativePlanView: View {
         }
         .transition(.opacity)
         .sheet(isPresented: $showCashflowEditor) {
-            CashflowEditorSheet(currencyCode: currencyCode)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.hidden)
+            // When income isn't set up yet, the tap is really the "add income
+            // for a sharper answer" nudge — open straight into the income form.
+            CashflowEditorSheet(
+                currencyCode: currencyCode,
+                startAddingIncome: !CashflowMemoryStore.shared.profile.isConfigured
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.hidden)
         }
     }
 
@@ -116,46 +121,11 @@ public struct NativePlanView: View {
             HapticFeedback.light()
             showCashflowEditor = true
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            GlassCard(cornerRadius: SpendWiseRadius.lg, padding: SpendWiseSpacing.lg, elevation: .raised) {
                 if let verdict = status?.cashflowVerdict {
-                    // THE ANSWER as a vertical statement: eyebrow → tinted
-                    // amount → whisper. Three registers, unmistakable order.
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verdictHeadline(verdict))
-                                .font(SpendWiseFont.label)
-                                .foregroundStyle(SpendWiseColors.textSecondary)
-
-                            Text(CurrencyFormatter.format(abs(verdict.safeTotal), currencyCode: currencyCode))
-                                .font(SpendWiseFont.sectionAmount)
-                                .foregroundStyle(verdict.safeTotal > 0 ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange)
-                                .contentTransition(.numericText())
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-
-                            Text(verdictDetail(verdict))
-                                .font(SpendWiseFont.caption)
-                                .foregroundStyle(SpendWiseColors.textTertiary)
-                        }
-
-                        Spacer(minLength: 0)
-
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                    }
+                    verdictHero(verdict)
                 } else {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verdictSentence)
-                            .font(SpendWiseFont.callout)
-                            .foregroundStyle(SpendWiseColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SpendWiseColors.textTertiary)
-                    }
+                    verdictEmpty
                 }
             }
             .contentShape(Rectangle())
@@ -165,10 +135,135 @@ public struct NativePlanView: View {
         .accessibilityHint("Opens payday and expected-payment settings")
     }
 
+    /// THE ANSWER as a hero card: eyebrow + tune affordance, one big tinted
+    /// number, then the breakdown as calm stat chips instead of a run-on line.
+    private func verdictHero(_ verdict: CashflowVerdict) -> some View {
+        let isSafe = verdict.safeTotal > 0
+        let tint = isSafe ? SpendWiseColors.accentGreen : SpendWiseColors.accentOrange
+
+        return VStack(alignment: .leading, spacing: SpendWiseSpacing.md) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(verdictHeadline(verdict))
+                    .font(SpendWiseFont.label)
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                Spacer(minLength: 0)
+                Image(systemName: "slider.horizontal.3")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(SpendWiseColors.textSecondary)
+                    .frame(width: 30, height: 30)
+                    .background(SpendWiseColors.surfaceActive, in: Circle())
+            }
+
+            Text(CurrencyFormatter.format(abs(verdict.safeTotal), currencyCode: currencyCode))
+                .font(SpendWiseFont.heroAmountCompact)
+                .foregroundStyle(tint)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+
+            let chips = verdictChips(verdict)
+            if !chips.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(chips) { chip in
+                        verdictStatChip(chip)
+                    }
+                }
+            }
+
+            if !CashflowMemoryStore.shared.profile.isConfigured {
+                Divider().overlay(SpendWiseColors.separator)
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(SpendWiseColors.accentBlue)
+                    Text("Add your income for a sharper answer")
+                        .font(SpendWiseFont.caption)
+                        .foregroundStyle(SpendWiseColors.textSecondary)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(SpendWiseColors.textTertiary)
+                }
+            }
+        }
+    }
+
+    private var verdictEmpty: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(verdictSentence)
+                .font(SpendWiseFont.callout)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Image(systemName: "slider.horizontal.3")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .frame(width: 30, height: 30)
+                .background(SpendWiseColors.surfaceActive, in: Circle())
+        }
+    }
+
+    private struct VerdictChip: Identifiable {
+        let id = UUID()
+        let icon: String
+        let text: String
+        let tint: Color
+    }
+
+    private func verdictChips(_ verdict: CashflowVerdict) -> [VerdictChip] {
+        var chips: [VerdictChip] = []
+        if verdict.safeTotal > 0 {
+            chips.append(VerdictChip(
+                icon: "calendar",
+                text: "\(CurrencyFormatter.format(verdict.safePerDay, currencyCode: currencyCode))/day",
+                tint: SpendWiseColors.accentGreen
+            ))
+        }
+        if verdict.billsDue > 0 {
+            chips.append(VerdictChip(
+                icon: "arrow.down.circle",
+                text: "\(CurrencyFormatter.format(verdict.billsDue, currencyCode: currencyCode)) bills",
+                tint: SpendWiseColors.accentOrange
+            ))
+        }
+        if verdict.goalReserve > 0 {
+            chips.append(VerdictChip(
+                icon: "flag.checkered",
+                text: "\(CurrencyFormatter.format(verdict.goalReserve, currencyCode: currencyCode)) goals",
+                tint: SpendWiseColors.accentBlue
+            ))
+        }
+        return chips
+    }
+
+    private func verdictStatChip(_ chip: VerdictChip) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: chip.icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(chip.tint)
+            Text(chip.text)
+                .font(SpendWiseFont.caption)
+                .foregroundStyle(SpendWiseColors.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(SpendWiseColors.surfaceActive)
+        .clipShape(RoundedRectangle(cornerRadius: SpendWiseRadius.sm, style: .continuous))
+    }
+
     private func verdictHeadline(_ verdict: CashflowVerdict) -> String {
-        let horizon = verdict.horizonIsPayday
-            ? "until payday · \(verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day()))"
-            : "until month end"
+        let day = verdict.horizonDate.formatted(.dateTime.month(.abbreviated).day())
+        let horizon: String
+        if let label = verdict.horizonLabel {
+            // MULTIPLE STREAMS: the verdict names WHO pays next.
+            horizon = "until \(label) · \(day)"
+        } else if verdict.horizonIsPayday {
+            horizon = "until payday · \(day)"
+        } else {
+            horizon = "until month end"
+        }
         return verdict.safeTotal > 0 ? "safe to spend \(horizon)" : "short \(horizon)"
     }
 
@@ -186,23 +281,6 @@ public struct NativePlanView: View {
             return "After known bills and goals, you can safely spend \(CurrencyFormatter.format(verdict.safeTotal, currencyCode: currencyCode)) \(horizon)."
         }
         return "Known bills and goals exceed what's left — \(CurrencyFormatter.format(-verdict.safeTotal, currencyCode: currencyCode)) short \(horizon)."
-    }
-
-    private func verdictDetail(_ verdict: CashflowVerdict) -> String {
-        var parts = ["after known bills & goals"]
-        if verdict.safeTotal > 0 {
-            parts.append("≈ \(CurrencyFormatter.format(verdict.safePerDay, currencyCode: currencyCode))/day")
-        }
-        if verdict.billsDue > 0 {
-            parts.append("\(CurrencyFormatter.format(verdict.billsDue, currencyCode: currencyCode)) in bills")
-        }
-        if verdict.goalReserve > 0 {
-            parts.append("\(CurrencyFormatter.format(verdict.goalReserve, currencyCode: currencyCode)) for goals")
-        }
-        if !CashflowMemoryStore.shared.profile.isConfigured {
-            parts.append("set payday for a sharper answer")
-        }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: Cards
@@ -334,7 +412,7 @@ public struct NativePlanView: View {
                             Capsule().fill(SpendWiseColors.progressTrack)
                             Capsule()
                                 .fill(tint.opacity(0.85))
-                                .frame(width: max(3, proxy.size.width * min(1, progress)))
+                                .frame(width: max(3, proxy.size.width * progress.sanitizedFraction))
                         }
                     }
                     .frame(height: 3)

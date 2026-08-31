@@ -15,12 +15,27 @@ public final class MerchantDetailViewModel {
         public let month: String   // "yyyy-MM"
         public let label: String   // "Jan"
         public let total: Decimal
+        /// False when this month could not be read. `total` is 0 in that
+        /// case, but it means "unknown", not "spent nothing" — the chart
+        /// should draw it differently rather than as a confident zero bar.
+        public let isAvailable: Bool
 
         public var id: String { month }
+
+        public init(month: String, label: String, total: Decimal, isAvailable: Bool = true) {
+            self.month = month
+            self.label = label
+            self.total = total
+            self.isAvailable = isAvailable
+        }
     }
 
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
+
+    /// Months in the window that could not be read. Non-empty means the
+    /// totals below are understated and the UI must say so.
+    public private(set) var unavailableMonths: [String] = []
 
     /// Matching expenses, newest first.
     public private(set) var transactions: [Expense] = []
@@ -61,56 +76,78 @@ public final class MerchantDetailViewModel {
             cursor = previous
         }
         months.reverse()
+        unavailableMonths = []
 
-        do {
-            // Fetch all months concurrently; a missing month is just empty.
-            let monthExpenses = try await withThrowingTaskGroup(
-                of: (String, [Expense]).self,
-                returning: [String: [Expense]].self
-            ) { group in
-                for month in months {
-                    group.addTask { [expensesService] in
-                        (month, (try? await expensesService.expenses(userId: userId, month: month)) ?? [])
-                    }
-                }
-                var result: [String: [Expense]] = [:]
-                for try await (month, expenses) in group {
-                    result[month] = expenses
-                }
-                return result
-            }
-
-            let targetIdentity = MerchantIdentityResolver.identity(forMerchant: merchant)
-            let targetId = targetIdentity?.id ?? "merchant:\(MerchantIdentityResolver.normalizedKey(for: merchant))"
-            var matched: [Expense] = []
-            var perMonth: [String: Decimal] = [:]
-
+        // Fetch all months concurrently.
+        //
+        // A month that FAILS is not a month with no spending. This used
+        // to be `(try? …) ?? []`, which turned a dropped connection into
+        // a confident zero: the total silently under-reported, the chart
+        // drew a real-looking zero bar, and nothing on screen said
+        // anything had gone wrong. `nil` now means "unknown" and is
+        // reported; only a genuine empty month is empty.
+        let monthResults = await withTaskGroup(
+            of: (String, [Expense]?).self,
+            returning: [String: [Expense]?].self
+        ) { group in
             for month in months {
-                for expense in monthExpenses[month] ?? [] {
-                    guard expense.type == .expense,
-                          MerchantIdentityResolver.identity(for: expense).id == targetId else { continue }
-                    matched.append(expense)
-                    perMonth[month, default: .zero] += expense.amount
+                group.addTask { [expensesService] in
+                    (month, try? await expensesService.expenses(userId: userId, month: month))
                 }
             }
-
-            transactions = matched.sorted { $0.date > $1.date }
-            transactionCount = matched.count
-            totalSpent = matched.reduce(.zero) { $0 + $1.amount }
-            averageAmount = transactionCount > 0
-                ? totalSpent / Decimal(transactionCount)
-                : .zero
-            isRecurring = matched.contains { $0.isRecurring || $0.recurringId != nil }
-            primaryCategory = Self.dominantCategory(in: matched)
-            monthlySpend = months.map { month in
-                MonthSpend(
-                    month: month,
-                    label: Self.shortLabel(for: month),
-                    total: perMonth[month] ?? .zero
-                )
+            var result: [String: [Expense]?] = [:]
+            for await (month, expenses) in group {
+                result[month] = expenses
             }
-        } catch {
+            return result
+        }
+
+        let failedMonths = months.filter { monthResults[$0] == .some(nil) }
+        unavailableMonths = failedMonths
+        let monthExpenses = monthResults.compactMapValues { $0 }
+
+        let targetIdentity = MerchantIdentityResolver.identity(forMerchant: merchant)
+        let targetId = targetIdentity?.id ?? "merchant:\(MerchantIdentityResolver.normalizedKey(for: merchant))"
+        var matched: [Expense] = []
+        var perMonth: [String: Decimal] = [:]
+
+        for month in months {
+            for expense in monthExpenses[month] ?? [] {
+                guard expense.type == .expense,
+                      MerchantIdentityResolver.identity(for: expense).id == targetId else { continue }
+                matched.append(expense)
+                perMonth[month, default: .zero] += expense.amount
+            }
+        }
+
+        transactions = matched.sorted { $0.date > $1.date }
+        transactionCount = matched.count
+        totalSpent = matched.reduce(.zero) { $0 + $1.amount }
+        averageAmount = transactionCount > 0
+            ? totalSpent / Decimal(transactionCount)
+            : .zero
+        isRecurring = matched.contains { $0.isRecurring || $0.recurringId != nil }
+        primaryCategory = Self.dominantCategory(in: matched)
+        monthlySpend = months.map { month in
+            MonthSpend(
+                month: month,
+                label: Self.shortLabel(for: month),
+                total: perMonth[month] ?? .zero,
+                // A month we couldn't read is drawn as unknown, not as a
+                // month where nothing was spent.
+                isAvailable: !failedMonths.contains(month)
+            )
+        }
+
+        // Say so when the picture is incomplete. Every month failing is
+        // reported differently from one or two, because the totals below are
+        // then meaningless rather than merely understated.
+        if failedMonths.count == months.count, !months.isEmpty {
             errorMessage = "Couldn't load this merchant's history. Pull to refresh to try again."
+        } else if !failedMonths.isEmpty {
+            errorMessage = failedMonths.count == 1
+                ? "One month couldn't be loaded, so these totals are incomplete."
+                : "\(failedMonths.count) months couldn't be loaded, so these totals are incomplete."
         }
     }
 
