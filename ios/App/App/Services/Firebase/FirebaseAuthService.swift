@@ -477,7 +477,10 @@ final class FirebaseAuthService: AuthActionService {
             "monthlySummaries",
             "devices",
             "notificationQueue",
-            "bankConnections",
+            // `bankConnections` is NOT here. The rules deny client deletes on
+            // it so that Plaid access is revoked server-side first;
+            // `deletePlaidArtifactsIfPresent` above has already removed both
+            // the connection documents and their tokens by this point.
             "friends",
         ]
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -530,19 +533,24 @@ final class FirebaseAuthService: AuthActionService {
         let connections = try await userRef.collection("bankConnections").getDocuments()
         guard !connections.documents.isEmpty else { return }
 
-        // The client can no longer delete plaidTokens directly (that orphaned a
-        // live bank link at Plaid). Disconnect through the backend, which
-        // revokes each item at Plaid and deletes its token server-side.
-        // Best-effort per connection: a transient failure must not strand the
-        // rest of account deletion. The bankConnections docs themselves are
-        // removed by the main deletion loop.
-        let userId = userRef.documentID
-        for document in connections.documents {
-            try? await FirebaseFunctionsClient.disconnectPlaid(
-                requesterUid: userId,
-                connectionId: document.documentID
-            )
-        }
+        // ONE SERVER CALL, AND IT MUST SUCCEED.
+        //
+        // The client cannot delete `bankConnections` or `plaidTokens` — the
+        // rules forbid it, so that a live bank link is always revoked at Plaid
+        // before its only revocation credential disappears. `/plaid/purge`
+        // does both, for every connection, in one round trip.
+        //
+        // NOT best-effort. This used to be a per-connection `try?`, and the
+        // loop below then tried to delete the `bankConnections` documents
+        // itself — which the rules denied, failing the batch and aborting
+        // `deleteUserData` before `deleteUser` ever ran. Anyone who had linked
+        // a bank simply could not delete their account, and by then the other
+        // ten collections were already gone. Letting this throw means deletion
+        // either completes or reports honestly that it did not, and the user
+        // can retry.
+        try await FirebaseFunctionsClient.purgePlaidArtifacts(
+            requesterUid: userRef.documentID
+        )
     }
 
     private func deleteCollection(_ collection: CollectionReference, batchSize: Int = 200) async throws {

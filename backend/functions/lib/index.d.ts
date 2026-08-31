@@ -1,5 +1,5 @@
 export { cleanupDeletedGroupLedger, validateSplitExpenseIntegrity } from './splitIntegrity';
-export { guardSettlementDuplicates } from './splitLedgerGuard';
+export { guardSettlementDuplicates, unflagSettlementOnCanonicalDelete, } from './splitLedgerGuard';
 export { repairSplitLedger } from './repairSplitLedger';
 export { plaidWebhook, syncRequestedPlaidConnection } from './plaidWebhook';
 export { notifySplitExpenseCreated, notifySplitExpenseDeleted, notifySplitFriendRequestAccepted, notifySplitFriendRequestCreated, notifySplitGroupCreated, notifySplitGroupDeleted, notifySplitGroupMembersChanged, notifySplitSettlementCreated, } from './splitNotifications';

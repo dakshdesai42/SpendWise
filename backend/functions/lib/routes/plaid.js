@@ -173,6 +173,61 @@ exports.plaidRouter.post('/sync-transactions', async (req, res) => {
         res.status(500).json({ error: 'Could not sync transactions right now. Please try again.' });
     }
 });
+// ACCOUNT DELETION: revoke and REMOVE, not disconnect.
+//
+// `/disconnect` deliberately keeps the connection document and marks it
+// `disconnected`, so a user who unlinks a bank still sees that it was once
+// there. Account deletion needs the opposite, and the difference was a real
+// bug: `firestore.rules` denies client deletes on `bankConnections` (they must
+// go through here so Plaid access is revoked before the server-only token
+// disappears), while the client's deletion loop still tried to delete them.
+// The batch commit failed PERMISSION_DENIED, the error propagated out of
+// `deleteUserData`, and `deleteUser` never ran — so anyone who had ever linked
+// a bank could not delete their account at all. Worse, the other ten
+// collections had already been deleted concurrently by then, leaving the
+// account half-erased with its Auth record, profile and bank metadata
+// (institution name, account mask) retained indefinitely.
+//
+// One round trip rather than one per connection: deletion should not be N
+// network calls that can each fail separately.
+exports.plaidRouter.post('/purge', async (_req, res) => {
+    try {
+        const userId = res.locals.uid;
+        const db = (0, firestore_1.getFirestore)();
+        const connections = await db.collection(`users/${userId}/bankConnections`).get();
+        const tokens = await db.collection(`users/${userId}/plaidTokens`).get();
+        // Revoke at Plaid FIRST. A token deleted before its Item is removed
+        // leaves a live Item at Plaid that nothing can ever revoke — the account
+        // is gone, so there is no second chance.
+        const revocations = tokens.docs.map(async (doc) => {
+            const accessToken = doc.data()?.accessToken;
+            if (typeof accessToken !== 'string' || accessToken.length === 0)
+                return;
+            await (0, plaid_2.getPlaidClient)().itemRemove({ access_token: accessToken });
+        });
+        const results = await Promise.allSettled(revocations);
+        const failed = results.filter((r) => r.status === 'rejected');
+        if (failed.length > 0) {
+            // Refuse rather than delete the only credential that can revoke. The
+            // user can retry; a stranded live Item cannot be undone.
+            console.error('purge: itemRemove failed', (0, safeError_1.safeError)(failed[0]));
+            res.status(502).json({
+                error: 'Could not revoke bank access right now. Please try again.',
+            });
+            return;
+        }
+        const batch = db.batch();
+        for (const doc of [...tokens.docs, ...connections.docs]) {
+            batch.delete(doc.ref);
+        }
+        await batch.commit();
+        res.json({ success: true, removed: connections.size });
+    }
+    catch (error) {
+        console.error('purge error:', (0, safeError_1.safeError)(error));
+        res.status(500).json({ error: 'Could not remove bank connections right now.' });
+    }
+});
 exports.plaidRouter.post('/disconnect', async (req, res) => {
     try {
         const userId = res.locals.uid;

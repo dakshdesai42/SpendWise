@@ -17,7 +17,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sendDailyInactivityNudges = exports.deliverQueuedPushNotifications = exports.api = exports.notifySplitSettlementCreated = exports.notifySplitGroupMembersChanged = exports.notifySplitGroupDeleted = exports.notifySplitGroupCreated = exports.notifySplitFriendRequestCreated = exports.notifySplitFriendRequestAccepted = exports.notifySplitExpenseDeleted = exports.notifySplitExpenseCreated = exports.syncRequestedPlaidConnection = exports.plaidWebhook = exports.repairSplitLedger = exports.guardSettlementDuplicates = exports.validateSplitExpenseIntegrity = exports.cleanupDeletedGroupLedger = void 0;
+exports.sendDailyInactivityNudges = exports.deliverQueuedPushNotifications = exports.api = exports.notifySplitSettlementCreated = exports.notifySplitGroupMembersChanged = exports.notifySplitGroupDeleted = exports.notifySplitGroupCreated = exports.notifySplitFriendRequestCreated = exports.notifySplitFriendRequestAccepted = exports.notifySplitExpenseDeleted = exports.notifySplitExpenseCreated = exports.syncRequestedPlaidConnection = exports.plaidWebhook = exports.repairSplitLedger = exports.unflagSettlementOnCanonicalDelete = exports.guardSettlementDuplicates = exports.validateSplitExpenseIntegrity = exports.cleanupDeletedGroupLedger = void 0;
 const app_1 = require("firebase-admin/app");
 const firestore_1 = require("firebase-admin/firestore");
 const https_1 = require("firebase-functions/v2/https");
@@ -29,6 +29,10 @@ Object.defineProperty(exports, "cleanupDeletedGroupLedger", { enumerable: true, 
 Object.defineProperty(exports, "validateSplitExpenseIntegrity", { enumerable: true, get: function () { return splitIntegrity_1.validateSplitExpenseIntegrity; } });
 var splitLedgerGuard_1 = require("./splitLedgerGuard");
 Object.defineProperty(exports, "guardSettlementDuplicates", { enumerable: true, get: function () { return splitLedgerGuard_1.guardSettlementDuplicates; } });
+// The counterpart. Without it a `suspected_duplicate` flag is permanent,
+// and deleting the copy chosen as canonical strands a real payment —
+// invisible in every app and excluded from every balance.
+Object.defineProperty(exports, "unflagSettlementOnCanonicalDelete", { enumerable: true, get: function () { return splitLedgerGuard_1.unflagSettlementOnCanonicalDelete; } });
 var repairSplitLedger_1 = require("./repairSplitLedger");
 Object.defineProperty(exports, "repairSplitLedger", { enumerable: true, get: function () { return repairSplitLedger_1.repairSplitLedger; } });
 var plaidWebhook_1 = require("./plaidWebhook");

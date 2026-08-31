@@ -11,7 +11,13 @@ import {
   sendNotificationToUser,
 } from './utils/pushNotifications';
 export { cleanupDeletedGroupLedger, validateSplitExpenseIntegrity } from './splitIntegrity';
-export { guardSettlementDuplicates } from './splitLedgerGuard';
+export {
+  guardSettlementDuplicates,
+  // The counterpart. Without it a `suspected_duplicate` flag is permanent,
+  // and deleting the copy chosen as canonical strands a real payment —
+  // invisible in every app and excluded from every balance.
+  unflagSettlementOnCanonicalDelete,
+} from './splitLedgerGuard';
 export { repairSplitLedger } from './repairSplitLedger';
 export { plaidWebhook, syncRequestedPlaidConnection } from './plaidWebhook';
 export {

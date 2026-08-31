@@ -46,6 +46,17 @@ enum FirebaseFunctionsClient {
         )
     }
 
+    /// Revokes every Plaid item this account holds and DELETES both the
+    /// access tokens and the `bankConnections` documents.
+    ///
+    /// Distinct from `disconnectPlaid`, which keeps the connection document
+    /// and marks it `disconnected` so the user still sees the bank was once
+    /// linked. Account deletion needs the records gone — and `firestore.rules`
+    /// forbids the client from deleting them, so the server has to.
+    static func purgePlaidArtifacts(requesterUid: String) async throws {
+        _ = try await post(path: "plaid/purge", body: ["userId": requesterUid])
+    }
+
     static func createPlaidLinkToken(requesterUid: String) async throws -> String {
         let response = try await post(
             path: "plaid/create-link-token",

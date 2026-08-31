@@ -8,6 +8,7 @@ const cors_1 = __importDefault(require("cors"));
 const appCheck_1 = require("./middleware/appCheck");
 const auth_1 = require("./middleware/auth");
 const errorHandler_1 = require("./middleware/errorHandler");
+const icons_1 = require("./routes/icons");
 const rateLimit_1 = require("./middleware/rateLimit");
 const notifications_1 = require("./routes/notifications");
 const plaid_1 = require("./routes/plaid");
@@ -25,6 +26,17 @@ app.use(express_1.default.json({ limit: '50kb' }));
 // APP CHECK FIRST. Reject anything that isn't a genuine build of the app
 // before we spend a token verification or a database read on it.
 app.use(appCheck_1.appCheckMiddleware);
+// ICONS SIT BETWEEN APP CHECK AND AUTH, DELIBERATELY.
+//
+// This serves public brand favicons and reads nothing about the caller, so it
+// does not need a user token — and it must not require one: the image is
+// fetched by URLSession as a plain image load, carrying no auth header. App
+// Check still gates it to genuine builds of the app.
+//
+// Its whole purpose is to keep users' IP addresses away from Google (see
+// routes/icons), so putting a token wall in front of it would defeat the
+// point by pushing the client back to fetching Google directly.
+app.use('/icons', (0, rateLimit_1.rateLimit)({ name: 'icons', limit: 120, windowMs: 60000 }), icons_1.iconsRouter);
 // AUTH SECOND. /support was mounted before authMiddleware, so anyone on the
 // internet could hit it unauthenticated and unthrottled — a free spam relay
 // and cost sink. Support requests come from the signed-in app; require the
