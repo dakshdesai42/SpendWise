@@ -295,6 +295,48 @@ jobs:
       - name: Rules tests
         run: npm run emulate
 
+  cloud-function-triggers:
+    name: Cloud Function triggers · integration (emulator)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/trigger-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: backend/trigger-tests/package-lock.json
+
+      # Both the Firestore emulator and the Functions emulator are Java
+      # processes, same as the rules job.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # The Functions emulator serves COMPILED output from functions/lib, so
+      # the functions package has to be installed and built before the
+      # emulator can load a single trigger.
+      - name: Install functions
+        working-directory: backend/functions
+        run: npm ci
+
+      - name: Install trigger tests
+        run: npm ci
+
+      # `npm run emulate` compiles functions, boots firestore + functions,
+      # runs vitest against them, and tears everything down.
+      #
+      # This is the only job that executes a Cloud Function. Everything under
+      # functions/src/utils is a pure-function test, and the rules job starts
+      # the emulator with `--only firestore` — so without this gate the
+      # server-side ledger-integrity layer ships unexecuted.
+      - name: Trigger tests
+        run: npm run emulate
+
   # Fast structural pre-check that needs no toolchain, so PRs get an instant
   # signal even before the macOS build finishes: braces and #if/#endif must
   # balance in every Swift file.

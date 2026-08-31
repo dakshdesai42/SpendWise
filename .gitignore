@@ -34,3 +34,8 @@ backend/functions/.secret.local
 Buzz_*.dmg
 .fuse_hidden*
 *.redesign-backup
+
+# Firebase emulator debug output
+firestore-debug.log
+firebase-debug.log
+ui-debug.log
