@@ -20,8 +20,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select latest Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+      # `/Applications/Xcode.app` is the image DEFAULT, not the newest one
+      # installed. This step used to select it while being named "Select
+      # latest Xcode" — which is exactly how a runner sitting on Swift 6.1
+      # went unnoticed against a package that declares
+      # swift-tools-version 6.2, and surfaced three minutes later as an
+      # opaque "Could not resolve package dependencies".
+      - name: Select newest Xcode
+        run: |
+          echo "Xcodes present on this runner:"
+          ls -d /Applications/Xcode*.app
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Selecting $newest"
+          sudo xcode-select -s "$newest"
+          swift --version
+
+          # Fail here, naming the actual numbers, rather than letting SPM
+          # fail later with a message that does not mention Xcode at all.
+          required=6.2
+          have=$(swift --version 2>&1 \
+            | sed -n 's/.*Swift version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+          echo "required Swift >= $required; newest available is ${have:-unknown}"
+          if [ -z "$have" ] || \
+             [ "$(printf '%s\n%s\n' "$required" "$have" | sort -V | head -1)" != "$required" ]; then
+            echo "::error::Package.swift needs Swift >= $required but the newest Xcode on this runner provides ${have:-none}. Bump the runs-on image."
+            exit 1
+          fi
 
       - name: Show toolchain
         run: swift --version
@@ -87,8 +111,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select latest Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+      # `/Applications/Xcode.app` is the image DEFAULT, not the newest one
+      # installed. This step used to select it while being named "Select
+      # latest Xcode" — which is exactly how a runner sitting on Swift 6.1
+      # went unnoticed against a package that declares
+      # swift-tools-version 6.2, and surfaced three minutes later as an
+      # opaque "Could not resolve package dependencies".
+      - name: Select newest Xcode
+        run: |
+          echo "Xcodes present on this runner:"
+          ls -d /Applications/Xcode*.app
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Selecting $newest"
+          sudo xcode-select -s "$newest"
+          swift --version
+
+          # Fail here, naming the actual numbers, rather than letting SPM
+          # fail later with a message that does not mention Xcode at all.
+          required=6.2
+          have=$(swift --version 2>&1 \
+            | sed -n 's/.*Swift version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+          echo "required Swift >= $required; newest available is ${have:-unknown}"
+          if [ -z "$have" ] || \
+             [ "$(printf '%s\n%s\n' "$required" "$have" | sort -V | head -1)" != "$required" ]; then
+            echo "::error::Package.swift needs Swift >= $required but the newest Xcode on this runner provides ${have:-none}. Bump the runs-on image."
+            exit 1
+          fi
 
       # Firebase and Plaid come over the network. `Package.resolved` is
       # committed, so the cache key pins to it and a run only refetches when
